@@ -6,39 +6,39 @@
 
 ### 1.1 会话与消息
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| POST | `/sessions` | 创建会话,body: `{agent_id, title?}` |
-| GET | `/sessions` | 会话列表(query: `agent_id`, 分页) |
-| GET | `/sessions/{id}` | 会话详情(含上下文统计) |
-| POST | `/sessions/{id}/messages` | 发送用户消息,返回 `{run_id}` |
-| GET | `/sessions/{id}/messages` | 消息历史(query: `before`, `limit`) |
-| POST | `/sessions/{id}/fork` | 复制分叉会话 |
-| DELETE | `/sessions/{id}` | 删除会话 |
+| 方法   | 路径                        | 说明                                  |
+| ------ | --------------------------- | ------------------------------------- |
+| POST   | `/sessions`               | 创建会话,body:`{agent_id, title?}`  |
+| GET    | `/sessions`               | 会话列表(query:`agent_id`, 分页)    |
+| GET    | `/sessions/{id}`          | 会话详情(含上下文统计)                |
+| POST   | `/sessions/{id}/messages` | 发送用户消息,返回`{run_id}`         |
+| GET    | `/sessions/{id}/messages` | 消息历史(query:`before`, `limit`) |
+| POST   | `/sessions/{id}/fork`     | 复制分叉会话                          |
+| DELETE | `/sessions/{id}`          | 删除会话                              |
 
 ### 1.2 运行控制
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/runs/{id}/events` | SSE 事件流(`Last-Event-ID` 支持重连回放) |
-| POST | `/runs/{id}/cancel` | 取消运行(尽力而为的即时中断) |
-| POST | `/runs/{id}/resume` | 从中断/等待状态恢复运行 |
-| GET | `/runs/{id}` | 运行状态查询 |
+| 方法 | 路径                  | 说明                                       |
+| ---- | --------------------- | ------------------------------------------ |
+| GET  | `/runs/{id}/events` | SSE 事件流(`Last-Event-ID` 支持重连回放) |
+| POST | `/runs/{id}/cancel` | 取消运行(尽力而为的即时中断)               |
+| POST | `/runs/{id}/resume` | 从中断/等待状态恢复运行                    |
+| GET  | `/runs/{id}`        | 运行状态查询                               |
 
 ### 1.3 审批(HITL)
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/approvals?status=pending` | 待审批列表 |
-| POST | `/approvals/{id}/decide` | 审批决策,body: `{approved: bool, reason?}` |
+| 方法 | 路径                          | 说明                                        |
+| ---- | ----------------------------- | ------------------------------------------- |
+| GET  | `/approvals?status=pending` | 待审批列表                                  |
+| POST | `/approvals/{id}/decide`    | 审批决策,body:`{approved: bool, reason?}` |
 
 ### 1.4 智能体与工具
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET/POST | `/agents` | 自定义 agent 列表/创建 |
-| GET/PATCH/DELETE | `/agents/{id}` | agent 详情/修改/删除 |
-| GET | `/tools` | 可用工具列表(含 Schema 与权限等级) |
+| 方法             | 路径             | 说明                               |
+| ---------------- | ---------------- | ---------------------------------- |
+| GET/POST         | `/agents`      | 自定义 agent 列表/创建             |
+| GET/PATCH/DELETE | `/agents/{id}` | agent 详情/修改/删除               |
+| GET              | `/tools`       | 可用工具列表(含 Schema 与权限等级) |
 
 ## 2. 错误格式
 
@@ -56,17 +56,17 @@
 
 常见错误码:
 
-| 错误码 | HTTP | 场景 |
-|---|---|---|
-| `UNAUTHORIZED` | 401 | 未认证/凭证失效 |
-| `FORBIDDEN` | 403 | 无权限访问资源 |
-| `NOT_FOUND` | 404 | 资源不存在 |
-| `VALIDATION_ERROR` | 422 | 参数校验失败 |
-| `AGENT_BUSY` | 409 | 会话已有运行在进行 |
-| `RUN_NOT_INTERRUPTIBLE` | 409 | 运行不处于可中断状态 |
-| `APPROVAL_DECIDED` | 409 | 审批已被处理 |
-| `RATE_LIMITED` | 429 | 触发限流/配额 |
-| `INTERNAL_ERROR` | 500 | 服务内部错误 |
+| 错误码                    | HTTP | 场景                 |
+| ------------------------- | ---- | -------------------- |
+| `UNAUTHORIZED`          | 401  | 未认证/凭证失效      |
+| `FORBIDDEN`             | 403  | 无权限访问资源       |
+| `NOT_FOUND`             | 404  | 资源不存在           |
+| `VALIDATION_ERROR`      | 422  | 参数校验失败         |
+| `AGENT_BUSY`            | 409  | 会话已有运行在进行   |
+| `RUN_NOT_INTERRUPTIBLE` | 409  | 运行不处于可中断状态 |
+| `APPROVAL_DECIDED`      | 409  | 审批已被处理         |
+| `RATE_LIMITED`          | 429  | 触发限流/配额        |
+| `INTERNAL_ERROR`        | 500  | 服务内部错误         |
 
 ## 3. 核心数据格式
 
@@ -125,12 +125,12 @@
 
 内容块类型:
 
-| type | 说明 |
-|---|---|
-| `text` | 文本块 |
-| `image` | 图片(引用对象存储 URL) |
-| `tool_call` | 模型发起的工具调用 |
-| `tool_result` | 工具执行结果;过大时写入 `ref_id`,正文只留引用 |
+| type            | 说明                                           |
+| --------------- | ---------------------------------------------- |
+| `text`        | 文本块                                         |
+| `image`       | 图片(引用对象存储 URL)                         |
+| `tool_call`   | 模型发起的工具调用                             |
+| `tool_result` | 工具执行结果;过大时写入`ref_id`,正文只留引用 |
 
 ### 3.3 Run
 
@@ -198,36 +198,36 @@
 
 ### 4.2 事件类型表
 
-| type | data 关键字段 | 触发时机 |
-|---|---|---|
-| `run_started` | `agent_id` | 运行开始 |
-| `run_completed` | `final_message_id`, `token_usage` | 正常运行结束 |
-| `run_failed` | `error` | 运行失败 |
-| `run_interrupted` | `reason` | 中断 |
-| `run_cancelled` | - | 用户取消 |
-| `context_assembled` | `token_usage`, `sources` | 上下文组装完成 |
-| `memory_retrieved` | `count`, `entries` | 长期记忆检索注入 |
-| `model_call_start` | `model`, `messages_len` | 模型调用开始 |
-| `model_call_end` | `usage` | 模型调用结束 |
-| `text_block_start` / `text_block_delta` / `text_block_end` | `text`/`delta` | 流式文本 |
-| `tool_call_started` | `tool_call_id`, `name`, `arguments` | 工具执行开始 |
-| `tool_call_finished` | `tool_call_id`, `status`, `duration_ms` | 工具执行结束 |
-| `tool_result` | `tool_call_id`, `content` 或 `ref_id` | 工具结果就绪 |
-| `approval_requested` | `approval_id`, `tool_name`, `arguments`, `reason` | 触发审批 |
-| `approval_decided` | `approval_id`, `approved` | 审批结果 |
-| `subagent_started` | `child_run_id`, `agent_id`, `task` | 子 agent 启动 |
-| `subagent_finished` | `child_run_id`, `status` | 子 agent 结束 |
-| `memory_written` | `entry_id`, `kind` | 记忆写入 |
-| `heartbeat` | - | 保活 |
+| type                                                             | data 关键字段                                             | 触发时机         |
+| ---------------------------------------------------------------- | --------------------------------------------------------- | ---------------- |
+| `run_started`                                                  | `agent_id`                                              | 运行开始         |
+| `run_completed`                                                | `final_message_id`, `token_usage`                     | 正常运行结束     |
+| `run_failed`                                                   | `error`                                                 | 运行失败         |
+| `run_interrupted`                                              | `reason`                                                | 中断             |
+| `run_cancelled`                                                | -                                                         | 用户取消         |
+| `context_assembled`                                            | `token_usage`, `sources`                              | 上下文组装完成   |
+| `memory_retrieved`                                             | `count`, `entries`                                    | 长期记忆检索注入 |
+| `model_call_start`                                             | `model`, `messages_len`                               | 模型调用开始     |
+| `model_call_end`                                               | `usage`                                                 | 模型调用结束     |
+| `text_block_start` / `text_block_delta` / `text_block_end` | `text`/`delta`                                        | 流式文本         |
+| `tool_call_started`                                            | `tool_call_id`, `name`, `arguments`                 | 工具执行开始     |
+| `tool_call_finished`                                           | `tool_call_id`, `status`, `duration_ms`             | 工具执行结束     |
+| `tool_result`                                                  | `tool_call_id`, `content` 或 `ref_id`               | 工具结果就绪     |
+| `approval_requested`                                           | `approval_id`, `tool_name`, `arguments`, `reason` | 触发审批         |
+| `approval_decided`                                             | `approval_id`, `approved`                             | 审批结果         |
+| `subagent_started`                                             | `child_run_id`, `agent_id`, `task`                  | 子 agent 启动    |
+| `subagent_finished`                                            | `child_run_id`, `status`                              | 子 agent 结束    |
+| `memory_written`                                               | `entry_id`, `kind`                                    | 记忆写入         |
+| `heartbeat`                                                    | -                                                         | 保活             |
 
 ### 4.3 事件消费方
 
-| 消费方 | 关注事件 |
-|---|---|
-| 前端 | `text_block_*`、`tool_call_*`、`approval_requested`、`run_*` |
-| 追踪系统 | 全部(带 `span_id` 关联) |
-| 评测系统 | `run_completed`、`tool_call_*`、`model_call_*` |
-| 记忆系统 | `run_completed` 触发异步提取 |
+| 消费方   | 关注事件                                                             |
+| -------- | -------------------------------------------------------------------- |
+| 前端     | `text_block_*`、`tool_call_*`、`approval_requested`、`run_*` |
+| 追踪系统 | 全部(带`span_id` 关联)                                             |
+| 评测系统 | `run_completed`、`tool_call_*`、`model_call_*`                 |
+| 记忆系统 | `run_completed` 触发异步提取                                       |
 
 ## 5. 调用时序示例
 

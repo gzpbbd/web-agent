@@ -23,7 +23,7 @@
 2. **状态外部化**:任何执行进程都是无状态的,会话状态、运行状态、上下文快照全部落库;这是水平扩展的前提。
 3. **事件驱动**:运行过程中一切可观测变化都以事件形式发出,前端、追踪、评测、记忆都是事件的消费者。
 4. **分层清晰、依赖向内**:API → 应用 → 领域 ← 基础设施,领域层不依赖任何框架。
-5. **学习优先,克制引入依赖**:队列、记忆、MCP、评测、追踪这些关键机制自研;只使用语言生态的基础设施客户端。
+5. **学习优先,克制引入依赖**:队列、记忆、评测、追踪这些关键机制自研;MCP 等已有官方实现的协议集成直接使用官方 SDK,通过读源码学习。
 
 ## 技术选型摘要
 
@@ -36,7 +36,7 @@
 | 流式输出 | SSE(v1)/WebSocket(v2) | 事件流协议先行,传输可换 |
 | 模型接入 | 自研薄 adapter | OpenAI 兼容协议为主,多 provider 配置化 |
 | 沙箱 | ToolExecutor 抽象;Docker + 本地开发模式 | 后续可接 E2B/OpenSandbox |
-| 工具协议 | 自研 MCP 客户端(JSON-RPC) | stdio / streamable HTTP |
+| 工具协议 | 官方 MCP Python SDK(`mcp` 2.x) | stdio / streamable HTTP,自研轻量封装层 |
 | 评测 | 自研 harness + golden set + LLM-as-judge | 不引入评测框架 |
 | 追踪 | 自研 span 存储 + 可选 OpenTelemetry 导出 | |
 | 部署 | Docker Compose 起步,后续 K8s | |

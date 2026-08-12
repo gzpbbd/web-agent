@@ -56,25 +56,29 @@ class Tool:
 - 工具对 agent 的可见性:由 `agents.tool_ids` 控制;未授权工具不会出现在模型可调用列表中。
 - 权限等级:agent 的 `permission_defaults` 可覆盖单个工具的默认策略(如"该 agent 的 bash 直接拒绝")。
 
-## 4. MCP 客户端(自研)
+## 4. MCP 客户端(官方 SDK 封装)
 
-目标:实现一个最小但完整的 MCP 客户端,支持两种传输。
+使用官方 MCP Python SDK(`mcp` 2.x,仓库 `modelcontextprotocol/python-sdk`,由 Anthropic 发起并维护),在其上做一层轻量封装,不重复实现协议。
+
+官方 SDK 已提供:
+
+- `initialize` 握手与能力协商、协议版本协商;
+- stdio / streamable HTTP / SSE 三种传输;
+- `tools/list`(含分页)、`tools/call`、进度通知等协议能力;
+- 会话管理与错误码映射。
 
 ```text
 Initialize 握手 → tools/list(发现) → tools/call(调用) → 通知/日志
 ```
 
-- 协议:JSON-RPC 2.0。
-- 传输 v1:
-  - `stdio`:本地子进程,适合开发;
-  - `streamable HTTP`:远端 MCP server(SSE 兼容)。
-- 关键点:
-  - 每次 `tools/call` 带超时与取消;
-  - 工具结果同样走"截断/卸载"管线;
-  - MCP server 的启动/连接池由 `MCPClientManager` 管理,失败自动重连。
-- 学习重点:协议协商、会话管理、通知处理、错误码映射。
+我们只封装 `MCPClientManager`,负责:
 
-> 备选:如自研遇到协议边界问题,可对照官方 `mcp` SDK 的语义,但不依赖其实现。
+- MCP server 的配置、启动与连接池管理,失败自动重连;
+- 工具发现:连接后 `tools/list` 注册进工具注册表与 DB;
+- 每次 `tools/call` 带超时与取消;
+- 工具结果走统一的"截断/卸载"管线(与内置工具一致)。
+
+> 学习方式:不重复造轮子,改为读官方 SDK 源码理解握手、传输与会话管理;可选做最小 spike(仅 stdio 传输 + `tools/list`/`tools/call`)验证理解,但不接入主项目。
 
 ## 5. Skill(后续)
 

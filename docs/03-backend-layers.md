@@ -86,7 +86,7 @@ web-agent/
 │       ├── redis/            # 缓存、pub/sub、Streams 实现
 │       ├── model/            # OpenAI 兼容 / DashScope / Ollama 适配
 │       ├── sandbox/          # LocalExecutor / DockerExecutor
-│       ├── mcp/              # MCP 客户端
+│       ├── mcp/              # MCP 客户端(基于官方 SDK 封装)
 │       ├── memory/           # pgvector MemoryStore 实现
 │       └── trace/            # TraceStore(span 落库)
 ├── tests/
