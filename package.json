@@ -1,0 +1,33 @@
+{
+  "name": "web-agent",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Layered agent platform: admin, harness engine, device agent and web.",
+  "packageManager": "pnpm@10.3.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm db:migrate && pnpm --parallel --stream --filter @web-agent/engine --filter @web-agent/admin --filter @web-agent/web dev",
+    "dev:backend": "pnpm db:migrate && pnpm --parallel --stream --filter @web-agent/engine --filter @web-agent/admin dev",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm --filter @web-agent/engine test",
+    "test:smoke": "tsx scripts/smoke.ts",
+    "test:ui": "python scripts/ui-check.py",
+    "db:migrate": "pnpm --filter @web-agent/database migrate",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:down": "docker compose down"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

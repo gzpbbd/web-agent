@@ -1,0 +1,18 @@
+{
+  "name": "@web-agent/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "test": "tsx --test test/agent-loop.test.ts test/demo-provider.test.ts test/openai-provider.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@web-agent/contracts": "workspace:*",
+    "@web-agent/database": "workspace:*",
+    "fastify": "^5.2.1",
+    "zod": "^3.24.1"
+  }
+}

@@ -1,0 +1,135 @@
+import type {
+  CreateThreadInput,
+  EngineInfo,
+  RunDto,
+  ThreadMessagesDto,
+} from "@web-agent/contracts";
+import {
+  EngineApiError,
+  EngineUnavailableError,
+} from "../domain/errors.ts";
+
+/**
+ * Typed HTTP client for the harness engine's internal API.
+ * The admin service never reads engine_* tables directly.
+ */
+export class EngineClient {
+  private readonly baseUrl: string;
+
+  constructor(
+    baseUrl: string,
+    private readonly token: string,
+  ) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  private async raw(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set("x-engine-token", this.token);
+    if (init.body && !headers.has("content-type")) {
+      headers.set("content-type", "application/json");
+    }
+    try {
+      return await fetch(`${this.baseUrl}${path}`, { ...init, headers });
+    } catch (error) {
+      if (init.signal?.aborted) throw error;
+      throw new EngineUnavailableError();
+    }
+  }
+
+  private async errorFrom(response: Response): Promise<EngineApiError> {
+    let code = "ENGINE_ERROR";
+    let message = `Harness 引擎返回 ${response.status}`;
+    try {
+      const body = (await response.json()) as {
+        error?: { code?: string; message?: string };
+      };
+      if (body.error?.code) code = body.error.code;
+      if (body.error?.message) message = body.error.message;
+    } catch {
+      // Keep the generic message when the upstream body is not our JSON shape.
+    }
+    return new EngineApiError(response.status, code, message);
+  }
+
+  private async json<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await this.raw(path, init);
+    if (!response.ok) throw await this.errorFrom(response);
+    return (await response.json()) as T;
+  }
+
+  async health(): Promise<boolean> {
+    try {
+      const response = await this.raw("/health", {
+        signal: AbortSignal.timeout(1500),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async meta(): Promise<EngineInfo> {
+    return this.json<EngineInfo>("/v1/meta");
+  }
+
+  async createThread(input: CreateThreadInput): Promise<void> {
+    await this.json("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async threadMessages(threadId: string): Promise<ThreadMessagesDto> {
+    return this.json<ThreadMessagesDto>(
+      `/v1/threads/${encodeURIComponent(threadId)}/messages`,
+    );
+  }
+
+  async createRun(threadId: string, content: string): Promise<RunDto> {
+    const data = await this.json<{ run: RunDto }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/runs`,
+      {
+        method: "POST",
+        body: JSON.stringify({ content }),
+      },
+    );
+    return data.run;
+  }
+
+  async getRun(runId: string): Promise<RunDto> {
+    const data = await this.json<{ run: RunDto }>(
+      `/v1/runs/${encodeURIComponent(runId)}`,
+    );
+    return data.run;
+  }
+
+  async cancelRun(runId: string): Promise<RunDto> {
+    const data = await this.json<{ run: RunDto }>(
+      `/v1/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: "POST" },
+    );
+    return data.run;
+  }
+
+  async deleteThread(threadId: string): Promise<void> {
+    await this.json(`/v1/threads/${encodeURIComponent(threadId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async streamRunEvents(
+    runId: string,
+    lastEventId: string | undefined,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    const headers: Record<string, string> = { accept: "text/event-stream" };
+    if (lastEventId) headers["last-event-id"] = lastEventId;
+    const response = await this.raw(
+      `/v1/runs/${encodeURIComponent(runId)}/events`,
+      { headers, signal },
+    );
+    if (!response.ok) throw await this.errorFrom(response);
+    return response;
+  }
+}

@@ -1,0 +1,150 @@
+import type {
+  BootstrapDto,
+  ConversationDto,
+  ErrorBody,
+  HealthDto,
+  RunEvent,
+  SendMessageResponse,
+  ThreadMessagesDto,
+} from "@web-agent/contracts";
+
+export class ApiClientError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiClientError";
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: body === undefined ? {} : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiClientError("无法连接本地服务，请确认管理端已经启动", "NETWORK_ERROR", 0);
+  }
+
+  let payload: unknown = null;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+  } else {
+    payload = await response.text().catch(() => "");
+  }
+
+  if (!response.ok) {
+    const error = (payload as ErrorBody | null)?.error;
+    throw new ApiClientError(
+      error?.message ?? `请求失败（${response.status}）`,
+      error?.code ?? `HTTP_${response.status}`,
+      response.status,
+    );
+  }
+  return payload as T;
+}
+
+export const api = {
+  health: () => request<HealthDto>("GET", "/api/health"),
+
+  bootstrap: () => request<BootstrapDto>("GET", "/api/bootstrap"),
+
+  listConversations: () =>
+    request<{ items: ConversationDto[] }>("GET", "/api/conversations"),
+
+  createConversation: (agentId?: string) =>
+    request<{ conversation: ConversationDto }>(
+      "POST",
+      "/api/conversations",
+      agentId ? { agentId } : {},
+    ),
+
+  getMessages: (conversationId: string) =>
+    request<ThreadMessagesDto>(
+      "GET",
+      `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    ),
+
+  sendMessage: (conversationId: string, content: string) =>
+    request<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${encodeURIComponent(conversationId)}/runs`,
+      { content },
+    ),
+
+  cancelRun: (conversationId: string, runId: string) =>
+    request<{ run: { id: string; status: string } }>(
+      "POST",
+      `/api/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}/cancel`,
+    ),
+
+  renameConversation: (conversationId: string, title: string) =>
+    request<{ conversation: ConversationDto }>(
+      "PATCH",
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+      { title },
+    ),
+
+  deleteConversation: (conversationId: string) =>
+    request<{ deleted: boolean }>(
+      "DELETE",
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+    ),
+};
+
+export interface RunEventHandlers {
+  onOpen?: () => void;
+  onEvent: (event: RunEvent) => void;
+  onError?: () => void;
+}
+
+/**
+ * Subscribes to a run.
+ *
+ * The engine emits default-type SSE messages (`message`), so `onmessage`
+ * receives everything and the numeric `id:` is tracked by EventSource itself.
+ * On a dropped connection the browser reconnects with Last-Event-ID, and the
+ * engine replays only events with a larger id. Terminal events are handled by
+ * the caller, which must call the returned close function.
+ */
+export function subscribeRunEvents(
+  conversationId: string,
+  runId: string,
+  handlers: RunEventHandlers,
+): () => void {
+  const url = `/api/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}/events`;
+  const source = new EventSource(url);
+  let closed = false;
+
+  source.onopen = () => {
+    if (!closed) handlers.onOpen?.();
+  };
+  source.onmessage = (message) => {
+    if (closed) return;
+    try {
+      handlers.onEvent(JSON.parse(message.data) as RunEvent);
+    } catch {
+      // Ignore a malformed frame; the next frame can still be processed.
+    }
+  };
+  source.onerror = () => {
+    // EventSource reconnects by itself; the store only surfaces the status.
+    if (!closed) handlers.onError?.();
+  };
+
+  return () => {
+    closed = true;
+    source.close();
+  };
+}

@@ -1,0 +1,22 @@
+name: webagent-v2
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: webagent-postgres
+    environment:
+      POSTGRES_USER: webagent
+      POSTGRES_PASSWORD: webagent
+      POSTGRES_DB: webagent
+    ports:
+      - "5432:5432"
+    volumes:
+      - webagent_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webagent -d webagent"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  webagent_pgdata:
