@@ -6,12 +6,23 @@ import { z } from "zod";
 
 export const MAX_MESSAGE_CHARS = 20_000;
 
-export const createConversationSchema = z.object({
-  agentId: z.string().min(1).optional(),
+export const createWorkspaceSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "工作区名称不能为空")
+    .max(60, "工作区名称最多 60 个字符"),
+  path: z
+    .string()
+    .trim()
+    .max(500, "目录路径过长")
+    .optional()
+    .transform((value) => (value ? value : undefined)),
 });
 
-export const updateConversationSchema = z.object({
-  title: z.string().trim().min(1, "标题不能为空").max(80, "标题最多 80 个字符"),
+export const createConversationSchema = z.object({
+  workspaceId: z.string().min(1),
+  modelId: z.string().min(1),
 });
 
 export const sendMessageSchema = z.object({
@@ -20,17 +31,26 @@ export const sendMessageSchema = z.object({
     .trim()
     .min(1, "消息不能为空")
     .max(MAX_MESSAGE_CHARS, `消息最多 ${MAX_MESSAGE_CHARS} 个字符`),
+  modelId: z.string().min(1, "请选择模型"),
 });
 
-export const agentSnapshotSchema = z.object({
+export const workspaceSnapshotSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
-  systemPrompt: z.string(),
+  path: z.string().min(1),
 });
 
 export const createThreadSchema = z.object({
   id: z.string().uuid(),
-  agent: agentSnapshotSchema,
+  workspace: workspaceSnapshotSchema,
+});
+
+export const modelConfigSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  baseUrl: z.string().url(),
+  apiKey: z.string().min(1),
+  model: z.string().min(1),
 });
 
 export const createRunSchema = z.object({
@@ -39,25 +59,16 @@ export const createRunSchema = z.object({
     .trim()
     .min(1, "消息不能为空")
     .max(MAX_MESSAGE_CHARS, `消息最多 ${MAX_MESSAGE_CHARS} 个字符`),
+  model: modelConfigSchema,
 });
 
-export const registerDeviceSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  platform: z.string().trim().min(1).max(40),
-  capabilities: z.array(z.string()).default([]),
-});
-
-export const heartbeatSchema = z.object({
-  status: z.enum(["online", "offline"]).default("online"),
-});
-
+export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
 export type CreateConversationInput = z.infer<typeof createConversationSchema>;
-export type UpdateConversationInput = z.infer<typeof updateConversationSchema>;
 export type SendMessageInput = z.infer<typeof sendMessageSchema>;
-export type AgentSnapshot = z.infer<typeof agentSnapshotSchema>;
+export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshotSchema>;
 export type CreateThreadInput = z.infer<typeof createThreadSchema>;
+export type EngineModelConfig = z.infer<typeof modelConfigSchema>;
 export type CreateRunInput = z.infer<typeof createRunSchema>;
-export type RegisterDeviceInput = z.infer<typeof registerDeviceSchema>;
 
 /* ------------------------------------------------------------------ */
 /*  DTOs                                                               */
@@ -65,16 +76,24 @@ export type RegisterDeviceInput = z.infer<typeof registerDeviceSchema>;
 
 export interface UserDto {
   id: string;
+  username: string;
   displayName: string;
   createdAt: string;
 }
 
-export interface AgentDto {
+export interface ModelDto {
   id: string;
   name: string;
-  description: string;
-  systemPrompt: string;
-  model: string | null;
+  baseUrl: string;
+  model: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceDto {
+  id: string;
+  name: string;
+  path: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -82,8 +101,10 @@ export interface AgentDto {
 export interface ConversationDto {
   id: string;
   title: string;
-  agentId: string;
-  agentName: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspacePath: string;
+  modelId: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -105,8 +126,6 @@ export interface ToolTrace {
 
 export interface AssistantMeta {
   model?: string;
-  provider?: string;
-  demoMode?: boolean;
   steps?: number;
   tools?: ToolTrace[];
   interrupted?: boolean;
@@ -153,22 +172,12 @@ export interface RunDto {
   finishedAt: string | null;
 }
 
-export interface DeviceDto {
-  id: string;
-  name: string;
-  platform: string;
-  capabilities: string[];
-  status: "online" | "offline";
-  lastSeenAt: string;
-  registeredAt: string;
-}
-
 /* ------------------------------------------------------------------ */
 /*  SSE events (default EventSource "message" events)                  */
 /* ------------------------------------------------------------------ */
 
 export type RunEvent =
-  | { type: "run.started"; runId: string; model: string; demoMode: boolean }
+  | { type: "run.started"; runId: string; model: string }
   | { type: "message.delta"; runId: string; delta: string }
   | {
       type: "tool.started";
@@ -202,21 +211,13 @@ export const TERMINAL_EVENT_TYPES: readonly RunEventType[] = [
 /*  Admin API payloads                                                 */
 /* ------------------------------------------------------------------ */
 
-export interface EngineInfo {
-  provider: string;
-  model: string;
-  label: string;
-  demoMode: boolean;
-  maxSteps: number;
-  features: string[];
-}
-
 export interface BootstrapDto {
   user: UserDto;
-  agent: AgentDto;
+  users: UserDto[];
+  models: ModelDto[];
+  workspaces: WorkspaceDto[];
   conversations: ConversationDto[];
-  engine: { online: boolean; info: EngineInfo | null };
-  workspace: { name: string };
+  engineOnline: boolean;
 }
 
 export interface SendMessageResponse {

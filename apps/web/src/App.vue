@@ -5,74 +5,63 @@ import AppSidebar from "./components/AppSidebar.vue";
 import BrandMark from "./components/BrandMark.vue";
 import ChatHeader from "./components/ChatHeader.vue";
 import ChatView from "./components/ChatView.vue";
-import StatsPanel from "./components/StatsPanel.vue";
-import TracePanel from "./components/TracePanel.vue";
 import {
   bootstrap,
   clearNotice,
   closeSidebar,
+  closeWorkspaceDialog,
+  createWorkspace,
   currentConversation,
-  deleteConversation,
-  isBusy,
   refreshHealth,
-  renameConversation,
   state,
 } from "./stores/chat";
 
-type DialogType = "rename" | "delete" | null;
-
-const dialog = ref<DialogType>(null);
-const renameValue = ref("");
-const renameInput = ref<HTMLInputElement | null>(null);
-const dialogBusy = ref(false);
+const workspaceName = ref("");
+const workspacePath = ref("");
+const workspaceBusy = ref(false);
+const workspaceNameInput = ref<HTMLInputElement | null>(null);
 let healthTimer: ReturnType<typeof setInterval> | null = null;
 
-function openRename(): void {
-  if (!currentConversation.value) return;
-  renameValue.value = currentConversation.value.title;
-  dialog.value = "rename";
-  void nextTick(() => {
-    renameInput.value?.focus();
-    renameInput.value?.select();
-  });
-}
-
-function openDelete(): void {
-  if (!currentConversation.value || isBusy.value) return;
-  dialog.value = "delete";
+async function submitWorkspace(): Promise<void> {
+  const name = workspaceName.value.trim();
+  if (!name) {
+    state.workspaceError = "请填写工作区名称";
+    workspaceNameInput.value?.focus();
+    return;
+  }
+  if (workspaceBusy.value) return;
+  workspaceBusy.value = true;
+  const path = workspacePath.value.trim();
+  const ok = await createWorkspace(name, path || undefined);
+  workspaceBusy.value = false;
+  if (ok) {
+    workspaceName.value = "";
+    workspacePath.value = "";
+  }
 }
 
 function closeDialog(): void {
-  if (dialogBusy.value) return;
-  dialog.value = null;
-}
-
-async function submitRename(): Promise<void> {
-  const title = renameValue.value.trim();
-  if (!currentConversation.value) return;
-  if (!title) {
-    renameInput.value?.focus();
-    return;
-  }
-  dialogBusy.value = true;
-  const ok = await renameConversation(currentConversation.value.id, title);
-  dialogBusy.value = false;
-  if (ok) dialog.value = null;
-}
-
-async function confirmDelete(): Promise<void> {
-  if (!currentConversation.value) return;
-  dialogBusy.value = true;
-  const ok = await deleteConversation(currentConversation.value.id);
-  dialogBusy.value = false;
-  if (ok) dialog.value = null;
+  if (workspaceBusy.value) return;
+  closeWorkspaceDialog();
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key !== "Escape") return;
-  if (dialog.value) closeDialog();
+  if (state.workspaceDialogOpen) closeDialog();
   else if (state.sidebarOpen) closeSidebar();
 }
+
+watch(
+  () => state.workspaceDialogOpen,
+  async (open) => {
+    if (!open) return;
+    workspaceName.value = "";
+    workspacePath.value = "";
+    workspaceBusy.value = false;
+    await nextTick();
+    workspaceNameInput.value?.focus();
+  },
+);
 
 watch(
   () => [state.currentId, currentConversation.value?.title],
@@ -115,10 +104,8 @@ onBeforeUnmount(() => {
 
       <main class="main-shell">
         <template v-if="state.ready">
-          <ChatHeader @rename="openRename" @delete="openDelete" />
-          <ChatView v-if="state.view === 'chat'" />
-          <TracePanel v-else-if="state.view === 'trace'" />
-          <StatsPanel v-else />
+          <ChatHeader />
+          <ChatView />
         </template>
         <div v-else class="boot-screen" role="status">
           <div class="boot-mark"><BrandMark :size="44" /></div>
@@ -137,7 +124,7 @@ onBeforeUnmount(() => {
         <h1>工作台没有连上</h1>
         <p class="fatal-message">{{ state.bootError }}</p>
         <p class="fatal-hint">
-          确认 PostgreSQL 与管理端已经启动（pnpm dev:backend），然后重新连接。
+          确认 PostgreSQL 与管理端已经启动（pnpm dev:backend），并且 .env 里配置了 DEEPSEEK_API_KEY，然后重新连接。
         </p>
         <button class="retry-button" type="button" @click="bootstrap">
           <RotateCcw :size="15" />
@@ -162,60 +149,56 @@ onBeforeUnmount(() => {
     </Transition>
 
     <Transition name="fade">
-      <div v-if="dialog" class="modal-backdrop" @click.self="closeDialog">
-        <div
-          class="modal"
-          role="dialog"
-          aria-modal="true"
-          :aria-label="dialog === 'rename' ? '重命名对话' : '删除对话'"
-        >
-          <template v-if="dialog === 'rename'">
-            <div class="modal-head">
-              <h2>重命名对话</h2>
-              <button class="modal-close" type="button" aria-label="关闭" @click="closeDialog">
-                <X :size="16" />
-              </button>
-            </div>
-            <form @submit.prevent="submitRename">
+      <div v-if="state.workspaceDialogOpen" class="modal-backdrop" @click.self="closeDialog">
+        <div class="modal" role="dialog" aria-modal="true" aria-label="新建工作区">
+          <div class="modal-head">
+            <h2>新建工作区</h2>
+            <button class="modal-close" type="button" aria-label="关闭" @click="closeDialog">
+              <X :size="16" />
+            </button>
+          </div>
+          <p class="modal-copy">
+            工作区对应本机的一个目录。Agent 的 read_file、write_file、search_files、run_shell
+            都会在这个目录中运行。
+          </p>
+          <form @submit.prevent="submitWorkspace">
+            <label class="field">
+              <span class="field-label">工作区名称</span>
               <input
-                ref="renameInput"
-                v-model="renameValue"
-                class="modal-input"
+                ref="workspaceNameInput"
+                v-model="workspaceName"
                 type="text"
-                maxlength="80"
-                placeholder="给这段对话起个名字"
-                aria-label="对话标题"
+                maxlength="60"
+                placeholder="例如：web-agent 实验"
+                autocomplete="off"
               />
-              <div class="modal-actions">
-                <button class="btn ghost" type="button" @click="closeDialog">取消</button>
-                <button
-                  class="btn primary"
-                  type="submit"
-                  :disabled="dialogBusy || !renameValue.trim()"
-                >
-                  {{ dialogBusy ? "保存中…" : "保存" }}
-                </button>
-              </div>
-            </form>
-          </template>
-
-          <template v-else>
-            <div class="modal-head">
-              <h2>删除这个对话？</h2>
-              <button class="modal-close" type="button" aria-label="关闭" @click="closeDialog">
-                <X :size="16" />
-              </button>
-            </div>
-            <p class="modal-copy">
-              “{{ currentConversation?.title }}” 的消息与运行记录会一并从引擎端删除，这一步无法撤销。
+            </label>
+            <label class="field">
+              <span class="field-label">目录路径（可选）</span>
+              <input
+                v-model="workspacePath"
+                type="text"
+                maxlength="500"
+                placeholder="留空则自动在 data/workspaces 下创建"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <span class="field-hint">也可以填本机绝对路径；相对路径会解析到 data/workspaces</span>
+            </label>
+            <p v-if="state.workspaceError" class="modal-error" role="alert">
+              {{ state.workspaceError }}
             </p>
             <div class="modal-actions">
-              <button class="btn ghost" type="button" @click="closeDialog">保留对话</button>
-              <button class="btn danger" type="button" :disabled="dialogBusy" @click="confirmDelete">
-                {{ dialogBusy ? "删除中…" : "删除对话" }}
+              <button class="btn ghost" type="button" @click="closeDialog">取消</button>
+              <button
+                class="btn primary"
+                type="submit"
+                :disabled="workspaceBusy || !workspaceName.trim()"
+              >
+                {{ workspaceBusy ? "创建中…" : "创建工作区" }}
               </button>
             </div>
-          </template>
+          </form>
         </div>
       </div>
     </Transition>
@@ -285,7 +268,7 @@ onBeforeUnmount(() => {
 }
 
 .fatal-card {
-  width: min(100%, 480px);
+  width: min(100%, 500px);
   padding: 34px 34px 30px;
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -402,7 +385,7 @@ onBeforeUnmount(() => {
 }
 
 .modal {
-  width: min(100%, 440px);
+  width: min(100%, 480px);
   padding: 18px 18px 16px;
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -439,31 +422,60 @@ onBeforeUnmount(() => {
   color: var(--ink);
 }
 
-.modal-input {
+.modal-copy {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 14px;
+}
+
+.field-label {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.field input {
   width: 100%;
-  margin-top: 16px;
-  padding: 10px 12px;
+  padding: 9px 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: 9px;
   outline: 0;
   background: var(--paper);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.5;
   transition:
     border-color 0.15s var(--ease),
     box-shadow 0.15s var(--ease);
 }
 
-.modal-input:focus {
+.field input:focus {
   border-color: #a9b9e8;
   box-shadow: 0 0 0 4px rgba(49, 94, 231, 0.08);
 }
 
-.modal-copy {
-  margin: 12px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.75;
+.field-hint {
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.modal-error {
+  margin: 11px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #f0d6cf;
+  border-radius: 8px;
+  background: #fdf5f2;
+  color: #8d3c31;
+  font-size: 12px;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
@@ -508,15 +520,6 @@ onBeforeUnmount(() => {
 
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-strong);
-}
-
-.btn.danger {
-  background: var(--danger);
-  color: #fff;
-}
-
-.btn.danger:hover:not(:disabled) {
-  background: #983128;
 }
 
 .spin {

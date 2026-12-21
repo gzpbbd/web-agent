@@ -18,7 +18,6 @@ export interface OpenAICompatibleOptions {
   apiKey: string;
   model: string;
   timeoutMs: number;
-  label?: string;
 }
 
 interface OpenAIDeltaToolCall {
@@ -90,13 +89,9 @@ async function* readLines(
  * (OpenAI, DeepSeek, Qwen, vLLM, Ollama, ...). No vendor SDK is required.
  */
 export class OpenAICompatibleProvider implements ModelProvider {
-  readonly key = "openai";
-  readonly label: string;
   readonly model: string;
-  readonly demoMode = false;
 
   constructor(private readonly options: OpenAICompatibleOptions) {
-    this.label = options.label ?? "OpenAI 兼容模型";
     this.model = options.model;
   }
 

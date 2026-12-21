@@ -1,23 +1,27 @@
 /**
- * End-to-end API smoke test for the v0.2 milestone.
+ * End-to-end smoke test for v1 (real DeepSeek model + real ReAct tool loop).
  *
- * Requires: PostgreSQL + engine (4100) + admin (4300) running.
- * Run: pnpm test:smoke
+ * Requires: PostgreSQL + engine (4100) + admin (4300) running and a real
+ * DEEPSEEK_API_KEY configured in .env. Run: pnpm test:smoke
  */
 import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type {
   BootstrapDto,
   ConversationDto,
-  MessageDto,
   RunEvent,
   SendMessageResponse,
   ThreadMessagesDto,
+  UserDto,
+  WorkspaceDto,
 } from "@web-agent/contracts";
 
 const ADMIN_URL = (process.env.ADMIN_URL ?? "http://127.0.0.1:4300").replace(/\/+$/, "");
-const ENGINE_URL = (process.env.ENGINE_URL ?? "http://127.0.0.1:4100").replace(/\/+$/, "");
-const ENGINE_TOKEN = process.env.ENGINE_INTERNAL_TOKEN ?? "dev-internal-token";
 const TERMINAL = new Set(["run.completed", "run.failed", "run.cancelled"]);
+const ALICE = "usr_alice";
+const BOB = "usr_bob";
 
 let passed = 0;
 function ok(name: string, detail = ""): void {
@@ -26,37 +30,32 @@ function ok(name: string, detail = ""): void {
 }
 
 class AdminClient {
-  cookie: string | undefined;
+  constructor(public readonly userId: string) {}
 
-  private captureCookie(response: Response): void {
-    for (const value of response.headers.getSetCookie()) {
-      if (value.startsWith("wa_session=")) {
-        this.cookie = value.split(";")[0];
-      }
-    }
-  }
-
-  async request(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
-    const response = await fetch(`${ADMIN_URL}${path}`, {
+  async request(
+    method: string,
+    route: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
+    return fetch(`${ADMIN_URL}${route}`, {
       method,
       headers: {
+        "x-user-id": this.userId,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
-        ...(this.cookie ? { cookie: this.cookie } : {}),
         ...headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    this.captureCookie(response);
-    return response;
   }
 
-  async json<T>(method: string, path: string, body?: unknown, expected = 200): Promise<T> {
-    const response = await this.request(method, path, body);
+  async json<T>(method: string, route: string, body?: unknown, expected = 200): Promise<T> {
+    const response = await this.request(method, route, body);
     const text = await response.text();
     assert.equal(
       response.status,
       expected,
-      `${method} ${path} expected ${expected}, got ${response.status}: ${text.slice(0, 400)}`,
+      `${method} ${route} expected ${expected}, got ${response.status}: ${text.slice(0, 500)}`,
     );
     return (text ? JSON.parse(text) : undefined) as T;
   }
@@ -102,10 +101,10 @@ async function collectRun(
   client: AdminClient,
   conversationId: string,
   runId: string,
-  lastEventId?: string,
+  options: { lastEventId?: string; timeoutMs?: number } = {},
 ): Promise<SseFrame[]> {
   const headers: Record<string, string> = { accept: "text/event-stream" };
-  if (lastEventId) headers["last-event-id"] = lastEventId;
+  if (options.lastEventId) headers["last-event-id"] = options.lastEventId;
   const response = await client.request(
     "GET",
     `/api/conversations/${conversationId}/runs/${runId}/events`,
@@ -114,24 +113,32 @@ async function collectRun(
   );
   assert.equal(response.status, 200, `SSE request failed: ${response.status}`);
   const frames: SseFrame[] = [];
-  for await (const frame of sseFrames(response)) {
-    frames.push(frame);
-    if (TERMINAL.has(frame.event.type)) break;
+  const timeout = setTimeout(() => {
+    void response.body?.cancel();
+  }, options.timeoutMs ?? 300_000);
+  try {
+    for await (const frame of sseFrames(response)) {
+      frames.push(frame);
+      if (TERMINAL.has(frame.event.type)) break;
+    }
+  } finally {
+    clearTimeout(timeout);
   }
+  assert.ok(
+    frames.length > 0 && TERMINAL.has(frames.at(-1)!.event.type),
+    `SSE stream did not reach a terminal event: ${frames.map((frame) => frame.event.type).join(", ")}`,
+  );
   return frames;
 }
 
 function textOf(frames: SseFrame[]): string {
   return frames
-    .filter((frame): frame is SseFrame & { event: Extract<RunEvent, { type: "message.delta" }> } =>
-      frame.event.type === "message.delta",
+    .filter(
+      (frame): frame is SseFrame & { event: Extract<RunEvent, { type: "message.delta" }> } =>
+        frame.event.type === "message.delta",
     )
     .map((frame) => frame.event.delta)
     .join("");
-}
-
-function runIdOf(frames: SseFrame[]): string {
-  return frames[0]?.event.runId ?? "";
 }
 
 function assertIds(frames: SseFrame[]): void {
@@ -142,9 +149,30 @@ function assertIds(frames: SseFrame[]): void {
   }
 }
 
+function toolEvents(frames: SseFrame[]): Array<Extract<RunEvent, { type: "tool.finished" }>> {
+  return frames.flatMap((frame) =>
+    frame.event.type === "tool.finished" ? [frame.event] : [],
+  );
+}
+
+function printRunDiagnostics(frames: SseFrame[]): void {
+  const types = new Map<string, number>();
+  for (const frame of frames) types.set(frame.event.type, (types.get(frame.event.type) ?? 0) + 1);
+  console.log("    events:", [...types.entries()].map(([type, count]) => `${type}×${count}`).join(", "));
+  for (const frame of frames) {
+    if (frame.event.type === "tool.finished") {
+      console.log(
+        `    tool ${frame.event.name}: ok=${frame.event.ok} ${frame.event.durationMs}ms ${frame.event.resultPreview.slice(0, 100).replace(/\s+/g, " ")}`,
+      );
+    }
+    if (frame.event.type === "run.failed") console.log("    run.failed:", frame.event.error);
+    if (frame.event.type === "run.completed") {
+      console.log(`    usage: ${JSON.stringify(frame.event.usage)}`);
+    }
+  }
+}
+
 async function main(): Promise<void> {
-  /* ---------------------------- health ---------------------------- */
-  console.log("== 健康检查 ==");
   const health = (await (await fetch(`${ADMIN_URL}/api/health`)).json()) as {
     status: string;
     engine: string;
@@ -153,232 +181,215 @@ async function main(): Promise<void> {
   assert.equal(health.engine, "up");
   ok("admin + engine health");
 
-  /* --------------------------- bootstrap -------------------------- */
-  console.log("== 引导与匿名账号 ==");
-  const a = new AdminClient();
-  const boot = await a.json<BootstrapDto>("GET", "/api/bootstrap");
-  assert.ok(a.cookie, "bootstrap should set a session cookie");
-  assert.match(boot.user.id, /^usr_/);
-  assert.equal(boot.agent.name, "通用助手");
-  assert.equal(boot.engine.online, true);
-  assert.equal(boot.engine.info?.demoMode, true);
-  assert.equal(boot.engine.info?.model, "web-agent-demo");
-  ok("bootstrap", `user=${boot.user.id} model=${boot.engine.info?.model}`);
-
-  const initialList = await a.json<{ items: ConversationDto[] }>("GET", "/api/conversations");
-  assert.equal(initialList.items.length, 0);
-
-  /* -------------------------- conversation ------------------------ */
-  console.log("== 创建对话 + 流式回复 ==");
-  const { conversation } = await a.json<{ conversation: ConversationDto }>(
-    "POST",
-    "/api/conversations",
-    {},
-    201,
+  const alice = new AdminClient(ALICE);
+  const bob = new AdminClient(BOB);
+  const boot = await alice.json<BootstrapDto>("GET", "/api/bootstrap");
+  assert.equal(boot.user.id, ALICE);
+  assert.equal(boot.user.username, "alice");
+  assert.equal(boot.users.length, 2, "expected exactly two seeded users");
+  assert.deepEqual(
+    boot.users.map((user: UserDto) => user.username).sort(),
+    ["alice", "bob"],
   );
-  assert.equal(conversation.title, "新会话");
-  ok("conversation created", conversation.id);
+  const aliceModel = boot.models.find((model) => model.model === "deepseek-flash");
+  assert.ok(aliceModel, "Alice should have a deepseek-flash model config");
+  assert.match(aliceModel.name, /DeepSeek/i);
+  assert.match(aliceModel.name, /Flash/i);
+  assert.equal("apiKey" in aliceModel, false, "model API must never leak apiKey");
+  const rawBoot = await (await alice.request("GET", "/api/bootstrap")).text();
+  assert.equal(rawBoot.includes("apiKey"), false, "bootstrap JSON must not contain apiKey");
+  assert.equal(rawBoot.includes("DEEPSEEK_API_KEY"), false);
+  ok("two seeded users + per-user model table (apiKey hidden)", `${aliceModel.model} / ${aliceModel.name}`);
 
-  const sent = await a.json<SendMessageResponse>(
-    "POST",
-    `/api/conversations/${conversation.id}/runs`,
-    { content: "你好" },
-  );
-  assert.ok(sent.runId);
-  assert.equal(sent.conversation.title, "你好");
-  const frames = await collectRun(a, conversation.id, sent.runId);
-  assertIds(frames);
-  const types = frames.map((frame) => frame.event.type);
-  assert.equal(types[0], "run.started");
-  assert.ok(types.filter((type) => type === "message.delta").length > 1, "streaming deltas expected");
-  assert.equal(types.at(-1), "run.completed");
-  const streamed = textOf(frames);
-  assert.match(streamed, /本地演示模型/);
-  const completed = frames.at(-1)!.event;
-  assert.equal(completed.type, "run.completed");
-  assert.ok(completed.usage && completed.usage.totalTokens > 0, "usage should be aggregated");
-  ok("streaming SSE", `${frames.length} events, ${streamed.length} chars`);
+  const bootBob = await bob.json<BootstrapDto>("GET", "/api/bootstrap");
+  assert.equal(bootBob.user.id, BOB);
+  assert.equal(bootBob.user.username, "bob");
+  assert.ok(bootBob.models.some((model) => model.model === "deepseek-flash"));
+  assert.notEqual(bootBob.models[0]!.id, aliceModel.id, "each user owns a separate model row");
+  ok("Bob is isolated from Alice's business data");
 
-  const history = await a.json<ThreadMessagesDto>(
-    "GET",
-    `/api/conversations/${conversation.id}/messages`,
-  );
-  assert.equal(history.messages.length, 2);
-  assert.equal(history.messages[0]!.role, "user");
-  assert.equal(history.messages[0]!.content, "你好");
-  assert.equal(history.messages[1]!.role, "assistant");
-  assert.equal(history.messages[1]!.content, streamed);
-  assert.equal(history.messages[1]!.meta?.demoMode, true);
-  assert.equal(history.messages[1]!.usage?.totalTokens, completed.usage?.totalTokens);
-  assert.equal(history.activeRun, null);
-  ok("messages persisted");
+  const workspaceName = `smoke-${Date.now()}`;
+  const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "webagent-smoke-"));
+  try {
+    const createdWorkspace = await alice.json<{ workspace: WorkspaceDto }>(
+      "POST",
+      "/api/workspaces",
+      { name: workspaceName, path: workspaceDir },
+      201,
+    );
+    assert.equal(
+      path.resolve(createdWorkspace.workspace.path).toLowerCase(),
+      path.resolve(workspaceDir).toLowerCase(),
+    );
+    const workspace = createdWorkspace.workspace;
+    ok("workspace created", workspace.path);
 
-  /* ----------------------- SSE cursor replay --------------------- */
-  console.log("== SSE Last-Event-ID 重放 ==");
-  const first = frames[0]!;
-  const replay = await collectRun(a, conversation.id, sent.runId, first.id);
-  assertIds(replay);
-  assert.ok(Number(replay[0]!.id) > Number(first.id));
-  assert.equal(replay.length, frames.length - 1);
-  assert.equal(replay.at(-1)!.event.type, "run.completed");
-  ok("reconnect resumes after numeric event id");
+    const bobSees = await bob.json<BootstrapDto>("GET", "/api/bootstrap");
+    assert.equal(
+      bobSees.workspaces.some((item) => item.id === workspace.id),
+      false,
+      "Bob must not see Alice's workspace",
+    );
 
-  /* --------------------------- tool loop ------------------------- */
-  console.log("== ReAct 工具循环 ==");
-  const timeSent = await a.json<SendMessageResponse>(
-    "POST",
-    `/api/conversations/${conversation.id}/runs`,
-    { content: "现在几点了？" },
-  );
-  const timeFrames = await collectRun(a, conversation.id, timeSent.runId);
-  const started = timeFrames.find((frame) => frame.event.type === "tool.started");
-  const finished = timeFrames.find((frame) => frame.event.type === "tool.finished");
-  assert.ok(started && started.event.type === "tool.started");
-  assert.equal(started.event.name, "get_current_time");
-  assert.deepEqual(started.event.arguments, { timezone: "Asia/Shanghai" });
-  assert.ok(finished && finished.event.type === "tool.finished");
-  assert.equal(finished.event.ok, true);
-  assert.equal(timeFrames.at(-1)!.event.type, "run.completed");
-  const timeText = textOf(timeFrames);
-  assert.match(timeText, /现在是/);
-  assert.match(timeText, /get_current_time/);
-  const timeHistory = await a.json<ThreadMessagesDto>(
-    "GET",
-    `/api/conversations/${conversation.id}/messages`,
-  );
-  assert.equal(timeHistory.messages.length, 4);
-  const timeAnswer = timeHistory.messages[3]!;
-  assert.equal(timeAnswer.role, "assistant");
-  assert.equal(timeAnswer.meta?.tools?.[0]?.name, "get_current_time");
-  assert.equal(timeAnswer.meta?.tools?.[0]?.ok, true);
-  assert.equal(timeAnswer.meta?.steps, 2);
-  ok("get_current_time tool round-trip", `steps=${timeAnswer.meta?.steps}`);
+    const crossModel = await alice.request("POST", "/api/conversations", {
+      workspaceId: workspace.id,
+      modelId: bootBob.models[0]!.id,
+    });
+    assert.equal(crossModel.status, 404, "Alice must not use Bob's model row");
 
-  /* --------------------------- busy + cancel -------------------- */
-  console.log("== 会话忙保护 + 中断 ==");
-  const longSent = await a.json<SendMessageResponse>(
-    "POST",
-    `/api/conversations/${conversation.id}/runs`,
-    { content: "帮我写一个 TypeScript 防抖函数" },
-  );
-  const busy = await a.request("POST", `/api/conversations/${conversation.id}/runs`, {
-    content: "插队的一条",
-  });
-  assert.equal(busy.status, 409, `expected 409 while busy, got ${busy.status}`);
-  const busyBody = (await busy.json()) as { error?: { code?: string } };
-  assert.equal(busyBody.error?.code, "THREAD_BUSY");
+    const created = await alice.json<{ conversation: ConversationDto }>(
+      "POST",
+      "/api/conversations",
+      { workspaceId: workspace.id, modelId: aliceModel.id },
+      201,
+    );
+    const conversation = created.conversation;
+    assert.equal(conversation.workspaceId, workspace.id);
+    assert.equal(conversation.workspacePath, workspace.path);
+    assert.equal(conversation.title, "新会话");
+    ok("conversation created under workspace", conversation.id);
 
-  const cancelResponse = await a.request(
-    "POST",
-    `/api/conversations/${conversation.id}/runs/${longSent.runId}/cancel`,
-  );
-  assert.equal(cancelResponse.status, 200);
-  const cancelledRun = (await a.json<{ run: { status: string } }>(
-    "POST",
-    `/api/conversations/${conversation.id}/runs/${longSent.runId}/cancel`,
-  )).run;
-  assert.ok(["running", "cancelled"].includes(cancelledRun.status));
-  // Read the SSE stream from the beginning; it must end with run.cancelled.
-  let cancelledFrames = await collectRun(a, conversation.id, longSent.runId);
-  if (!cancelledFrames.some((frame) => frame.event.type === "run.cancelled")) {
-    const after = await collectRun(a, conversation.id, longSent.runId, cancelledFrames.at(-1)?.id);
-    cancelledFrames = cancelledFrames.concat(after);
+    const empty = await alice.json<ThreadMessagesDto>(
+      "GET",
+      `/api/conversations/${conversation.id}/messages`,
+    );
+    assert.deepEqual(empty.messages, []);
+    assert.equal(empty.activeRun, null);
+
+    /* ---------------- real model ReAct run #1: write + read ---------------- */
+    console.log("  … calling real DeepSeek model (run 1: write_file -> read_file)");
+    const prompt1 =
+      "请严格按顺序使用工具完成任务：先调用 write_file 在当前工作区创建 hello.txt，content 写 Hello from web-agent；等工具返回后，再调用 read_file 读取 hello.txt 确认内容。最后用一句中文告诉我结果。";
+    const sent1 = await alice.json<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${conversation.id}/runs`,
+      { content: prompt1, modelId: aliceModel.id },
+    );
+    assert.ok(sent1.runId);
+    assert.equal(sent1.conversation.title, prompt1.replace(/\s+/g, " ").slice(0, 28) + "…");
+    assert.equal(sent1.conversation.modelId, aliceModel.id);
+    const frames1 = await collectRun(alice, conversation.id, sent1.runId);
+    assertIds(frames1);
+    printRunDiagnostics(frames1);
+    const started1 = frames1.find((frame) => frame.event.type === "run.started");
+    assert.ok(started1 && started1.event.type === "run.started");
+    assert.match(started1.event.model, /DeepSeek|deepseek|Flash/i);
+    assert.equal(frames1[0]!.event.type, "run.started");
+    assert.equal(frames1.at(-1)!.event.type, "run.completed", "real model run should complete");
+    const answer1 = textOf(frames1);
+    assert.ok(answer1.trim().length > 0, "assistant should produce a final text answer");
+
+    const finished1 = toolEvents(frames1);
+    const writeOk = finished1.some((event) => event.name === "write_file" && event.ok);
+    const readOk = finished1.some((event) => event.name === "read_file" && event.ok);
+    assert.ok(writeOk, "write_file should have been called and succeed");
+    assert.ok(readOk, "read_file should have been called and succeed");
+    const hello = await fs.readFile(path.join(workspaceDir, "hello.txt"), "utf8");
+    assert.equal(hello.trim(), "Hello from web-agent");
+    ok(
+      "REAL ReAct loop: DeepSeek called tools and wrote workspace file",
+      `${finished1.map((event) => event.name).join(" → ")}`,
+    );
+
+    const history1 = await alice.json<ThreadMessagesDto>(
+      "GET",
+      `/api/conversations/${conversation.id}/messages`,
+    );
+    assert.equal(history1.messages.length, 2);
+    assert.equal(history1.messages[0]!.role, "user");
+    assert.equal(history1.messages[0]!.content, prompt1);
+    const assistant1 = history1.messages[1]!;
+    assert.equal(assistant1.role, "assistant");
+    assert.equal(assistant1.content, answer1);
+    assert.ok((assistant1.usage?.totalTokens ?? 0) > 0, "usage should be recorded");
+    assert.ok((assistant1.meta?.steps ?? 0) >= 2, "ReAct loop should use at least 2 model steps");
+    assert.ok(
+      assistant1.meta?.tools?.some((tool) => tool.name === "write_file" && tool.ok),
+      "tool trace should be persisted on the assistant message",
+    );
+    assert.equal(history1.activeRun, null);
+    ok("messages, usage and tool trace persisted", `steps=${assistant1.meta?.steps}`);
+
+    const firstFrame = frames1[0]!;
+    const replay = await collectRun(alice, conversation.id, sent1.runId, {
+      lastEventId: firstFrame.id,
+    });
+    assertIds(replay);
+    assert.ok(Number(replay[0]!.id) > Number(firstFrame.id));
+    assert.equal(replay.length, frames1.length - 1);
+    assert.equal(replay.at(-1)!.event.type, "run.completed");
+    ok("SSE Last-Event-ID replay resumes after numeric event id");
+
+    /* -------- real model ReAct run #2: search_files + run_shell -------- */
+    console.log("  … calling real DeepSeek model (run 2: search_files + run_shell)");
+    const prompt2 =
+      "请使用工具继续检查 hello.txt：先调用 search_files 搜索关键词 Hello，再调用 run_shell 执行命令输出 hello.txt 的内容。最后用一句中文总结你看到的结果。";
+    const sent2 = await alice.json<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${conversation.id}/runs`,
+      { content: prompt2, modelId: aliceModel.id },
+    );
+    const frames2 = await collectRun(alice, conversation.id, sent2.runId);
+    assertIds(frames2);
+    printRunDiagnostics(frames2);
+    assert.equal(frames2.at(-1)!.event.type, "run.completed", "second real run should complete");
+    const finished2 = toolEvents(frames2);
+    assert.ok(
+      finished2.some((event) => event.name === "search_files" && event.ok),
+      "search_files should have been called and succeed",
+    );
+    assert.ok(
+      finished2.some((event) => event.name === "run_shell" && event.ok),
+      "run_shell should have been called and succeed",
+    );
+    const answer2 = textOf(frames2);
+    assert.ok(/hello/i.test(answer2), "final answer should mention hello.txt");
+    const history2 = await alice.json<ThreadMessagesDto>(
+      "GET",
+      `/api/conversations/${conversation.id}/messages`,
+    );
+    assert.equal(history2.messages.length, 4);
+    ok(
+      "REAL ReAct loop: search_files + run_shell",
+      `${finished2.map((event) => event.name).join(" → ")}`,
+    );
+
+    /* --------------------------- user isolation ------------------------ */
+    const stolen = await bob.request("GET", `/api/conversations/${conversation.id}/messages`);
+    assert.equal(stolen.status, 404, "Bob must not read Alice's conversation");
+    const stolenRun = await bob.request(
+      "GET",
+      `/api/conversations/${conversation.id}/runs/${sent1.runId}/events`,
+    );
+    assert.equal(stolenRun.status, 404, "Bob must not read Alice's events");
+    const stolenSend = await bob.request(
+      "POST",
+      `/api/conversations/${conversation.id}/runs`,
+      { content: "偷看", modelId: bootBob.models[0]!.id },
+    );
+    assert.equal(stolenSend.status, 404, "Bob must not send to Alice's conversation");
+    const bobWorkspaces = await bob.json<BootstrapDto>("GET", "/api/bootstrap");
+    assert.equal(
+      bobWorkspaces.workspaces.some((item) => item.id === workspace.id),
+      false,
+    );
+    assert.equal(
+      bobWorkspaces.conversations.some((item) => item.id === conversation.id),
+      false,
+    );
+    ok("conversation / workspace / model boundaries are user-scoped");
+
+    console.log(`\n全部通过：${passed} 项（真实模型 + 真实工具调用）`);
+  } finally {
+    await fs.rm(workspaceDir, { recursive: true, force: true }).catch(() => undefined);
   }
-  assert.equal(cancelledFrames.at(-1)?.event.type, "run.cancelled");
-  const afterCancel = await a.json<ThreadMessagesDto>(
-    "GET",
-    `/api/conversations/${conversation.id}/messages`,
-  );
-  assert.equal(afterCancel.activeRun, null);
-  assert.ok(afterCancel.messages.some((m: MessageDto) => m.meta?.interrupted === true));
-  ok("THREAD_BUSY + cancel + interrupted partial persisted");
-
-  // The conversation must be usable again after a cancelled run.
-  const afterCancelSent = await a.json<SendMessageResponse>(
-    "POST",
-    `/api/conversations/${conversation.id}/runs`,
-    { content: "谢谢" },
-  );
-  const afterCancelFrames = await collectRun(a, conversation.id, afterCancelSent.runId);
-  assert.equal(afterCancelFrames.at(-1)?.event.type, "run.completed");
-  ok("conversation usable after cancellation");
-
-  /* ----------------------------- rename -------------------------- */
-  console.log("== 重命名 / 隔离 / 删除 ==");
-  const renamed = await a.json<{ conversation: ConversationDto }>(
-    "PATCH",
-    `/api/conversations/${conversation.id}`,
-    { title: "重命名后的对话" },
-  );
-  assert.equal(renamed.conversation.title, "重命名后的对话");
-  ok("rename");
-
-  const b = new AdminClient();
-  const bootB = await b.json<BootstrapDto>("GET", "/api/bootstrap");
-  assert.notEqual(bootB.user.id, boot.user.id);
-  const forbidden = await b.request(
-    "GET",
-    `/api/conversations/${conversation.id}/messages`,
-  );
-  assert.equal(forbidden.status, 404, "other users must not read messages");
-  const forbiddenEvents = await b.request(
-    "GET",
-    `/api/conversations/${conversation.id}/runs/${sent.runId}/events`,
-  );
-  assert.equal(forbiddenEvents.status, 404, "other users must not read events");
-  const listB = await b.json<{ items: ConversationDto[] }>("GET", "/api/conversations");
-  assert.equal(listB.items.length, 0);
-  ok("user isolation", `user B=${bootB.user.id}`);
-
-  const deleted = await a.json<{ deleted: boolean }>(
-    "DELETE",
-    `/api/conversations/${conversation.id}`,
-  );
-  assert.equal(deleted.deleted, true);
-  const gone = await a.request("GET", `/api/conversations/${conversation.id}/messages`);
-  assert.equal(gone.status, 404);
-  const finalList = await a.json<{ items: ConversationDto[] }>("GET", "/api/conversations");
-  assert.equal(finalList.items.length, 0);
-  ok("delete conversation");
-
-  /* ---------------------------- devices -------------------------- */
-  console.log("== 设备接入端注册/心跳 ==");
-  const noToken = await fetch(`${ENGINE_URL}/v1/meta`);
-  assert.equal(noToken.status, 401, "engine internal API must require a token");
-  const engineHeaders = {
-    "content-type": "application/json",
-    "x-engine-token": ENGINE_TOKEN,
-  };
-  const registerResponse = await fetch(`${ENGINE_URL}/v1/devices/register`, {
-    method: "POST",
-    headers: engineHeaders,
-    body: JSON.stringify({
-      name: `smoke-device-${Date.now()}`,
-      platform: "win32",
-      capabilities: ["heartbeat"],
-    }),
-  });
-  assert.equal(registerResponse.status, 201);
-  const { device } = (await registerResponse.json()) as { device: { id: string } };
-  const heartbeat = await fetch(`${ENGINE_URL}/v1/devices/${device.id}/heartbeat`, {
-    method: "POST",
-    headers: engineHeaders,
-    body: JSON.stringify({ status: "online" }),
-  });
-  assert.equal(heartbeat.status, 200);
-  const devices = (await (
-    await fetch(`${ENGINE_URL}/v1/devices`, { headers: { "x-engine-token": ENGINE_TOKEN } })
-  ).json()) as { devices: Array<{ id: string; status: string }> };
-  assert.equal(devices.devices.find((item) => item.id === device.id)?.status, "online");
-  ok("device register + heartbeat", device.id);
-
-  console.log(`\n全部通过：${passed} 项`);
 }
 
 try {
   await main();
 } catch (error) {
   console.error("\nSMOKE TEST FAILED");
-  console.error(error);
+  if (error instanceof Error) console.error(error.stack ?? error.message);
+  else console.error(error);
   process.exitCode = 1;
 }

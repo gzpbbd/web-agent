@@ -1,64 +1,367 @@
-import type { ToolDefinition } from "../../domain/tools.ts";
+import { spawn, type ChildProcess } from "node:child_process";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import type {
+  ToolContext,
+  ToolDefinition,
+  ToolExecutionResult,
+} from "../../domain/tools.ts";
 
-const DEFAULT_TIMEZONE = "Asia/Shanghai";
+const MAX_READ_CHARS = 30_000;
+const MAX_READ_FILE_BYTES = 2_000_000;
+const MAX_SEARCH_FILE_BYTES = 512_000;
+const MAX_SEARCH_RESULTS = 60;
+const MAX_SHELL_OUTPUT = 20_000;
+const SHELL_TIMEOUT_MS = 30_000;
+const SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  ".next",
+  ".cache",
+  "coverage",
+  ".local-artifacts",
+]);
 
-const getCurrentTime: ToolDefinition = {
-  name: "get_current_time",
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function clampInteger(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(Math.trunc(parsed), min), max);
+}
+
+/** Resolves a path and refuses anything outside the workspace root. */
+function resolveInsideWorkspace(workspacePath: string, relativePath: string): string {
+  const root = path.resolve(workspacePath);
+  const target = path.resolve(root, relativePath);
+  const relative = path.relative(root, target);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error("路径必须位于当前工作区内");
+  }
+  return target;
+}
+
+function toPosix(value: string): string {
+  return value.split(path.sep).join("/");
+}
+
+function textResult(ok: boolean, content: string): ToolExecutionResult {
+  return { ok, content };
+}
+
+async function* walkFiles(
+  root: string,
+  directory: string,
+): AsyncGenerator<{ absolute: string; relative: string }> {
+  let entries;
+  try {
+    entries = await fs.readdir(directory, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const absolute = path.join(directory, entry.name);
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      yield* walkFiles(root, absolute);
+    } else if (entry.isFile()) {
+      yield { absolute, relative: toPosix(path.relative(root, absolute)) };
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  read_file                                                          */
+/* ------------------------------------------------------------------ */
+
+const readFile: ToolDefinition = {
+  name: "read_file",
   description:
-    "获取当前的日期与时间。返回值包含 ISO 时间和按指定 IANA 时区格式化后的本地时间。",
+    "读取当前工作区内的文本文件，返回带行号的内容。可以只读取一段行范围（start_line 从 1 开始）。",
   parameters: {
     type: "object",
     properties: {
-      timezone: {
-        type: "string",
-        description: "IANA 时区，例如 Asia/Shanghai 或 Europe/Berlin，默认 Asia/Shanghai",
-      },
+      path: { type: "string", description: "相对工作区的文件路径，例如 src/index.ts" },
+      start_line: { type: "integer", minimum: 1, description: "起始行号，默认 1" },
+      limit: { type: "integer", minimum: 1, maximum: 2000, description: "最多读取多少行，默认 400" },
     },
+    required: ["path"],
     additionalProperties: false,
   },
-  async execute(args) {
-    const timezone =
-      typeof args.timezone === "string" && args.timezone.trim()
-        ? args.timezone.trim()
-        : DEFAULT_TIMEZONE;
-    const now = new Date();
+  async execute(args, ctx) {
     try {
-      const local = new Intl.DateTimeFormat("zh-CN", {
-        timeZone: timezone,
-        dateStyle: "full",
-        timeStyle: "medium",
-      }).format(now);
-      const localIso = new Intl.DateTimeFormat("sv-SE", {
-        timeZone: timezone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      })
-        .format(now)
-        .replace(" ", "T");
-      return {
-        ok: true,
-        content: JSON.stringify({
-          timeZone: timezone,
-          iso: now.toISOString(),
-          local,
-          localIso,
-        }),
-      };
-    } catch {
-      return { ok: false, content: `无法识别时区：${timezone}` };
+      const relativePath = typeof args.path === "string" ? args.path.trim() : "";
+      if (!relativePath) return textResult(false, "path 不能为空");
+      const absolute = resolveInsideWorkspace(ctx.workspacePath, relativePath);
+      const stat = await fs.stat(absolute);
+      if (!stat.isFile()) return textResult(false, `不是文件：${relativePath}`);
+      if (stat.size > MAX_READ_FILE_BYTES) {
+        return textResult(false, `文件过大（${stat.size} 字节），请使用 search_files 或 shell 定位内容`);
+      }
+      const raw = await fs.readFile(absolute, "utf8");
+      const lines = raw.split(/\r?\n/);
+      const start = clampInteger(args.start_line, 1, 1, Math.max(lines.length, 1));
+      const limit = clampInteger(args.limit, 400, 1, 2000);
+      const slice = lines.slice(start - 1, start - 1 + limit);
+      const numbered = slice
+        .map((line, index) => `${String(start + index).padStart(4, " ")} | ${line}`)
+        .join("\n");
+      let content = numbered.slice(0, MAX_READ_CHARS);
+      if (numbered.length > MAX_READ_CHARS) {
+        content += "\n\n[内容过长，已截断；请缩小 start_line / limit 范围]";
+      }
+      const shownEnd = start + slice.length - 1;
+      if (shownEnd < lines.length) {
+        content += `\n\n[已显示第 ${start}-${shownEnd} 行，共 ${lines.length} 行]`;
+      }
+      return textResult(true, content);
+    } catch (error) {
+      return textResult(false, `读取失败：${messageOf(error)}`);
     }
   },
 };
 
-/**
- * 第一版只开放一个只读的引擎端工具，用来跑通 ReAct 循环。
- * 后续的目录工具、设备工具、MCP / Skill 工具都注册到同一个 ToolRegistry。
- */
-export function buildBuiltinTools(): ToolDefinition[] {
-  return [getCurrentTime];
+/* ------------------------------------------------------------------ */
+/*  write_file                                                         */
+/* ------------------------------------------------------------------ */
+
+const writeFile: ToolDefinition = {
+  name: "write_file",
+  description:
+    "在当前工作区内创建或覆盖一个文本文件（自动创建父目录）。append 为 true 时追加到文件末尾。",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "相对工作区的文件路径" },
+      content: { type: "string", description: "要写入的文本内容" },
+      append: { type: "boolean", description: "是否追加，默认 false（覆盖）" },
+    },
+    required: ["path", "content"],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    try {
+      const relativePath = typeof args.path === "string" ? args.path.trim() : "";
+      if (!relativePath) return textResult(false, "path 不能为空");
+      if (typeof args.content !== "string") return textResult(false, "content 必须是字符串");
+      const absolute = resolveInsideWorkspace(ctx.workspacePath, relativePath);
+      await fs.mkdir(path.dirname(absolute), { recursive: true });
+      if (args.append === true) {
+        await fs.appendFile(absolute, args.content, "utf8");
+      } else {
+        await fs.writeFile(absolute, args.content, "utf8");
+      }
+      return textResult(
+        true,
+        `已${args.append === true ? "追加" : "写入"} ${toPosix(path.relative(path.resolve(ctx.workspacePath), absolute))}（${Buffer.byteLength(args.content, "utf8")} 字节）`,
+      );
+    } catch (error) {
+      return textResult(false, `写入失败：${messageOf(error)}`);
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/*  search_files                                                       */
+/* ------------------------------------------------------------------ */
+
+const searchFiles: ToolDefinition = {
+  name: "search_files",
+  description:
+    "在当前工作区内搜索文件名和文本内容（不区分大小写的子串匹配），返回相对路径、行号和匹配行。",
+  parameters: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "要搜索的关键词" },
+      path: { type: "string", description: "限定搜索的子目录（相对工作区），默认整个工作区" },
+      max_results: { type: "integer", minimum: 1, maximum: 200, description: "最多返回多少条，默认 40" },
+    },
+    required: ["query"],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    try {
+      const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      if (!query) return textResult(false, "query 不能为空");
+      const root = path.resolve(ctx.workspacePath);
+      const searchRoot =
+        typeof args.path === "string" && args.path.trim()
+          ? resolveInsideWorkspace(root, args.path.trim())
+          : root;
+      const stat = await fs.stat(searchRoot);
+      if (!stat.isDirectory()) return textResult(false, `不是目录：${args.path}`);
+
+      const limit = clampInteger(args.max_results, 40, 1, 200);
+      const results: string[] = [];
+      outer: for await (const file of walkFiles(root, searchRoot)) {
+        if (file.relative.toLowerCase().includes(query)) {
+          results.push(`${file.relative}  [文件名匹配]`);
+          if (results.length >= limit) break;
+        }
+        const fileStat = await fs.stat(file.absolute).catch(() => null);
+        if (!fileStat || fileStat.size > MAX_SEARCH_FILE_BYTES) continue;
+        const raw = await fs.readFile(file.absolute).catch(() => null);
+        if (!raw || raw.includes(0)) continue;
+        const lines = raw.toString("utf8").split(/\r?\n/);
+        for (let index = 0; index < lines.length; index += 1) {
+          const line = lines[index]!;
+          if (line.toLowerCase().includes(query)) {
+            results.push(`${file.relative}:${index + 1}: ${line.trim().slice(0, 240)}`);
+            if (results.length >= limit) break outer;
+          }
+        }
+      }
+      if (results.length === 0) return textResult(true, `没有找到与「${args.query}」匹配的文件或内容`);
+      const suffix = results.length >= limit ? `\n[已达到上限 ${limit} 条]` : "";
+      return textResult(true, results.join("\n") + suffix);
+    } catch (error) {
+      return textResult(false, `搜索失败：${messageOf(error)}`);
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/*  run_shell                                                          */
+/* ------------------------------------------------------------------ */
+
+function killTree(child: ChildProcess): void {
+  if (child.exitCode !== null) return;
+  if (process.platform === "win32" && child.pid) {
+    spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+      windowsHide: true,
+      stdio: "ignore",
+    }).on("error", () => undefined);
+    return;
+  }
+  child.kill("SIGKILL");
 }
+
+function truncateOutput(value: string): { text: string; truncated: boolean } {
+  if (value.length <= MAX_SHELL_OUTPUT) return { text: value, truncated: false };
+  return { text: `${value.slice(0, MAX_SHELL_OUTPUT)}\n[输出过长，已截断]`, truncated: true };
+}
+
+function runShellCommand(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<ToolExecutionResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let stopReason: "timeout" | "aborted" | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    let graceTimer: NodeJS.Timeout | undefined;
+    let stdout = "";
+    let stderr = "";
+
+    const finish = (ok: boolean, content: string): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(textResult(ok, content));
+    };
+
+    let child: ChildProcess;
+    try {
+      child = spawn(command, {
+        cwd,
+        shell: true,
+        windowsHide: true,
+        env: { ...process.env, WORKSPACE_DIR: cwd },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      finish(false, `启动 shell 失败：${messageOf(error)}`);
+      return;
+    }
+
+    const onAbort = (): void => {
+      stopReason = "aborted";
+      killTree(child);
+      graceTimer = setTimeout(() => finish(false, "命令已取消"), 2000);
+    };
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout = (stdout + chunk.toString("utf8")).slice(0, MAX_SHELL_OUTPUT + 1);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString("utf8")).slice(0, MAX_SHELL_OUTPUT + 1);
+    });
+    child.on("error", (error) => finish(false, `执行 shell 失败：${messageOf(error)}`));
+    child.on("close", (code, exitSignal) => {
+      const out = truncateOutput(stdout.trimEnd());
+      const err = truncateOutput(stderr.trimEnd());
+      const sections: string[] = [];
+      if (stopReason === "timeout") sections.push(`命令超时（${timeoutMs} ms）`);
+      else if (stopReason === "aborted") sections.push("命令已取消");
+      else if (code === 0) sections.push("退出码 0");
+      else sections.push(`退出码 ${code ?? exitSignal ?? "unknown"}`);
+      if (out.text) sections.push(out.text);
+      if (err.text) sections.push(`[stderr]\n${err.text}`);
+      if (!out.text && !err.text) sections.push("(无输出)");
+      finish(stopReason === null && code === 0, sections.join("\n"));
+    });
+
+    timer = setTimeout(() => {
+      stopReason = "timeout";
+      killTree(child);
+      graceTimer = setTimeout(
+        () => finish(false, `命令超时（${timeoutMs} ms）\n${stdout || stderr ? truncateOutput((stdout + stderr).trim()).text : "(无输出)"}`),
+        2000,
+      );
+    }, timeoutMs);
+
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+const runShell: ToolDefinition = {
+  name: "run_shell",
+  description:
+    "在当前工作区目录下执行一条 shell 命令，返回退出码、stdout 与 stderr。Windows 上由 cmd.exe 执行；默认超时 30 秒。",
+  parameters: {
+    type: "object",
+    properties: {
+      command: { type: "string", description: "要执行的命令，例如 dir 或 git status" },
+      timeout_ms: {
+        type: "integer",
+        minimum: 1000,
+        maximum: 120_000,
+        description: "超时毫秒数，默认 30000",
+      },
+    },
+    required: ["command"],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    const command = typeof args.command === "string" ? args.command.trim() : "";
+    if (!command) return textResult(false, "command 不能为空");
+    const timeoutMs = clampInteger(args.timeout_ms, SHELL_TIMEOUT_MS, 1000, 120_000);
+    return runShellCommand(command, ctx.workspacePath, timeoutMs, ctx.signal);
+  },
+};
+
+/* ------------------------------------------------------------------ */
+
+/** The four tools available to the first-version agent loop. */
+export function buildBuiltinTools(): ToolDefinition[] {
+  return [readFile, writeFile, searchFiles, runShell];
+}
+
+/** Exposed for unit tests. */
+export const toolHelpers = { resolveInsideWorkspace };

@@ -1,0 +1,231 @@
+import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import type {
+  BootstrapDto,
+  ConversationDto,
+  EngineModelConfig,
+  ModelDto,
+  RunDto,
+  SendMessageResponse,
+  ThreadMessagesDto,
+  UserDto,
+  WorkspaceDto,
+} from "@web-agent/contracts";
+import { AppError, EngineApiError } from "../domain/errors.ts";
+import { NEW_CONVERSATION_TITLE, deriveConversationTitle } from "../domain/defaults.ts";
+import type { EngineClient } from "../infrastructure/engine-client.ts";
+import type { AdminStore, ConversationRecord } from "../infrastructure/admin-store.ts";
+
+function slug(value: string): string {
+  const cleaned = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned.slice(0, 32) || "workspace";
+}
+
+function toPublicConversation(record: ConversationRecord): ConversationDto {
+  return {
+    id: record.id,
+    title: record.title,
+    workspaceId: record.workspaceId,
+    workspaceName: record.workspaceName,
+    workspacePath: record.workspacePath,
+    modelId: record.modelId,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function toPublicModel(model: ModelDto): ModelDto {
+  return model;
+}
+
+/**
+ * Admin-side use cases for the first-version chat:
+ * users/models/workspaces live in admin_* tables; every conversation/message
+ * read or write goes through the engine HTTP API.
+ */
+export class ChatService {
+  constructor(
+    private readonly store: AdminStore,
+    private readonly engine: EngineClient,
+    private readonly workspacesRoot: string,
+  ) {}
+
+  /* ------------------------------ users ----------------------------- */
+
+  async bootstrap(requestedUserId?: string): Promise<BootstrapDto> {
+    const users = await this.store.listUsers();
+    if (users.length === 0) throw new Error("admin_users 为空：种子用户尚未创建");
+    const user = (requestedUserId ? await this.store.getUser(requestedUserId) : null) ?? users[0]!;
+    const [models, workspaces, conversations, online] = await Promise.all([
+      this.store.listModels(user.id),
+      this.store.listWorkspaces(user.id),
+      this.store.listConversations(user.id),
+      this.engine.health(),
+    ]);
+    return {
+      user,
+      users,
+      models: models.map(toPublicModel),
+      workspaces,
+      conversations: conversations.map(toPublicConversation),
+      engineOnline: online,
+    };
+  }
+
+  /* ---------------------------- workspaces -------------------------- */
+
+  async createWorkspace(
+    userId: string,
+    input: { name: string; path?: string },
+  ): Promise<WorkspaceDto> {
+    await this.requireUser(userId);
+    const name = input.name.trim();
+    if (!name) throw new AppError(400, "VALIDATION_ERROR", "工作区名称不能为空");
+
+    const id = `ws_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const target = input.path
+      ? path.isAbsolute(input.path)
+        ? path.resolve(input.path)
+        : path.resolve(this.workspacesRoot, input.path)
+      : path.join(this.workspacesRoot, `${slug(name)}-${randomUUID().slice(0, 6)}`);
+
+    try {
+      await fs.mkdir(target, { recursive: true });
+      const stat = await fs.stat(target);
+      if (!stat.isDirectory()) {
+        throw new AppError(400, "WORKSPACE_PATH_INVALID", "目录路径不是文件夹");
+      }
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError(
+        400,
+        "WORKSPACE_PATH_INVALID",
+        `无法创建工作区目录：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return this.store.createWorkspace({ id, userId, name, path: target });
+  }
+
+  /* --------------------------- conversations ------------------------ */
+
+  async createConversation(
+    userId: string,
+    input: { workspaceId: string; modelId: string },
+  ): Promise<ConversationDto> {
+    await this.requireUser(userId);
+    const workspace = await this.store.getWorkspace(userId, input.workspaceId);
+    if (!workspace) throw new AppError(404, "WORKSPACE_NOT_FOUND", "工作区不存在或无权访问");
+    const model = await this.store.getModelConfig(userId, input.modelId);
+    if (!model) throw new AppError(404, "MODEL_NOT_FOUND", "模型配置不存在或无权访问");
+
+    const id = randomUUID();
+    await this.engine.createThread({
+      id,
+      workspace: { id: workspace.id, name: workspace.name, path: workspace.path },
+    });
+    try {
+      const created = await this.store.createConversation({
+        id,
+        userId,
+        workspaceId: workspace.id,
+        modelId: model.id,
+        title: NEW_CONVERSATION_TITLE,
+      });
+      return toPublicConversation(created);
+    } catch (error) {
+      await this.engine.deleteThread(id).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async getMessages(userId: string, conversationId: string): Promise<ThreadMessagesDto> {
+    await this.requireConversation(userId, conversationId);
+    try {
+      return await this.engine.threadMessages(conversationId);
+    } catch (error) {
+      if (error instanceof EngineApiError && error.statusCode === 404) {
+        throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在或已删除");
+      }
+      throw error;
+    }
+  }
+
+  async sendMessage(
+    userId: string,
+    conversationId: string,
+    content: string,
+    modelId: string,
+  ): Promise<SendMessageResponse> {
+    const conversation = await this.requireConversation(userId, conversationId);
+    const model: EngineModelConfig | null = await this.store.getModelConfig(userId, modelId);
+    if (!model) throw new AppError(404, "MODEL_NOT_FOUND", "模型配置不存在或无权访问");
+
+    const run = await this.engine.createRun(conversationId, { content, model });
+    const nextTitle =
+      conversation.title === NEW_CONVERSATION_TITLE
+        ? deriveConversationTitle(content)
+        : null;
+    const updated =
+      (await this.store.touchConversation(userId, conversationId, {
+        title: nextTitle,
+        modelId: model.id,
+      })) ?? conversation;
+    return {
+      runId: run.id,
+      status: run.status,
+      conversation: toPublicConversation(updated),
+    };
+  }
+
+  async cancelRun(
+    userId: string,
+    conversationId: string,
+    runId: string,
+  ): Promise<RunDto> {
+    await this.requireConversation(userId, conversationId);
+    const run = await this.engine.getRun(runId);
+    if (run.threadId !== conversationId) {
+      throw new AppError(404, "RUN_NOT_FOUND", "运行不存在");
+    }
+    return this.engine.cancelRun(runId);
+  }
+
+  async streamRunEvents(
+    userId: string,
+    conversationId: string,
+    runId: string,
+    lastEventId: string | undefined,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    await this.requireConversation(userId, conversationId);
+    const run = await this.engine.getRun(runId);
+    if (run.threadId !== conversationId) {
+      throw new AppError(404, "RUN_NOT_FOUND", "运行不存在");
+    }
+    return this.engine.streamRunEvents(runId, lastEventId, signal);
+  }
+
+  /* ------------------------------ helpers --------------------------- */
+
+  async requireUser(userId: string): Promise<UserDto> {
+    const user = await this.store.getUser(userId);
+    if (!user) throw new AppError(401, "USER_NOT_FOUND", "用户不存在，请选择其他账号");
+    return user;
+  }
+
+  private async requireConversation(
+    userId: string,
+    conversationId: string,
+  ): Promise<ConversationRecord> {
+    const conversation = await this.store.getConversation(userId, conversationId);
+    if (!conversation) {
+      throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在或无权访问");
+    }
+    return conversation;
+  }
+}

@@ -1,5 +1,5 @@
 -- =====================================================================
---  web-agent · schema v1
+--  web-agent · v1 schema
 --  一张 PostgreSQL 里，管理端业务表统一使用 admin_ 前缀，
 --  Harness 引擎的运行态表统一使用 engine_ 前缀。
 -- =====================================================================
@@ -8,71 +8,82 @@
 
 CREATE TABLE IF NOT EXISTS admin_users (
     id            text PRIMARY KEY,
+    username      text NOT NULL UNIQUE,
     display_name  text NOT NULL,
-    created_at    timestamptz NOT NULL DEFAULT now(),
-    last_seen_at  timestamptz NOT NULL DEFAULT now()
+    created_at    timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS admin_sessions (
-    token_hash    text PRIMARY KEY,
-    user_id       text NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
-    created_at    timestamptz NOT NULL DEFAULT now(),
-    expires_at    timestamptz NOT NULL,
-    last_seen_at  timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS admin_sessions_user_idx
-    ON admin_sessions (user_id);
-
-CREATE TABLE IF NOT EXISTS admin_agents (
-    id             text PRIMARY KEY,
-    user_id        text NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
-    name           text NOT NULL,
-    description    text NOT NULL DEFAULT '',
-    system_prompt  text NOT NULL,
-    model          text,
-    is_default     boolean NOT NULL DEFAULT false,
-    created_at     timestamptz NOT NULL DEFAULT now(),
-    updated_at     timestamptz NOT NULL DEFAULT now()
-);
-
--- 每个用户最多一个默认 Agent
-CREATE UNIQUE INDEX IF NOT EXISTS admin_agents_one_default_per_user
-    ON admin_agents (user_id) WHERE is_default;
-
-CREATE TABLE IF NOT EXISTS admin_conversations (
+-- 用户配置的模型。base_url + api_key + model 直接按 OpenAI 官方格式调用。
+-- 第一版 key 只存本地表，不返回给浏览器。
+CREATE TABLE IF NOT EXISTS admin_models (
     id          text PRIMARY KEY,
     user_id     text NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
-    agent_id    text NOT NULL REFERENCES admin_agents(id),
-    title       text NOT NULL,
+    name        text NOT NULL,
+    base_url    text NOT NULL,
+    api_key     text NOT NULL,
+    model       text NOT NULL,
     created_at  timestamptz NOT NULL DEFAULT now(),
     updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS admin_models_user_idx
+    ON admin_models (user_id);
+
+-- 工作区：一个本地目录 + 名称。会话创建时会把目录快照传给引擎。
+CREATE TABLE IF NOT EXISTS admin_workspaces (
+    id          text PRIMARY KEY,
+    user_id     text NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+    name        text NOT NULL,
+    path        text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS admin_workspaces_user_idx
+    ON admin_workspaces (user_id, created_at);
+
+-- 管理端只保存会话索引（属于谁、在哪个工作区、标题、最近用的模型）。
+-- 真正的消息 / 运行 / 事件在引擎端 engine_* 表里，只能通过引擎 HTTP 读取。
+CREATE TABLE IF NOT EXISTS admin_conversations (
+    id            text PRIMARY KEY,
+    user_id       text NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+    workspace_id  text NOT NULL REFERENCES admin_workspaces(id) ON DELETE CASCADE,
+    model_id      text NOT NULL REFERENCES admin_models(id),
+    title         text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    updated_at    timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS admin_conversations_user_updated_idx
     ON admin_conversations (user_id, updated_at DESC);
 
+CREATE INDEX IF NOT EXISTS admin_conversations_workspace_idx
+    ON admin_conversations (workspace_id, updated_at DESC);
+
 -- ----------------------------- 引擎端 -------------------------------
 
+-- 线程（会话在引擎侧的载体）：记录对话绑定工作区的快照。
 CREATE TABLE IF NOT EXISTS engine_threads (
-    id             text PRIMARY KEY,
-    agent_id       text NOT NULL,
-    agent_name     text NOT NULL,
-    system_prompt  text NOT NULL,
-    created_at     timestamptz NOT NULL DEFAULT now(),
-    updated_at     timestamptz NOT NULL DEFAULT now()
+    id              text PRIMARY KEY,
+    workspace_id    text NOT NULL,
+    workspace_name  text NOT NULL,
+    workspace_path  text NOT NULL,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS engine_runs (
-    id           text PRIMARY KEY,
-    thread_id    text NOT NULL REFERENCES engine_threads(id) ON DELETE CASCADE,
-    status       text NOT NULL
-                 CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
-    error        text,
-    usage        jsonb,
-    created_at   timestamptz NOT NULL DEFAULT now(),
-    started_at   timestamptz,
-    finished_at  timestamptz
+    id            text PRIMARY KEY,
+    thread_id     text NOT NULL REFERENCES engine_threads(id) ON DELETE CASCADE,
+    status        text NOT NULL
+                  CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+    error         text,
+    usage         jsonb,
+    -- 本 run 使用的模型快照（OpenAI 格式：baseUrl / apiKey / model）
+    model_config  jsonb NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    started_at    timestamptz,
+    finished_at   timestamptz
 );
 
 CREATE INDEX IF NOT EXISTS engine_runs_status_created_idx
@@ -100,6 +111,7 @@ CREATE INDEX IF NOT EXISTS engine_messages_thread_ordinal_idx
 CREATE INDEX IF NOT EXISTS engine_messages_run_idx
     ON engine_messages (run_id);
 
+-- 运行事件：bigserial id 同时是 SSE 的 Last-Event-ID 游标。
 CREATE TABLE IF NOT EXISTS engine_events (
     id          bigserial PRIMARY KEY,
     run_id      text NOT NULL REFERENCES engine_runs(id) ON DELETE CASCADE,
@@ -110,16 +122,3 @@ CREATE TABLE IF NOT EXISTS engine_events (
 
 CREATE INDEX IF NOT EXISTS engine_events_run_id_idx
     ON engine_events (run_id, id);
-
-CREATE TABLE IF NOT EXISTS engine_devices (
-    id            text PRIMARY KEY,
-    name          text NOT NULL,
-    platform      text NOT NULL,
-    capabilities  jsonb NOT NULL DEFAULT '[]'::jsonb,
-    status        text NOT NULL DEFAULT 'online' CHECK (status IN ('online', 'offline')),
-    last_seen_at  timestamptz NOT NULL DEFAULT now(),
-    registered_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS engine_devices_name_platform_idx
-    ON engine_devices (name, platform);

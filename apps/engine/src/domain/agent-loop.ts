@@ -33,6 +33,8 @@ export type AgentLoopEvent =
 export interface AgentLoopInput {
   runId: string;
   threadId: string;
+  /** Directory that file / shell tools are allowed to work in. */
+  workspacePath: string;
   /** Full prompt: system message + persisted conversation history. */
   messages: ModelMessage[];
   signal: AbortSignal;
@@ -163,6 +165,7 @@ export class AgentLoop {
           : await tools.execute(call.name, args, {
               runId: input.runId,
               threadId: input.threadId,
+              workspacePath: input.workspacePath,
               signal: input.signal,
             });
         const durationMs = Math.round(performance.now() - startedAt);

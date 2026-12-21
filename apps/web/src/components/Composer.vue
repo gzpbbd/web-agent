@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
   AlertCircle,
   ArrowUp,
+  ChevronDown,
+  Folder,
   LoaderCircle,
   Square,
   X,
@@ -10,8 +12,12 @@ import {
 import {
   cancelCurrentRun,
   dismissRunError,
-  engineLabel,
   isBusy,
+  openWorkspaceDialog,
+  selectModel,
+  selectWorkspace,
+  selectedModel,
+  selectedWorkspace,
   sendMessage,
   state,
 } from "../stores/chat";
@@ -21,18 +27,22 @@ const focused = ref(false);
 const stopping = ref(false);
 const textarea = ref<HTMLTextAreaElement | null>(null);
 
+const canChat = computed(
+  () => state.engineOnline && Boolean(selectedWorkspace.value) && Boolean(selectedModel.value),
+);
+
 const placeholder = computed(() => {
   if (!state.serviceReachable) return "管理端不可达，正在等待服务…";
   if (!state.engineOnline) return "Harness 引擎离线，暂时无法发送消息";
+  if (state.workspaces.length === 0) return "先新建一个工作区，再开始对话…";
+  if (!selectedModel.value) return "还没有可用的模型配置";
   return "给 web-agent 发送消息…";
 });
 
 const modelTitle = computed(() => {
-  if (!state.engineInfo) return "等待 Harness 引擎提供模型信息";
-  if (state.engineInfo.demoMode) {
-    return "当前是无需密钥的本地演示模型。在 .env 中设置 MODEL_PROVIDER=openai 可切换真实模型。";
-  }
-  return `当前模型：${state.engineInfo.label} / ${state.engineInfo.model}`;
+  const model = selectedModel.value;
+  if (!model) return "还没有选择模型";
+  return `${model.name} · ${model.model} · ${model.baseUrl}`;
 });
 
 const footerSummary = computed(() => {
@@ -46,7 +56,7 @@ const footerSummary = computed(() => {
 });
 
 const canSend = computed(
-  () => draft.value.trim().length > 0 && !isBusy.value && state.engineOnline,
+  () => draft.value.trim().length > 0 && !isBusy.value && canChat.value,
 );
 
 function resize(): void {
@@ -64,7 +74,7 @@ function focusInput(): void {
 
 async function submit(): Promise<void> {
   const text = draft.value.trim();
-  if (!text || isBusy.value || !state.engineOnline) return;
+  if (!text || isBusy.value || !canChat.value) return;
   const ok = await sendMessage(text);
   if (ok && draft.value.trim() === text) {
     draft.value = "";
@@ -84,6 +94,21 @@ async function stop(): Promise<void> {
   if (stopping.value) return;
   stopping.value = true;
   await cancelCurrentRun();
+}
+
+function onWorkspaceChange(event: Event): void {
+  const select = event.target as HTMLSelectElement;
+  const value = select.value;
+  if (value === "__new__") {
+    select.value = state.selectedWorkspaceId ?? "";
+    openWorkspaceDialog();
+    return;
+  }
+  selectWorkspace(value);
+}
+
+function onModelChange(event: Event): void {
+  selectModel((event.target as HTMLSelectElement).value);
 }
 
 watch(draft, () => {
@@ -155,7 +180,7 @@ defineExpose({ focusInput });
           v-model="draft"
           rows="1"
           :placeholder="placeholder"
-          :disabled="!state.engineOnline"
+          :disabled="!canChat"
           aria-label="输入消息"
           autocapitalize="off"
           autocomplete="off"
@@ -167,16 +192,40 @@ defineExpose({ focusInput });
         ></textarea>
 
         <div class="composer-toolbar">
-          <div class="model-chip" :title="modelTitle">
-            <span
-              class="model-dot"
-              :class="{ demo: state.engineInfo?.demoMode, offline: !state.engineOnline }"
-            ></span>
-            <span class="model-label">{{ engineLabel }}</span>
-            <span v-if="state.engineInfo?.model" class="model-name">
-              {{ state.engineInfo.model }}
-            </span>
-          </div>
+          <label class="picker" title="选择工作区（切换工作区会开始一个新会话）">
+            <Folder :size="13" />
+            <span class="picker-kind">工作区</span>
+            <select
+              aria-label="选择工作区"
+              :value="state.selectedWorkspaceId ?? ''"
+              :disabled="isBusy"
+              @change="onWorkspaceChange"
+            >
+              <option v-if="state.workspaces.length === 0" value="" disabled>选择工作区</option>
+              <option v-for="workspace in state.workspaces" :key="workspace.id" :value="workspace.id">
+                {{ workspace.name }}
+              </option>
+              <option value="__new__">＋ 新建工作区…</option>
+            </select>
+            <ChevronDown :size="12" class="pick-chevron" />
+          </label>
+
+          <label class="picker model-picker" :title="modelTitle">
+            <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
+            <span class="picker-kind">模型</span>
+            <select
+              aria-label="选择模型"
+              :value="state.selectedModelId ?? ''"
+              :disabled="isBusy || state.models.length === 0"
+              @change="onModelChange"
+            >
+              <option v-if="state.models.length === 0" value="" disabled>未配置模型</option>
+              <option v-for="model in state.models" :key="model.id" :value="model.id">
+                {{ model.name }}
+              </option>
+            </select>
+            <ChevronDown :size="12" class="pick-chevron" />
+          </label>
 
           <span class="toolbar-spacer"></span>
 
@@ -266,6 +315,7 @@ defineExpose({ focusInput });
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .run-error-close {
@@ -333,57 +383,91 @@ defineExpose({ focusInput });
 .composer-toolbar {
   display: flex;
   align-items: center;
-  gap: 9px;
+  flex-wrap: wrap;
+  gap: 7px;
   min-height: 34px;
-  padding-left: 1px;
 }
 
-.model-chip {
+.picker {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  max-width: 70%;
-  padding: 4px 9px;
-  border: 1px solid #ebebe3;
+  padding: 4px 6px 4px 9px;
+  border: 1px solid #e8e9e0;
   border-radius: 999px;
   background: #f5f5f0;
-  color: var(--ink-soft);
-  font-size: 11.5px;
+  color: var(--muted);
+  font-size: 11px;
   line-height: 1.45;
+  cursor: pointer;
+  transition:
+    border-color 0.14s var(--ease),
+    background 0.14s var(--ease);
+}
+
+.picker:hover {
+  border-color: #d5d8ca;
+  background: #f8f8f4;
+}
+
+.picker:focus-within {
+  border-color: #b8c4ea;
+  box-shadow: 0 0 0 3px rgba(49, 94, 231, 0.07);
+}
+
+.picker-kind {
+  color: var(--faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.picker select {
+  max-width: 168px;
+  min-width: 0;
+  padding: 0 1px;
+  border: 0;
+  outline: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.picker select:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.picker select option {
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.pick-chevron {
+  flex: 0 0 auto;
+  color: var(--faint);
 }
 
 .model-dot {
   width: 5px;
   height: 5px;
   flex: 0 0 5px;
+  margin-left: 2px;
   border-radius: 50%;
   background: var(--ok);
 }
 
-.model-dot.demo {
-  background: var(--warn);
-}
-
 .model-dot.offline {
   background: var(--faint);
-}
-
-.model-label {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.model-name {
-  padding-left: 6px;
-  border-left: 1px solid #dcddd5;
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .toolbar-spacer {
@@ -463,6 +547,10 @@ defineExpose({ focusInput });
     padding: 11px 10px 8px 14px;
     border-radius: 16px;
   }
+
+  .picker select {
+    max-width: 120px;
+  }
 }
 
 @media (max-width: 520px) {
@@ -470,8 +558,12 @@ defineExpose({ focusInput });
     display: none;
   }
 
-  .model-name {
+  .picker-kind {
     display: none;
+  }
+
+  .picker select {
+    max-width: 100px;
   }
 
   .composer-foot {

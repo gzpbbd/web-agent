@@ -67,7 +67,6 @@ function makeProvider(baseUrl: string, timeoutMs = 5000): OpenAICompatibleProvid
     apiKey: "test-key",
     model: "test-model",
     timeoutMs,
-    label: "Test provider",
   });
 }
 
@@ -100,7 +99,6 @@ test("OpenAI-compatible adapter streams text and usage", async () => {
   );
   try {
     const provider = makeProvider(server.baseUrl);
-    assert.equal(provider.demoMode, false);
     assert.equal(provider.model, "test-model");
 
     const parts = await collect(provider, [

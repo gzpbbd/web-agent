@@ -1,16 +1,15 @@
 import { computed, reactive } from "vue";
 import type {
-  AgentDto,
+  BootstrapDto,
   ConversationDto,
-  EngineInfo,
   MessageDto,
+  ModelDto,
   RunEvent,
   ToolTrace,
   UserDto,
+  WorkspaceDto,
 } from "@web-agent/contracts";
-import { api, ApiClientError, subscribeRunEvents } from "../api/client";
-
-export type ViewKey = "chat" | "trace" | "stats";
+import { api, ApiClientError, setApiUserId, subscribeRunEvents } from "../api/client";
 
 export interface LiveTool {
   callId: string;
@@ -38,44 +37,50 @@ export interface Notice {
 interface ChatState {
   ready: boolean;
   bootError: string | null;
+  users: UserDto[];
   user: UserDto | null;
-  agent: AgentDto | null;
+  models: ModelDto[];
+  workspaces: WorkspaceDto[];
   conversations: ConversationDto[];
   currentId: string | null;
   messages: MessageDto[];
   messagesLoading: boolean;
+  selectedWorkspaceId: string | null;
+  selectedModelId: string | null;
   engineOnline: boolean;
-  engineInfo: EngineInfo | null;
-  workspaceName: string;
+  serviceReachable: boolean;
   streaming: StreamingState | null;
   reconnecting: boolean;
   runError: string | null;
-  view: ViewKey;
   sidebarOpen: boolean;
+  workspaceDialogOpen: boolean;
+  workspaceError: string | null;
   notice: Notice | null;
-  serviceReachable: boolean;
   focusTick: number;
 }
 
 export const state = reactive<ChatState>({
   ready: false,
   bootError: null,
+  users: [],
   user: null,
-  agent: null,
+  models: [],
+  workspaces: [],
   conversations: [],
   currentId: null,
   messages: [],
   messagesLoading: false,
+  selectedWorkspaceId: null,
+  selectedModelId: null,
   engineOnline: false,
-  engineInfo: null,
-  workspaceName: "web-agent",
+  serviceReachable: true,
   streaming: null,
   reconnecting: false,
   runError: null,
-  view: "chat",
   sidebarOpen: false,
+  workspaceDialogOpen: false,
+  workspaceError: null,
   notice: null,
-  serviceReachable: true,
   focusTick: 0,
 });
 
@@ -83,11 +88,15 @@ export const currentConversation = computed<ConversationDto | null>(
   () => state.conversations.find((conversation) => conversation.id === state.currentId) ?? null,
 );
 
-export const isBusy = computed(() => state.streaming !== null);
-
-export const engineLabel = computed(
-  () => state.engineInfo?.label ?? (state.engineOnline ? "Harness 引擎" : "引擎离线"),
+export const selectedWorkspace = computed<WorkspaceDto | null>(
+  () => state.workspaces.find((workspace) => workspace.id === state.selectedWorkspaceId) ?? null,
 );
+
+export const selectedModel = computed<ModelDto | null>(
+  () => state.models.find((model) => model.id === state.selectedModelId) ?? null,
+);
+
+export const isBusy = computed(() => state.streaming !== null);
 
 /* ------------------------------------------------------------------ */
 /*  Module-level stream bookkeeping                                    */
@@ -127,6 +136,22 @@ function safeLocalRemove(key: string): void {
   } catch {
     // ignore
   }
+}
+
+function persistModel(modelId: string | null): void {
+  if (!state.user) return;
+  if (modelId) safeLocalSet(`wa.modelId.${state.user.id}`, modelId);
+}
+
+function persistWorkspace(workspaceId: string | null): void {
+  if (!state.user || !workspaceId) return;
+  safeLocalSet(`wa.workspaceId.${state.user.id}`, workspaceId);
+}
+
+function persistConversation(conversationId: string | null): void {
+  if (!state.user) return;
+  if (conversationId) safeLocalSet(`wa.conversationId.${state.user.id}`, conversationId);
+  else safeLocalRemove(`wa.conversationId.${state.user.id}`);
 }
 
 export function notify(message: string, tone: Notice["tone"] = "info"): void {
@@ -274,8 +299,7 @@ async function finalizeRun(
           createdAt: new Date().toISOString(),
           usage: null,
           meta: {
-            model: state.engineInfo?.model,
-            demoMode: state.engineInfo?.demoMode,
+            model: selectedModel.value?.name,
             tools: toToolTraces(draft.tools),
             interrupted: event.type !== "run.completed",
           },
@@ -302,6 +326,10 @@ export function toToolTraces(tools: LiveTool[]): ToolTrace[] {
   }));
 }
 
+/* ------------------------------------------------------------------ */
+/*  Loading / selection                                                */
+/* ------------------------------------------------------------------ */
+
 export async function selectConversation(id: string): Promise<void> {
   stopSubscription();
   const generation = ++selectGeneration;
@@ -311,9 +339,20 @@ export async function selectConversation(id: string): Promise<void> {
   state.streaming = null;
   state.reconnecting = false;
   state.runError = null;
-  state.view = "chat";
   state.sidebarOpen = false;
-  safeLocalSet("wa.lastConversation", id);
+
+  const conversation = state.conversations.find((item) => item.id === id);
+  if (conversation) {
+    if (state.workspaces.some((workspace) => workspace.id === conversation.workspaceId)) {
+      state.selectedWorkspaceId = conversation.workspaceId;
+      persistWorkspace(conversation.workspaceId);
+    }
+    if (state.models.some((model) => model.id === conversation.modelId)) {
+      state.selectedModelId = conversation.modelId;
+      persistModel(conversation.modelId);
+    }
+    persistConversation(id);
+  }
 
   try {
     const data = await api.getMessages(id);
@@ -336,34 +375,63 @@ export async function selectConversation(id: string): Promise<void> {
   }
 }
 
+async function applyBootstrap(data: BootstrapDto): Promise<void> {
+  state.users = data.users;
+  state.user = data.user;
+  state.models = data.models;
+  state.workspaces = data.workspaces;
+  state.conversations = [...data.conversations];
+  state.engineOnline = data.engineOnline;
+  state.serviceReachable = true;
+  state.workspaceDialogOpen = false;
+  state.workspaceError = null;
+  setApiUserId(data.user.id);
+  safeLocalSet("wa.userId", data.user.id);
+
+  const savedModel = safeLocalGet(`wa.modelId.${data.user.id}`);
+  state.selectedModelId =
+    data.models.find((model) => model.id === savedModel)?.id ?? data.models[0]?.id ?? null;
+
+  const savedWorkspace = safeLocalGet(`wa.workspaceId.${data.user.id}`);
+  state.selectedWorkspaceId =
+    data.workspaces.find((workspace) => workspace.id === savedWorkspace)?.id ??
+    data.workspaces[0]?.id ??
+    null;
+
+  const savedConversation = safeLocalGet(`wa.conversationId.${data.user.id}`);
+  const target =
+    data.conversations.find((conversation) => conversation.id === savedConversation) ??
+    data.conversations[0];
+  if (target) {
+    await selectConversation(target.id);
+  } else {
+    state.currentId = null;
+    state.messages = [];
+    state.messagesLoading = false;
+    state.streaming = null;
+    state.reconnecting = false;
+    state.runError = null;
+  }
+}
+
 export async function bootstrap(): Promise<void> {
   state.bootError = null;
   state.ready = false;
   stopSubscription();
+  setApiUserId(safeLocalGet("wa.userId"));
   try {
     const data = await api.bootstrap();
-    state.user = data.user;
-    state.agent = data.agent;
-    state.conversations = [...data.conversations];
-    state.engineOnline = data.engine.online;
-    state.engineInfo = data.engine.info;
-    state.serviceReachable = true;
-    state.workspaceName = data.workspace.name;
     state.ready = true;
-
-    const saved = safeLocalGet("wa.lastConversation");
-    const target =
-      data.conversations.find((conversation) => conversation.id === saved) ??
-      data.conversations[0];
-    if (target) await selectConversation(target.id);
-    else startNewChat();
+    await applyBootstrap(data);
   } catch (error) {
     state.ready = false;
     state.bootError = errorMessage(error);
   }
 }
 
-export function startNewChat(): void {
+export async function switchUser(userId: string): Promise<void> {
+  if (!state.users.some((user) => user.id === userId) || state.user?.id === userId) return;
+  const previousUserId = state.user?.id ?? null;
   stopSubscription();
   selectGeneration += 1;
   state.currentId = null;
@@ -372,11 +440,102 @@ export function startNewChat(): void {
   state.streaming = null;
   state.reconnecting = false;
   state.runError = null;
-  state.view = "chat";
   state.sidebarOpen = false;
-  state.focusTick += 1;
-  safeLocalRemove("wa.lastConversation");
+  state.workspaceDialogOpen = false;
+  setApiUserId(userId);
+  safeLocalSet("wa.userId", userId);
+  try {
+    const data = await api.bootstrap();
+    await applyBootstrap(data);
+  } catch (error) {
+    if (previousUserId) {
+      setApiUserId(previousUserId);
+      safeLocalSet("wa.userId", previousUserId);
+    }
+    notify(`切换用户失败：${errorMessage(error)}`, "error");
+  }
 }
+
+export function startNewChat(workspaceId?: string): void {
+  stopSubscription();
+  selectGeneration += 1;
+  state.currentId = null;
+  state.messages = [];
+  state.messagesLoading = false;
+  state.streaming = null;
+  state.reconnecting = false;
+  state.runError = null;
+  state.sidebarOpen = false;
+  state.workspaceDialogOpen = false;
+
+  if (workspaceId && state.workspaces.some((workspace) => workspace.id === workspaceId)) {
+    state.selectedWorkspaceId = workspaceId;
+  } else if (
+    !state.selectedWorkspaceId ||
+    !state.workspaces.some((workspace) => workspace.id === state.selectedWorkspaceId)
+  ) {
+    state.selectedWorkspaceId = state.workspaces[0]?.id ?? null;
+  }
+  persistWorkspace(state.selectedWorkspaceId);
+  persistConversation(null);
+  state.focusTick += 1;
+}
+
+/** Switching workspace while a conversation is open starts a new draft there. */
+export function selectWorkspace(workspaceId: string): void {
+  if (!state.workspaces.some((workspace) => workspace.id === workspaceId)) return;
+  const current = currentConversation.value;
+  if (state.currentId && current) {
+    if (current.workspaceId === workspaceId) return;
+    startNewChat(workspaceId);
+    return;
+  }
+  state.selectedWorkspaceId = workspaceId;
+  persistWorkspace(workspaceId);
+  state.focusTick += 1;
+}
+
+export function selectModel(modelId: string): void {
+  if (!state.models.some((model) => model.id === modelId)) return;
+  state.selectedModelId = modelId;
+  persistModel(modelId);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Workspaces                                                         */
+/* ------------------------------------------------------------------ */
+
+export function openWorkspaceDialog(): void {
+  state.workspaceError = null;
+  state.workspaceDialogOpen = true;
+  state.sidebarOpen = false;
+}
+
+export function closeWorkspaceDialog(): void {
+  state.workspaceDialogOpen = false;
+  state.workspaceError = null;
+}
+
+export async function createWorkspace(name: string, path?: string): Promise<boolean> {
+  state.workspaceError = null;
+  try {
+    const { workspace } = await api.createWorkspace({ name, ...(path ? { path } : {}) });
+    state.workspaces.push(workspace);
+    state.workspaces.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    state.workspaceDialogOpen = false;
+    state.workspaceError = null;
+    notify("工作区已创建", "success");
+    startNewChat(workspace.id);
+    return true;
+  } catch (error) {
+    state.workspaceError = errorMessage(error);
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  UI state                                                           */
+/* ------------------------------------------------------------------ */
 
 export function openSidebar(): void {
   state.sidebarOpen = true;
@@ -384,10 +543,6 @@ export function openSidebar(): void {
 
 export function closeSidebar(): void {
   state.sidebarOpen = false;
-}
-
-export function setView(view: ViewKey): void {
-  state.view = view;
 }
 
 export function dismissRunError(): void {
@@ -401,15 +556,6 @@ export async function refreshHealth(): Promise<void> {
     const health = await api.health();
     state.serviceReachable = true;
     state.engineOnline = health.engine === "up";
-    if (state.engineOnline && !state.engineInfo) {
-      try {
-        const boot = await api.bootstrap();
-        state.engineInfo = boot.engine.info;
-        state.engineOnline = boot.engine.online;
-      } catch {
-        // The next poll will try again.
-      }
-    }
   } catch {
     state.serviceReachable = false;
     state.engineOnline = false;
@@ -417,6 +563,10 @@ export async function refreshHealth(): Promise<void> {
     healthInFlight = false;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/*  Sending / cancel                                                   */
+/* ------------------------------------------------------------------ */
 
 /**
  * Sends a message. Returns true when the server accepted the run (the
@@ -427,18 +577,33 @@ export async function sendMessage(rawText: string): Promise<boolean> {
   const content = rawText.trim();
   if (!content || state.streaming) return false;
   state.runError = null;
-  state.view = "chat";
+
+  if (!state.engineOnline) {
+    state.runError = "Harness 引擎离线，暂时无法发送消息";
+    return false;
+  }
+  if (!state.selectedWorkspaceId || !state.workspaces.some((w) => w.id === state.selectedWorkspaceId)) {
+    state.runError = "请先新建或选择一个工作区";
+    openWorkspaceDialog();
+    return false;
+  }
+  const modelId = state.selectedModelId;
+  if (!modelId || !state.models.some((model) => model.id === modelId)) {
+    state.runError = "还没有可用的模型配置";
+    return false;
+  }
+  const workspaceId = state.selectedWorkspaceId;
 
   let conversationId = state.currentId;
   try {
     if (!conversationId) {
-      const { conversation } = await api.createConversation(state.agent?.id);
+      const { conversation } = await api.createConversation({ workspaceId, modelId });
       upsertConversation(conversation);
       state.currentId = conversation.id;
       conversationId = conversation.id;
       safeLocalSet("wa.lastConversation", conversation.id);
+      persistConversation(conversation.id);
       selectGeneration += 1;
-      state.focusTick += 1;
     }
   } catch (error) {
     state.runError = errorMessage(error);
@@ -460,7 +625,7 @@ export async function sendMessage(rawText: string): Promise<boolean> {
   state.reconnecting = false;
 
   try {
-    const response = await api.sendMessage(targetId, content);
+    const response = await api.sendMessage(targetId, content, modelId);
     upsertConversation(response.conversation);
 
     if (state.currentId !== targetId) {
@@ -472,7 +637,6 @@ export async function sendMessage(rawText: string): Promise<boolean> {
       state.streaming.runId = response.runId;
       openRunStream(targetId, response.runId);
     } else {
-      // Navigated away and back before the run id arrived.
       await selectConversation(targetId);
     }
     return true;
@@ -498,44 +662,5 @@ export async function cancelCurrentRun(): Promise<void> {
     await api.cancelRun(conversationId, runId);
   } catch (error) {
     state.runError = errorMessage(error);
-  }
-}
-
-export async function renameConversation(id: string, title: string): Promise<boolean> {
-  try {
-    const { conversation } = await api.renameConversation(id, title);
-    upsertConversation(conversation);
-    notify("对话已重命名", "success");
-    return true;
-  } catch (error) {
-    notify(`重命名失败：${errorMessage(error)}`, "error");
-    return false;
-  }
-}
-
-export async function deleteConversation(id: string): Promise<boolean> {
-  try {
-    await api.deleteConversation(id);
-    const wasCurrent = state.currentId === id;
-    state.conversations = state.conversations.filter((item) => item.id !== id);
-    if (wasCurrent) {
-      stopSubscription();
-      selectGeneration += 1;
-      state.currentId = null;
-      state.messages = [];
-      state.streaming = null;
-      state.reconnecting = false;
-      state.runError = null;
-      state.view = "chat";
-      safeLocalRemove("wa.lastConversation");
-      const next = state.conversations[0];
-      if (next) await selectConversation(next.id);
-      else state.focusTick += 1;
-    }
-    notify("对话已删除", "success");
-    return true;
-  } catch (error) {
-    notify(`删除失败：${errorMessage(error)}`, "error");
-    return false;
   }
 }

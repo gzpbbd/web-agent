@@ -1,20 +1,14 @@
-import type {
-  AssistantMeta,
-  TokenUsage,
-  ToolTrace,
-} from "@web-agent/contracts";
+import type { AssistantMeta, EngineModelConfig, TokenUsage } from "@web-agent/contracts";
 import { AgentLoop, RunCancelledError } from "../domain/agent-loop.ts";
 import type { ModelMessage, ModelProvider } from "../domain/model.ts";
+import { buildSystemPrompt } from "../domain/system-prompt.ts";
 import type { ToolRegistry } from "../domain/tools.ts";
-import type {
-  EngineStore,
-  RunRecord,
-} from "../infrastructure/persistence/store.ts";
+import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
 
 export interface RunWorkerOptions {
   store: EngineStore;
-  provider: ModelProvider;
   tools: ToolRegistry;
+  providerFactory: (config: EngineModelConfig) => ModelProvider;
   maxSteps: number;
   pollMs: number;
   concurrency: number;
@@ -104,12 +98,15 @@ export class RunWorker {
   }
 
   private async execute(run: RunRecord): Promise<void> {
-    const { store, provider, tools, maxSteps } = this.options;
+    const { store, tools, maxSteps, providerFactory } = this.options;
     const controller = new AbortController();
     this.active.set(run.id, controller);
 
     let watcher: NodeJS.Timeout | undefined;
     let partialText = "";
+    let provider: ModelProvider | null = null;
+    const modelName = run.modelConfig.name || run.modelConfig.model;
+
     try {
       const thread = await store.getThread(run.threadId);
       if (!thread) {
@@ -121,15 +118,21 @@ export class RunWorker {
       const fresh = await store.getRun(run.id);
       if (!fresh || fresh.status !== "running") return;
 
-      await store.appendEvent(run.id, {
-        type: "run.started",
-        model: provider.model,
-        demoMode: provider.demoMode,
-      });
+      // The model config is a snapshot stored on the run: each message can use
+      // a different user-config model while the engine stays stateless.
+      provider = providerFactory(fresh.modelConfig);
+
+      await store.appendEvent(run.id, { type: "run.started", model: modelName });
 
       const history = await store.listMessages(thread.id);
       const messages: ModelMessage[] = [
-        { role: "system", content: thread.systemPrompt },
+        {
+          role: "system",
+          content: buildSystemPrompt({
+            workspacePath: thread.workspacePath,
+            platform: process.platform,
+          }),
+        },
         ...history.map((message) => ({
           role: message.role,
           content: message.content,
@@ -137,8 +140,7 @@ export class RunWorker {
       ];
 
       // Cross-instance cancellation: the HTTP route writes "cancelled" to the
-      // database; any worker (not just the one that received the request)
-      // notices on its next poll and aborts the model stream.
+      // database; any worker notices on its next poll and aborts the stream.
       watcher = setInterval(() => {
         void store
           .getRun(run.id)
@@ -155,6 +157,7 @@ export class RunWorker {
       const result = await loop.run({
         runId: run.id,
         threadId: thread.id,
+        workspacePath: thread.workspacePath,
         messages,
         signal: controller.signal,
         emit: async (event) => {
@@ -165,11 +168,9 @@ export class RunWorker {
 
       const usage: TokenUsage = result.usage;
       const meta: AssistantMeta = {
-        model: provider.model,
-        provider: provider.key,
-        demoMode: provider.demoMode,
+        model: modelName,
         steps: result.steps,
-        tools: result.tools as ToolTrace[],
+        tools: result.tools,
       };
 
       const completed = await store.finalizeCompletedRun(
@@ -179,10 +180,9 @@ export class RunWorker {
         usage,
         meta,
       );
-
       if (completed) return; // completed status + terminal event committed atomically
 
-      // The cancel route won the race while we were finishing the model call.
+      // The cancel route won the race while the model call was finishing.
       const current = await store.getRun(run.id);
       if (current?.status === "cancelled") {
         await store
@@ -200,12 +200,7 @@ export class RunWorker {
       const current = await store.getRun(run.id).catch(() => null);
 
       if (aborted && current?.status === "cancelled") {
-        const meta: AssistantMeta = {
-          model: provider.model,
-          provider: provider.key,
-          demoMode: provider.demoMode,
-          tools: [],
-        };
+        const meta: AssistantMeta = { model: modelName, tools: [] };
         await store
           .finalizeCancelledRun({
             runId: run.id,

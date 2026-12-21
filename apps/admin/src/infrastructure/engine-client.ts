@@ -1,13 +1,10 @@
 import type {
+  CreateRunInput,
   CreateThreadInput,
-  EngineInfo,
   RunDto,
   ThreadMessagesDto,
 } from "@web-agent/contracts";
-import {
-  EngineApiError,
-  EngineUnavailableError,
-} from "../domain/errors.ts";
+import { EngineApiError, EngineUnavailableError } from "../domain/errors.ts";
 
 /**
  * Typed HTTP client for the harness engine's internal API.
@@ -60,17 +57,11 @@ export class EngineClient {
 
   async health(): Promise<boolean> {
     try {
-      const response = await this.raw("/health", {
-        signal: AbortSignal.timeout(1500),
-      });
+      const response = await this.raw("/health", { signal: AbortSignal.timeout(1500) });
       return response.ok;
     } catch {
       return false;
     }
-  }
-
-  async meta(): Promise<EngineInfo> {
-    return this.json<EngineInfo>("/v1/meta");
   }
 
   async createThread(input: CreateThreadInput): Promise<void> {
@@ -80,27 +71,29 @@ export class EngineClient {
     });
   }
 
+  async deleteThread(threadId: string): Promise<void> {
+    await this.json(`/v1/threads/${encodeURIComponent(threadId)}`, { method: "DELETE" });
+  }
+
   async threadMessages(threadId: string): Promise<ThreadMessagesDto> {
     return this.json<ThreadMessagesDto>(
       `/v1/threads/${encodeURIComponent(threadId)}/messages`,
     );
   }
 
-  async createRun(threadId: string, content: string): Promise<RunDto> {
+  async createRun(threadId: string, input: CreateRunInput): Promise<RunDto> {
     const data = await this.json<{ run: RunDto }>(
       `/v1/threads/${encodeURIComponent(threadId)}/runs`,
       {
         method: "POST",
-        body: JSON.stringify({ content }),
+        body: JSON.stringify(input),
       },
     );
     return data.run;
   }
 
   async getRun(runId: string): Promise<RunDto> {
-    const data = await this.json<{ run: RunDto }>(
-      `/v1/runs/${encodeURIComponent(runId)}`,
-    );
+    const data = await this.json<{ run: RunDto }>(`/v1/runs/${encodeURIComponent(runId)}`);
     return data.run;
   }
 
@@ -112,12 +105,6 @@ export class EngineClient {
     return data.run;
   }
 
-  async deleteThread(threadId: string): Promise<void> {
-    await this.json(`/v1/threads/${encodeURIComponent(threadId)}`, {
-      method: "DELETE",
-    });
-  }
-
   async streamRunEvents(
     runId: string,
     lastEventId: string | undefined,
@@ -125,10 +112,10 @@ export class EngineClient {
   ): Promise<Response> {
     const headers: Record<string, string> = { accept: "text/event-stream" };
     if (lastEventId) headers["last-event-id"] = lastEventId;
-    const response = await this.raw(
-      `/v1/runs/${encodeURIComponent(runId)}/events`,
-      { headers, signal },
-    );
+    const response = await this.raw(`/v1/runs/${encodeURIComponent(runId)}/events`, {
+      headers,
+      signal,
+    });
     if (!response.ok) throw await this.errorFrom(response);
     return response;
   }

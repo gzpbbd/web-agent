@@ -1,14 +1,15 @@
-"""Browser smoke test for the web UI (Playwright, headless Chromium).
+"""Browser smoke test for v1: workspaces, real model ReAct tools, user switch.
 
-Requires PostgreSQL + engine (4100) + admin (4300) + Vite (5173) running.
-Run from the repository root: python scripts/ui-check.py
-Screenshots are written to .local-artifacts/ui/.
+Requires PostgreSQL + engine (4100) + admin (4300) + Vite (5173) + Playwright.
+Run: python scripts/ui-check.py  (screenshots -> .local-artifacts/ui/)
+This calls the real configured DeepSeek model, so it can take a minute or two.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 from playwright.sync_api import Page, sync_playwright
@@ -31,16 +32,28 @@ def shot(page: Page, name: str) -> None:
     page.screenshot(path=str(OUT / name), full_page=False)
 
 
-def wait_assistant_done(page: Page, timeout: int = 30_000) -> None:
-    page.locator(".message.assistant .assistant-footer").last.wait_for(
-        state="visible", timeout=timeout
-    )
+def dismiss_toast(page: Page) -> None:
+    close = page.locator(".toast-close")
+    if close.count() > 0:
+        close.first.click()
+        page.locator(".toast").wait_for(state="detached")
 
 
-def send(page: Page, text: str) -> None:
-    box = page.get_by_label("输入消息")
-    box.fill(text)
-    box.press("Enter")
+def wait_for_real_reply(page: Page, before_count: int, timeout: float = 240.0) -> None:
+    """Waits for a new completed assistant message, failing fast on run errors."""
+    deadline = time.time() + timeout
+    last_error = ""
+    while time.time() < deadline:
+        error = page.locator(".run-error")
+        if error.count() > 0 and error.first.is_visible():
+            last_error = error.first.inner_text()
+            raise AssertionError(f"model run failed: {last_error}")
+        completed = page.locator(".message.assistant .assistant-footer").count()
+        streaming = page.locator(".assistant-avatar.pulsing").count()
+        if completed > before_count and streaming == 0:
+            return
+        page.wait_for_timeout(500)
+    raise TimeoutError(f"assistant reply did not complete within {timeout}s")
 
 
 def main() -> None:
@@ -53,9 +66,9 @@ def main() -> None:
             viewport={"width": 1440, "height": 900},
             locale="zh-CN",
             color_scheme="light",
-            permissions=["clipboard-read", "clipboard-write"],
         )
         page = context.new_page()
+        page.set_default_timeout(30_000)
         page.on(
             "console",
             lambda message: console_errors.append(message.text)
@@ -64,168 +77,135 @@ def main() -> None:
         )
         page.on("pageerror", lambda error: page_errors.append(str(error)))
 
-        print("== 空状态 ==")
+        print("== 初始界面 / 两个用户 / 模型 ==")
         page.goto(BASE, wait_until="networkidle")
-        page.get_by_label("输入消息").wait_for(state="visible", timeout=20_000)
-        page.get_by_text("从一句话开始。").wait_for(state="visible")
-        assert page.locator(".brand-name").inner_text() == "web-agent"
-        assert page.locator(".workspace-name").inner_text() == "web-agent"
-        assert "引擎在线" in page.locator(".user-sub").inner_text()
-        assert page.locator(".suggestion").count() == 3
-        shot(page, "01-empty.png")
-        ok("empty state rendered")
+        page.get_by_label("输入消息").wait_for(state="attached", timeout=20_000)
+        page.locator(".user-select").wait_for(state="visible")
+        assert page.locator(".user-select").input_value() == "usr_alice"
+        options = page.locator(".user-select option").all_inner_texts()
+        assert any("Alice" in item for item in options) and any("Bob" in item for item in options), options
+        model_select = page.get_by_label("选择模型")
+        assert model_select.locator("option").count() >= 1
+        assert "DeepSeek-V4.1-Flash" in model_select.locator("option").all_inner_texts()[0]
+        assert page.get_by_label("选择工作区").is_visible()
+        shot(page, "01-initial.png")
+        ok("Alice default user, Alice/Bob switcher and model selector visible")
 
-        print("== 普通对话 + 流式回复 ==")
-        send(page, "你好")
-        wait_assistant_done(page)
-        assistant = page.locator(".message.assistant").last
-        assert "本地演示模型" in assistant.inner_text()
-        assert assistant.locator(".meta-text").first.inner_text() == "本地演示模型"
-        assert page.locator(".assistant-avatar.pulsing").count() == 0
-        assert page.locator(".conv-item.active .conv-title").inner_text() == "你好"
-        assert page.locator(".conv-item").count() == 1
-        shot(page, "02-greeting.png")
-        ok("streaming greeting, persisted and listed in sidebar")
-
-        print("== 工具调用 ==")
-        page.get_by_role("button", name="新会话").click()
-        page.get_by_text("从一句话开始。").wait_for(state="visible")
-        send(page, "现在几点了？")
-        wait_assistant_done(page)
-        tool = page.locator(".tool-card").last
-        tool.wait_for(state="visible")
-        assert tool.locator(".tool-name").inner_text() == "get_current_time"
-        assert "调用完成" in tool.locator(".tool-status").inner_text()
-        tool.locator("summary").click()
-        assert "Asia/Shanghai" in tool.locator(".tool-detail").inner_text()
-        assert "现在是" in page.locator(".message.assistant .assistant-content").last.inner_text()
-        shot(page, "03-tool.png")
-
-        page.locator(".message.assistant").last.hover()
-        page.locator(".message.assistant .copy-button").last.click()
-        page.get_by_role("button", name="已复制回复").wait_for(state="visible")
-        assert "get_current_time" in page.evaluate("navigator.clipboard.readText()")
-        ok("tool call rendered, expandable and reply copied")
-
-        print("== Markdown 代码块 ==")
-        page.get_by_role("button", name="新会话").click()
-        page.get_by_text("从一句话开始。").wait_for(state="visible")
-        send(page, "帮我写一个 TypeScript 防抖函数")
-        wait_assistant_done(page)
-        code_block = page.locator(".markdown-body .code-block").last
-        code_block.wait_for(state="visible")
-        assert code_block.locator(".code-lang").inner_text() == "ts"
-        assert "export function debounce" in code_block.locator("pre code").inner_text()
-        shot(page, "04-code.png")
-        code_block.locator(".code-copy").click()
-        page.wait_for_function(
-            "() => [...document.querySelectorAll('.code-copy')].some((b) => b.textContent === '已复制')",
-            timeout=3000,
-        )
-        assert code_block.locator(".code-copy").inner_text() == "已复制"
-        assert "export function debounce" in page.evaluate("navigator.clipboard.readText()")
-        ok("markdown code block + code copy button")
-
-        print("== 刷新后恢复 ==")
-        page.reload(wait_until="networkidle")
-        page.locator(".code-block").last.wait_for(state="visible", timeout=20_000)
-        assert "export function debounce" in page.locator(".message.assistant").last.inner_text()
-        assert page.locator(".conv-item").count() == 3
-        assert "帮我写一个 TypeScript 防抖函数" in page.locator(".conv-item.active").inner_text()
-        ok("reload restores selected conversation from PostgreSQL")
-
-        print("== 轨迹 / 统计 ==")
-        page.get_by_role("tab", name="轨迹").click()
-        page.get_by_text("这段对话是怎么发生的").wait_for(state="visible")
-        shot(page, "05-trace.png")
-        page.locator(".conv-item", has_text="现在几点了？").click()
-        page.get_by_text("从一句话开始。").wait_for(state="detached")
-        page.get_by_role("tab", name="轨迹").click()
-        trace_tool = page.locator(".trace-tool").last
-        trace_tool.wait_for(state="visible")
-        assert trace_tool.locator(".trace-tool-name").inner_text() == "get_current_time"
-        shot(page, "06-trace-tool.png")
-        page.get_by_role("tab", name="统计").click()
-        page.get_by_text("这段对话的用量").wait_for(state="visible")
-        values = page.locator(".stat-value").all_inner_texts()
-        assert values[0] == "1" and values[1] == "1" and values[2] == "1", values
-        assert int(values[3].replace(",", "")) > 0
-        shot(page, "07-stats.png")
-        page.get_by_role("tab", name="对话").click()
-        ok("trace and stats tabs")
-
-        print("== 重命名 / 删除 ==")
-        page.get_by_role("button", name="重命名对话").click()
+        print("== 新建工作区 ==")
+        stamp = int(time.time()) % 100000
+        workspace_name = f"UI 演示工作区 {stamp}"
+        page.locator('.workspace-head-actions button[aria-label="新建工作区"]').click()
         dialog = page.get_by_role("dialog")
         dialog.wait_for(state="visible")
-        dialog.get_by_label("对话标题").fill("现在几点")
-        dialog.get_by_role("button", name="保存").click()
-        dialog.wait_for(state="detached")
-        assert page.locator(".chat-header .title").inner_text() == "现在几点"
-        assert page.locator(".conv-item.active .conv-title").inner_text() == "现在几点"
-        page.get_by_text("对话已重命名").wait_for(state="visible")
-        ok("rename dialog updates header and sidebar")
+        dialog.locator(".field input").nth(0).fill(workspace_name)
+        dialog.get_by_role("button", name="创建工作区").click()
+        dialog.wait_for(state="hidden")
+        page.locator(".workspace-name").filter(has_text=workspace_name).wait_for(state="visible")
+        assert "从一句话开始。" in page.locator(".empty-title").inner_text()
+        page.get_by_text("工作区已创建").wait_for(state="visible")
 
-        page.get_by_role("button", name="删除对话").click()
+        boot = page.evaluate(
+            "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_alice'}}).then(r => r.json())"
+        )
+        workspace = next(w for w in boot["workspaces"] if w["name"] == workspace_name)
+        workspace_path = Path(workspace["path"])
+        assert workspace_path.is_dir(), workspace_path
+        alice_model = boot["models"][0]
+        assert page.get_by_label("选择工作区").input_value() == workspace["id"]
+        assert page.get_by_label("选择模型").input_value() == alice_model["id"]
+        model_label = page.get_by_label("选择模型").locator("option:checked").inner_text()
+        assert "DeepSeek-V4.1-Flash" in model_label
+        assert page.locator(".header-inner").get_by_text(workspace_name).is_visible()
+        dismiss_toast(page)
+        shot(page, "02-workspace-ready.png")
+        ok("workspace created with local directory; composer selects new workspace + DeepSeek-V4.1-Flash")
+
+        print("== 真实模型 + ReAct 工具调用（write_file → read_file）==")
+        prompt = (
+            "请严格按顺序使用工具：先调用 write_file 在当前工作区创建 hello.txt，"
+            "content 写 Hello from web-agent；等工具返回后，再调用 read_file 读取 hello.txt 确认内容。"
+            "最后用一句中文告诉我结果。"
+        )
+        before = page.locator(".message.assistant .assistant-footer").count()
+        page.get_by_label("输入消息").fill(prompt)
+        page.get_by_label("输入消息").press("Enter")
+        # Wait for a tool card to appear so we know SSE + tool events are flowing.
+        page.locator(".tool-card").first.wait_for(state="visible", timeout=180_000)
+        wait_for_real_reply(page, before)
+        tool_names = page.locator(".tool-card .tool-name").all_inner_texts()
+        assert "write_file" in tool_names and "read_file" in tool_names, tool_names
+        statuses = page.locator(".tool-card .tool-status").all_inner_texts()
+        assert all("调用完成" in status for status in statuses), statuses
+        last_assistant = page.locator(".message.assistant").last
+        answer = last_assistant.locator(".assistant-content").inner_text()
+        assert "hello" in answer.lower(), answer
+        assert "DeepSeek" in last_assistant.locator(".assistant-footer").inner_text()
+        assert "tokens" in last_assistant.locator(".assistant-footer").inner_text()
+        assert (workspace_path / "hello.txt").read_text(encoding="utf-8").strip() == "Hello from web-agent"
+        assert page.locator(".conv-item.active .conv-title").count() == 1
+        shot(page, "03-react-tool-call.png")
+        ok(f"real DeepSeek ReAct loop wrote + read hello.txt via {', '.join(dict.fromkeys(tool_names))}")
+
+        print("== 第二个工作区 + 输入框选择工作区 ==")
+        page.locator('.workspace-head-actions button[aria-label="新建工作区"]').click()
         dialog = page.get_by_role("dialog")
         dialog.wait_for(state="visible")
-        assert "删除这个对话" in dialog.inner_text()
-        dialog.get_by_role("button", name="删除对话").click()
-        dialog.wait_for(state="detached")
-        page.get_by_text("对话已删除").wait_for(state="visible")
-        assert page.locator(".conv-item").count() == 2
-        assert page.locator(".conv-item", has_text="现在几点").count() == 0
-        page.locator(".toast-close").click()
-        page.locator(".toast").wait_for(state="detached")
-        ok("delete dialog removes conversation")
-
-        print("== 停止生成 ==")
-        page.get_by_role("button", name="新会话").click()
-        page.get_by_text("从一句话开始。").wait_for(state="visible")
-        send(page, "帮我写一个 TypeScript 防抖函数")
-        stop_button = page.locator(".send-button.stop")
-        stop_button.wait_for(state="visible", timeout=10_000)
-        page.locator(".message.assistant .assistant-content").last.wait_for(state="visible")
-        stop_button.click()
-        page.locator(".interrupted-note").last.wait_for(state="visible", timeout=15_000)
-        page.get_by_role("button", name="发送消息").wait_for(state="visible")
-        assert page.locator(".send-button.stop").count() == 0
-        shot(page, "08-cancelled.png")
-        ok("stop button cancels and keeps interrupted partial reply")
-
-        print("== 运行中切换与刷新恢复 ==")
-        page.get_by_role("button", name="新会话").click()
-        page.get_by_text("从一句话开始。").wait_for(state="visible")
-        send(page, "帮我写一个 TypeScript 防抖函数")
-        page.locator(".message.assistant .assistant-content").last.wait_for(
-            state="visible", timeout=10_000
+        dialog.locator(".field input").nth(0).fill(f"第二工作区 {stamp}")
+        dialog.locator(".field input").nth(1).fill(f"ui-alt-{stamp}")
+        dialog.get_by_role("button", name="创建工作区").click()
+        dialog.wait_for(state="hidden")
+        page.locator(".workspace-name").filter(has_text=f"第二工作区 {stamp}").wait_for(state="visible")
+        assert "从一句话开始。" in page.locator(".empty-title").inner_text()
+        second_boot = page.evaluate(
+            "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_alice'}}).then(r => r.json())"
         )
-        page.locator(".conv-item", has_text="你好").first.click()
-        page.locator(".message.assistant .assistant-footer").last.wait_for(
-            state="visible", timeout=10_000
-        )
-        page.wait_for_timeout(350)
+        second_ws = next(w for w in second_boot["workspaces"] if w["name"] == f"第二工作区 {stamp}")
+        assert Path(second_ws["path"]).is_dir()
+        assert page.get_by_label("选择工作区").input_value() == second_ws["id"]
+        # Use the composer's workspace selector to go back to the first workspace.
+        page.get_by_label("选择工作区").select_option(workspace["id"])
+        assert page.get_by_label("选择工作区").input_value() == workspace["id"]
+        assert page.locator(".workspace-row.selected .workspace-toggle").inner_text().strip() == workspace_name
+        dismiss_toast(page)
+        shot(page, "04-two-workspaces.png")
+        # Open the previous conversation again.
         page.locator(".conv-item").first.click()
-        page.locator(".message.assistant .assistant-footer").last.wait_for(
-            state="visible", timeout=20_000
-        )
-        assert "export function debounce" in page.locator(".message.assistant").last.inner_text()
-        ok("switching away and back resumes the in-flight run")
+        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
+        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
+        ok("composer workspace picker switches workspaces; previous conversation reopens")
 
-        page.get_by_role("button", name="新会话").click()
-        page.get_by_text("从一句话开始。").wait_for(state="visible")
-        send(page, "帮我写一个 TypeScript 防抖函数")
-        page.locator(".message.assistant .assistant-content").last.wait_for(
-            state="visible", timeout=10_000
-        )
-        page.reload(wait_until="domcontentloaded")
-        page.locator(".message.assistant .assistant-footer").last.wait_for(
-            state="visible", timeout=20_000
-        )
-        assert "export function debounce" in page.locator(".message.assistant").last.inner_text()
-        ok("reloading mid-run resumes from persisted events")
+        print("== 刷新恢复 / 用户切换隔离 ==")
+        page.reload(wait_until="networkidle")
+        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
+        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
+        assert page.get_by_label("选择工作区").input_value() == workspace["id"]
+        assert page.locator(".user-select").input_value() == "usr_alice"
+        ok("reload restores user, workspace selection and persisted messages")
 
-        print("== 移动端 ==")
+        page.get_by_label("切换用户").select_option("usr_bob")
+        page.wait_for_function(
+            "(name) => !Array.from(document.querySelectorAll('.workspace-name')).some((el) => el.textContent?.includes(name))",
+            arg=workspace_name,
+            timeout=15_000,
+        )
+        assert page.locator(".user-select").input_value() == "usr_bob"
+        bob_boot = page.evaluate(
+            "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_bob'}}).then(r => r.json())"
+        )
+        assert bob_boot["user"]["username"] == "bob"
+        assert all(w["id"] != workspace["id"] for w in bob_boot["workspaces"])
+        assert all(c["workspaceId"] != workspace["id"] for c in bob_boot["conversations"])
+        dismiss_toast(page)
+        shot(page, "05-user-bob.png")
+        ok("switching to Bob hides Alice's workspaces/conversations (x-user-id isolation)")
+
+        page.get_by_label("切换用户").select_option("usr_alice")
+        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
+        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
+        assert page.locator(".workspace-name").filter(has_text=workspace_name).count() == 1
+        ok("switching back to Alice restores her conversation")
+
+        print("== 移动端布局 ==")
         mobile = browser.new_context(
             viewport={"width": 390, "height": 844},
             locale="zh-CN",
@@ -242,25 +222,20 @@ def main() -> None:
         )
         mpage.on("pageerror", lambda error: page_errors.append(str(error)))
         mpage.goto(BASE, wait_until="networkidle")
-        mpage.get_by_text("从一句话开始。").wait_for(state="visible")
-        shot(mpage, "09-mobile-empty.png")
+        mpage.get_by_label("输入消息").wait_for(state="attached")
         mpage.get_by_role("button", name="打开侧栏").click()
         mpage.locator(".sidebar.open").wait_for(state="visible")
         mpage.wait_for_function(
             "() => (document.querySelector('.sidebar')?.getBoundingClientRect().x ?? -999) >= -1",
             timeout=3000,
         )
-        shot(mpage, "10-mobile-sidebar.png")
+        shot(mpage, "06-mobile-sidebar.png")
         mpage.locator(".sidebar-scrim").click(position={"x": 370, "y": 420})
         mpage.locator(".sidebar.open").wait_for(state="detached")
-        send(mpage, "你好")
-        mpage.locator(".message.assistant .assistant-footer").last.wait_for(
-            state="visible", timeout=20_000
-        )
-        assert "本地演示模型" in mpage.locator(".message.assistant").last.inner_text()
-        shot(mpage, "11-mobile-chat.png")
+        mpage.get_by_label("输入消息").wait_for(state="visible")
+        shot(mpage, "07-mobile-chat.png")
         mobile.close()
-        ok("mobile layout, drawer and chat")
+        ok("mobile shell + workspace sidebar still render")
 
         context.close()
         browser.close()

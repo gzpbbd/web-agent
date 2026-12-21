@@ -1,170 +1,172 @@
 # web-agent
 
-按 [架构文档.txt](./架构文档.txt) 重新分层实现的 agent 平台。第一版目标只有一个：**跑通一个简单、可回放的 agent 对话**，并把四层边界立住。
+按 [架构文档.txt](./架构文档.txt) 的分层，从零实现的 agent 平台。**v1 只做一条真正跑通的链路**：管理端 + Agent 引擎端 + Vue 3 前端，真实 DeepSeek 模型通过 ReAct 循环调用工作区工具并给出最终回答。
 
-旧原型完整保存在 `archive/web-agent-v0.1` 分支；当前 `master` 是重新开始的实现。
+旧原型保留在 `archive/web-agent-v0.1` 分支。
 
-![对话界面：Markdown 代码块与流式回复](docs/screenshots/chat.png)
+![新建工作区后的对话页](docs/screenshots/workspace.png)
 
-## 当前进度（v0.2）
+![真实 DeepSeek ReAct 工具调用：write_file → read_file](docs/screenshots/chat.png)
 
-- **四层分开**：管理端、Harness 引擎端、设备接入端都用 Node.js + TypeScript；前端用 Vue 3 + TypeScript。
-- **简单 ReAct 循环**：模型流式输出 → 工具调用 → 工具结果回填模型 → 最终回复；内置只读工具 `get_current_time`。
-- **对话持久化**：会话、消息、运行、事件、token 用量全部写入 PostgreSQL；刷新页面、切走再回来可以续上正在生成的回复。
-- **SSE 事件流**：引擎事件表 `engine_events` 的 `bigserial` id 作为 SSE id，支持 `Last-Event-ID` 断点重放；终态与终态事件在同一事务提交。
-- **管理端边界**：管理端只读写 `admin_*` 表；harness 数据一律通过引擎的 HTTP 接口读取，不直连引擎表。
-- **匿名本地账号**：首次访问自动创建用户、默认 Agent 与会话 Cookie（HttpOnly），每个浏览器用户的数据互相隔离。密码登录 / 多租户权限留待后续。
-- **模型可替换**：默认无需密钥的本地演示模型；改 `.env` 即可切换任意 OpenAI 兼容的 `/chat/completions` 流式接口。
-- **DSH 风格界面**：左侧工作区 / 会话列表，中间阅读列，顶部「对话 / 轨迹 / 统计」标签，底部圆角输入区与模型标识；适配移动端。
-- **最小设备接入端**：注册设备、上报心跳（工具路由到设备是下一个里程碑）。
+## v1 实现了什么
 
-### 这一步刻意没做的
+- **两个用户账号**：`admin_users` 里种子写入 Alice（`usr_alice`）和 Bob（`usr_bob`）。前端左下角切换账号，管理端按 `x-user-id` 区分所有权；两个用户的工作区、会话、模型配置互不可见。
+- **用户模型配置表**：`admin_models` 每个用户一条，字段就是 OpenAI 兼容格式——`base_url`、`api_key`、`model`。种子来自 `.env`：两个用户都使用本机 DeepSeek key + `deepseek-flash`（DeepSeek-V4.1-Flash）。API key 不会返回给浏览器。
+- **工作区**：`admin_workspaces` 保存名称和本机目录。可以在侧栏 / 空状态 / 输入框下拉里新建工作区；不填路径时自动创建在 `data/workspaces/` 下。侧栏按工作区分组展示会话，可在任一个工作区下新建会话。
+- **输入框选择工作区、模型**：底部输入框有两个下拉选择器。切换工作区（已有会话时）会开始该工作区下的新会话草稿；每条消息按当前选择的模型配置执行（模型快照存到本次 run 上）。
+- **真正的 ReAct loop**：`AgentLoop` → 真实模型返回 `tool_calls` → `ToolRegistry` 执行工具 → 工具结果作为 `tool` 消息回填 → 模型下一步继续，直到最终文本或达到 `AGENT_MAX_STEPS`。
+- **四个工作区工具**：
+  - `read_file`：带行号读取工作区内文本文件，支持 `start_line` / `limit`
+  - `write_file`：创建 / 覆盖 / 追加文件，自动建父目录
+  - `search_files`：不区分大小写搜索文件名与文本内容，返回相对路径、行号和匹配行
+  - `run_shell`：在当前工作区目录执行 shell 命令，返回退出码、stdout、stderr，默认 30s 超时
+- **对话持久化与流式**：消息、run、工具轨迹、token 用量都在 PostgreSQL；SSE 事件用 `engine_events.id` 作为 id 支持 `Last-Event-ID` 断点续传；刷新、切走再回来会从 `activeRun` 恢复正在生成的回复。
+- **DSH 风格界面**：浅色工作台、侧栏工作区 / 会话、阅读列、圆角输入区、工具调用卡片、Markdown 代码块复制、停止生成、移动端布局。
 
-- 权限体系、写入 / 执行类工具（当前只有只读的 `get_current_time`）
-- 指定工作目录（界面上的 `web-agent` 目前只是工作区名称）
-- MCP、Skill、插件管理
-- 记忆（memory）、做梦机制、上下文压缩
-- 设备端执行 `shell` / `grep` / 文件工具
-- 正式登录、角色权限、生产部署；`ENGINE_INTERNAL_TOKEN` 的默认值是开发用值
+### v1 明确不在范围内
 
-这些都在架构文档的后续清单里，接口与目录已经为它们留位置。
+设备接入端（已从当前版本移除）、权限审批、记忆、做梦机制、上下文压缩、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
 
 ## 分层架构
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ apps/web · Vue 3 + TypeScript（127.0.0.1:5173）                      │
-│   会话侧栏 / 流式对话 / 轨迹 / 统计 / 重命名 / 删除 / 停止生成       │
+│   工作区侧栏 / 会话 / 流式对话 / 工具卡片 / 用户切换 / 工作区+模型选择 │
 └───────────────────────────────┬──────────────────────────────────────┘
-                                │ /api/*  (Cookie 会话，Vite 代理到管理端)
+                                │ /api/* 同源请求（x-user-id 选择种子用户）
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ apps/admin · 管理端 Fastify（127.0.0.1:4300）                        │
-│   admin_users / admin_sessions / admin_agents / admin_conversations  │
-│   账号、Agent 定义、会话索引、公共 BFF、SSE 透传                       │
+│   admin_users / admin_models / admin_workspaces / admin_conversations │
+│   账号与模型配置、工作区目录、会话索引、公共 BFF、SSE 透传              │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ 内部 HTTP + x-engine-token
 ┌───────────────────────────────▼──────────────────────────────────────┐
-│ apps/engine · Harness 引擎端 Fastify（127.0.0.1:4100）               │
+│ apps/engine · Agent 引擎端 Fastify（127.0.0.1:4100）                 │
 │   AgentLoop（domain）→ ModelProvider / ToolRegistry                  │
-│   RunWorker：SKIP LOCKED 领取任务，事件写库，SSE 回放                 │
+│   RunWorker：DB 抢占队列 → 真实模型调用 → 工具执行 → 事件写库         │
 │   engine_threads / engine_runs / engine_messages / engine_events     │
-└───────────────────────────────▲──────────────────────────────────────┘
-                                │ 注册 + 心跳
-┌───────────────────────────────┴──────────────────────────────────────┐
-│ apps/device-agent · 设备接入端（Windows / macOS / Linux 客户端）      │
-└──────────────────────────────────────────────────────────────────────┘
+└───────────────────────────────┬──────────────────────────────────────┘
                                 │
-                     PostgreSQL 16（单一实例，表前缀隔离）
+                  PostgreSQL 16（单一实例，前后缀隔离）
 ```
 
-| 包 | 职责 |
-| --- | --- |
-| `apps/admin` | 用户、会话 Cookie、默认 Agent、`admin_conversations` 索引；调用引擎接口并透传 SSE |
-| `apps/engine` | ReAct 循环、模型适配、工具注册表、运行队列、事件流、线程/消息持久化、设备注册表 |
-| `apps/device-agent` | 设备注册、周期心跳；仅上报 `heartbeat` capability |
-| `apps/web` | Vue 3 + TypeScript UI，所有请求走同源 `/api` |
-| `packages/contracts` | 前后端与引擎共享的 DTO、Zod 请求校验、SSE 事件类型 |
-| `packages/database` | 连接池、SQL 迁移、advisory lock 迁移运行器 |
+| 包 | 职责 | 关键文件 |
+| --- | --- | --- |
+| `apps/admin` | 用户 / 模型 / 工作区 / 会话索引；seed；调用引擎并透传 SSE | `application/chat-service.ts`、`infrastructure/admin-store.ts`、`http/server.ts` |
+| `apps/engine` | ReAct 循环、OpenAI 适配器、工具注册表与四个工具、运行队列、事件流 | `domain/agent-loop.ts`、`application/run-worker.ts`、`infrastructure/tools/builtin.ts` |
+| `apps/web` | Vue 3 + TypeScript 对话工作台 | `stores/chat.ts`、`components/Composer.vue`、`components/AppSidebar.vue` |
+| `packages/contracts` | DTO、Zod 请求校验、SSE 事件联合类型 | `src/index.ts` |
+| `packages/database` | 连接池、SQL 迁移、advisory lock 迁移运行器 | `src/migrations/001_init.sql` |
 
 ### 一次对话的数据流
 
-1. 浏览器把消息发给管理端的 `/api/conversations/:id/runs`；管理端校验会话归属和 `admin_*` 索引。
-2. 管理端调用引擎 `POST /v1/threads/:id/runs`。引擎在**同一个事务**里写入 `engine_runs(queued)` 和用户消息；部分唯一索引保证一个会话同时只有一个活动 run。
-3. 引擎进程里的 `RunWorker` 用 `FOR UPDATE SKIP LOCKED` 领取 queued run，调用 `AgentLoop`。模型增量以 `message.delta` 事件追加到 `engine_events`。
-4. 若模型发出工具调用，`AgentLoop` 通过 `ToolRegistry` 执行工具，把 `tool.started` / `tool.finished` 写库，再把工具结果回填给模型继续下一步。
-5. 浏览器通过同源 `GET /api/conversations/:id/runs/:runId/events` 订阅。管理端原样代理引擎 SSE；事件没有 `event:` 字段（全部走 `EventSource.onmessage`），`id:` 是 `engine_events.id`。
-6. 断线或刷新后，浏览器带着 `Last-Event-ID` 重连，引擎只回放更大的事件 id；页面刷新时会从消息接口的 `activeRun` 自动续上正在进行的回复。
-7. 完成时，assistant 消息、run 状态和 `run.completed` 事件在同一事务提交。取消时保留已生成的部分回复，并标记 `interrupted`。
+1. 浏览器在输入框选好工作区、模型，发送消息。
+2. 管理端校验用户、工作区、会话、模型归属，把消息和当前模型的 **OpenAI 兼容配置快照**（baseUrl / apiKey / model）作为内部请求发给引擎。
+3. 引擎在同一个事务写入 `engine_runs(queued)` 和用户消息；部分唯一索引保证一个会话同时只有一个活动 run。
+4. 引擎内的 `RunWorker` 用 `FOR UPDATE SKIP LOCKED` 领取 queued run，构造系统提示（工作区路径、平台、工具使用规则）并把历史消息发给模型。
+5. `OpenAICompatibleProvider` 以 `stream: true` 调用 `{base_url}/chat/completions`，增量解析 `delta.content` 与 `delta.tool_calls`。
+6. 模型返回 tool call 时，`AgentLoop` 调 `ToolRegistry` 执行工具（cwd 为工作区目录），写 `tool.started` / `tool.finished` 事件，把结果回填为 `role: tool` 消息后再次调模型。
+7. 最终 assistant 消息、run completed 状态与 `run.completed` 事件在同一事务提交；浏览器通过 SSE 实时看到 `message.delta`，完成后刷新消息列表得到最终工具轨迹。
+8. 浏览器或引擎重连时，`Last-Event-ID`（数值等于 `engine_events.id`）让 SSE 只回放更大的事件。
 
-> 引擎进程不持有会话状态，只保留当前 run 的 `AbortController`；所有可恢复数据在 PostgreSQL。多引擎实例可同时领取不同 run（已实现 DB 级抢占；未做多实例压测）。进程崩溃时 queued run 会保留，但 running run 的租约恢复尚未实现，优雅关闭会把当前 run 标为 `failed`。
+> 引擎进程只保留当前 run 的 `AbortController`，可恢复数据都在 PostgreSQL。多引擎实例可同时领取不同 run；进程崩溃时 queued run 会保留，running run 的租约恢复尚未实现。
 
 ### 数据库表
 
-| 前缀 | 表 | 归属 |
+| 前缀 | 表 | 说明 |
 | --- | --- | --- |
-| `admin_` | `admin_users`、`admin_sessions`、`admin_agents`、`admin_conversations` | 管理端业务数据 |
-| `engine_` | `engine_threads`、`engine_messages`、`engine_runs`、`engine_events`、`engine_devices` | Harness 引擎运行态数据 |
+| `admin_` | `admin_users` | 两个种子账号：Alice、Bob |
+| `admin_` | `admin_models` | 用户配置的模型（OpenAI 兼容字段，含 key，仅本地） |
+| `admin_` | `admin_workspaces` | 工作区名称 + 本机目录路径 |
+| `admin_` | `admin_conversations` | 会话索引：owner、workspace、model、title、更新时间 |
+| `engine_` | `engine_threads` | 线程与工作区路径快照 |
+| `engine_` | `engine_runs` | 运行状态、usage、模型配置快照 |
+| `engine_` | `engine_messages` | user / assistant 消息、usage、工具轨迹 meta |
+| `engine_` | `engine_events` | 流式事件（bigserial id 即 SSE 游标） |
 | `infra_` | `infra_schema_migrations` | 迁移记录 |
 
 ## 快速开始
 
-环境要求：Node.js ≥ 24、pnpm 10、Docker Desktop（或可连接的 PostgreSQL 16）。数据库镜像使用本机常见的 `pgvector/pgvector:pg16`。
+环境要求：Node.js ≥ 24、pnpm 10、Docker Desktop（或本地 PostgreSQL 16）、一个可用的 DeepSeek API key。
 
 ```powershell
 cd D:\code\agent-project\web-agent
 
 pnpm install
-pnpm db:up                        # 启动 webagent-postgres（Docker Desktop 需先运行）
-Copy-Item .env.example .env       # 首次；bash 用 cp
+pnpm db:up                         # 启动 webagent-postgres（Docker Desktop 需先运行）
+Copy-Item .env.example .env        # 首次；然后填入 DEEPSEEK_API_KEY
 
-pnpm dev                          # 跑迁移，然后并行启动 engine / admin / web
+pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 ```
 
 打开 **http://127.0.0.1:5173**。默认端口：web `5173`、admin `4300`、engine `4100`、Postgres `5432`。
 
-```powershell
-pnpm db:down                      # 停掉 Postgres（数据卷保留）
-```
+首次使用的顺序：
 
-- Windows 可能把 `4000` 端口留给 Hyper-V；因此管理端默认用 `4300`。如果修改 `ADMIN_PORT`，同时把 `ADMIN_PROXY_TARGET=http://127.0.0.1:<新端口>` 传给 Vite。
-- `pnpm dev` 会自动执行迁移。数据库不可用时先确认 `pnpm db:up` 成功、`5432` 没有被占用。
-- 想单独起进程：`pnpm --filter @web-agent/engine start`、`pnpm --filter @web-agent/admin start`、`pnpm --filter @web-agent/web dev`。
+1. 打开页面，默认用户是 **Alice**；左下角可以切换 Alice / Bob。
+2. 点「新建工作区」，填名称；目录路径可留空（自动建在 `data/workspaces/<name>-<suffix>`），也可填本机绝对路径。
+3. 在下方输入框确认/选择 **工作区** 和 **模型**（当前都预置为 DeepSeek-V4.1-Flash）。
+4. 发送消息，例如：`请使用工具查看当前工作区有哪些文件，然后总结。` 或直接点空状态里的示例卡片。
 
-## 接入真实模型
+- `pnpm dev` 会自动执行迁移；数据库不可用时先确认 `pnpm db:up` 成功、`5432` 没有被占用。
+- Windows 可能保留 `4000` 端口，因此管理端默认用 `4300`。修改 `ADMIN_PORT` 时，把 `ADMIN_PROXY_TARGET=http://127.0.0.1:<新端口>` 传给 Vite。
+- `pnpm db:down` 停止 PostgreSQL（数据卷保留）。
 
-默认 `MODEL_PROVIDER=demo` 使用本地演示模型（固定规则、可流式、无需密钥），足够跑通界面、工具循环和持久化；回答本身不是真实模型能力。
-
-编辑 `.env`：
-
-```dotenv
-MODEL_PROVIDER=openai
-MODEL_BASE_URL=https://api.deepseek.com/v1
-MODEL_API_KEY=sk-...
-MODEL_NAME=deepseek-chat
-```
-
-或任意 OpenAI 兼容端点（OpenAI、Qwen、vLLM、Ollama 等）。重启后端生效，不改代码。适配器会发送 `stream: true` 与 `stream_options.include_usage`，支持增量文本、`tool_calls` 增量聚合、usage 与错误响应。
-
-常用环境变量：
+### 配置与环境变量
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgresql://webagent:webagent@127.0.0.1:5432/webagent` | 管理端与引擎共用 |
+| `DATABASE_URL` | `postgresql://webagent:webagent@127.0.0.1:5432/webagent` | 管理端与引擎共用，表前缀隔离 |
 | `ADMIN_PORT` / `ENGINE_PORT` | `4300` / `4100` | 本地监听端口（只绑 `127.0.0.1`） |
-| `ENGINE_INTERNAL_TOKEN` | `dev-internal-token` | 管理端、设备端调用引擎的内部凭证；生产必须替换 |
-| `WORKSPACE_NAME` | `web-agent` | 侧栏显示的工作区名（不是工作目录） |
-| `MODEL_PROVIDER` | `demo` | `demo` 或 `openai` |
-| `MODEL_LABEL` | 自动 | 界面显示的模型名称（可选） |
-| `AGENT_MAX_STEPS` | `6` | ReAct 循环最大步数 |
-| `DEMO_STREAM_DELAY_MS` | `18` | 演示模型每段增量的延迟，测试时可设 `0` |
-| `ENGINE_WORKER_CONCURRENCY` | `1` | 单个引擎进程内并发 worker 数 |
+| `ENGINE_INTERNAL_TOKEN` | `dev-internal-token` | 管理端 → 引擎的内部凭证；生产必须替换 |
+| `DEEPSEEK_API_KEY` | 必填 | 本机 DeepSeek key；只写入 `.env` 与 `admin_models` |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容 base URL |
+| `DEEPSEEK_MODEL` | `deepseek-flash` | DeepSeek 模型 API id（展示名 DeepSeek-V4.1-Flash） |
+| `DEEPSEEK_MODEL_LABEL` | `DeepSeek-V4.1-Flash` | 界面显示名 |
+| `WORKSPACES_ROOT` | `data/workspaces` | 新建工作区留空路径时的根目录 |
+| `AGENT_MAX_STEPS` | `10` | ReAct 循环最大步数 |
+| `MODEL_TIMEOUT_MS` | `180000` | 单次模型请求超时支持 |
+| `ENGINE_WORKER_CONCURRENCY` | `1` | 单引擎进程并发 worker 数 |
 
-## 设备接入端
+启动时管理端会 seed：Alice / Bob 两个用户 + 每个用户一条模型配置（同 key、`deepseek-flash`）。修改 `.env` 后重启管理端即可同步模型配置。
 
-```powershell
-# 需要引擎已启动；一次性注册 + 心跳后退出
-pnpm --filter @web-agent/device-agent once
+## 工具与安全边界（v1）
 
-# 常驻，每 15 秒心跳
-pnpm --filter @web-agent/device-agent start
-```
+| 工具 | 参数 | 行为 |
+| --- | --- | --- |
+| `read_file` | `path`, `start_line?`, `limit?` | 读取工作区内文本文件，带行号；默认 400 行，单次最多 2000 行 / 30k 字符 |
+| `write_file` | `path`, `content`, `append?` | 在工作区内写入或追加，自动创建父目录 |
+| `search_files` | `query`, `path?`, `max_results?` | 搜索文件名与文本内容，跳过 `.git` / `node_modules` / `dist` 等目录 |
+| `run_shell` | `command`, `timeout_ms?` | 在当前工作区 cwd 下用系统 shell 执行（Windows 为 cmd.exe），返回退出码与输出 |
 
-设备信息写入 `engine_devices`。目前只实现注册 / 心跳 / 列表；`shell`、`grep`、文件工具到设备的任务分发和回传是下一里程碑。
+- 文件工具会拒绝解析后跳出工作区目录的路径（`../` 等）。
+- **v1 没有权限审批**（按需求暂不做），因此 `write_file` / `run_shell` 会直接执行；`run_shell` 只在指定的工作区目录下运行，但不是安全沙箱，请只指向你信任的目录。
+- 工具调用结果（前 500 字符预览）与工具轨迹会随 assistant 消息持久化到 `meta`，页面显示可展开卡片。
+- 每个模型配置的快照存在本次 run 上，所以同一会话下一轮可以切换模型，无需改代码。
 
 ## 验证
 
-先确保数据库、管理员端、引擎端在运行（`pnpm dev`）：
+先让数据库、管理端、引擎端和前端运行（`pnpm dev`）：
 
 ```powershell
-pnpm typecheck       # 全部包的 tsc / vue-tsc
-pnpm test            # 引擎单元测试（ReAct 循环、演示模型、OpenAI 适配器）
-pnpm test:smoke      # API 端到端（13 项）
-pnpm test:ui         # 浏览器端到端（需要本机 Python + Playwright，12 项）
+pnpm typecheck       # 所有包的 tsc / vue-tsc
+pnpm test            # 引擎单元测试：ReAct 循环、工具、OpenAI 适配器（不调用真实模型）
+pnpm test:smoke      # API 端到端：真实 DeepSeek 模型 + 真实工具调用（会消耗 token）
+pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 token；需要 Python + Playwright）
 ```
 
-最近一次结果：`typecheck` 通过；引擎单元测试 **12/12**；API smoke **13/13**；Playwright UI **12/12**（含流式、工具调用、代码块复制、刷新恢复、运行中切换 / 刷新续传、停止生成、重命名、删除、移动端抽屉）。UI 截图输出到 `.local-artifacts/ui/`。
+最近一次验证结果：
 
-`scripts/smoke.ts` 与 `scripts/ui-check.py` 是端到端测试，会创建测试用户和会话；测试后不会污染已有用户，因为每个新 Cookie 都是一个独立用户。
+- `pnpm typecheck`：5 个包全部通过
+- `pnpm test`：**14/14**（ReAct 循环 5 项、工具 6 项、OpenAI 适配器 3 项）
+- `pnpm test:smoke`：**10/10**，实测 DeepSeek 在真实 run 中：
+  - run 1：`write_file → read_file`，写出 `hello.txt`，3 步（含模型思考），usage ≈ 3436 tokens
+  - run 2：`search_files → run_shell`，验证文件名搜索与 shell 输出
+  - SSE `Last-Event-ID` 重放、用户隔离、apiKey 不出现在响应中
+- `pnpm test:ui`：**8/8**，真实浏览器操作：Alice 新建工作区、真实模型 `write_file → read_file`、输入框切换工作区/模型、刷新恢复、切换 Bob 验证隔离、移动端侧栏
+
+测试输出与截图：`.local-artifacts/ui/`。smoke 测试会用临时工作区（系统临时目录）；UI 测试会在 `data/workspaces/` 下创建演示工作区。
 
 ## 目录速览
 
@@ -175,52 +177,35 @@ web-agent/
 ├─ .env.example
 ├─ apps/
 │  ├─ admin/src/
-│  │  ├─ application/   auth-service.ts · conversation-service.ts
+│  │  ├─ application/   chat-service.ts · seed-service.ts
 │  │  ├─ domain/        errors.ts · defaults.ts
-│  │  ├─ http/          server.ts · auth.ts · validation.ts
+│  │  ├─ http/          server.ts · validation.ts
 │  │  ├─ infrastructure/ admin-store.ts · engine-client.ts
-│  │  └─ index.ts
+│  │  └─ env.ts · index.ts
 │  ├─ engine/src/
-│  │  ├─ domain/        agent-loop.ts · tools.ts · model.ts
+│  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts
 │  │  ├─ application/   run-worker.ts · thread-service.ts
-│  │  ├─ infrastructure/ models/ · persistence/store.ts · tools/builtin.ts
-│  │  ├─ http/          server.ts · errors.ts
+│  │  ├─ infrastructure/ models/openai.ts · persistence/store.ts · tools/builtin.ts
+│  │  ├─ http/          server.ts
 │  │  ├─ env.ts · index.ts
-│  │  └─ test/          agent-loop · demo-provider · openai-provider
-│  ├─ device-agent/src/ index.ts
+│  │  └─ test/          agent-loop · tools · openai-provider
 │  └─ web/src/
-│     ├─ api/client.ts
-│     ├─ stores/chat.ts
+│     ├─ api/client.ts · stores/chat.ts
 │     ├─ components/    AppSidebar · ChatHeader · ChatView · MessageItem ·
-│     │                 Composer · TracePanel · StatsPanel · EmptyState · ...
-│     ├─ lib/markdown.ts
-│     ├─ styles/main.css
-│     └─ App.vue
+│     │                 Composer · EmptyState · ToolTraceList · MarkdownContent
+│     ├─ lib/markdown.ts · styles/main.css · App.vue
 ├─ packages/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
-├─ scripts/             smoke.ts · ui-check.py
-└─ docs/screenshots/    README 使用的界面截图
+├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）
+└─ docs/screenshots/     workspace.png · chat.png
 ```
 
-### 主要 HTTP 接口（公共，管理端）
+## 下一步
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| GET | `/api/health` | 管理端健康 + 引擎在线状态 |
-| GET | `/api/bootstrap` | 当前用户、默认 Agent、会话列表、引擎信息；首次访问下发 Cookie |
-| GET / POST | `/api/conversations` | 列出 / 新建会话（新建时同时在引擎创建 thread） |
-| GET | `/api/conversations/:id/messages` | 历史消息 + 当前 `activeRun` |
-| POST | `/api/conversations/:id/runs` | 发送消息并创建 run |
-| GET | `/api/conversations/:id/runs/:runId/events` | SSE 事件流（透传引擎，支持 `Last-Event-ID`） |
-| POST | `/api/conversations/:id/runs/:runId/cancel` | 停止生成 |
-| PATCH / DELETE | `/api/conversations/:id` | 重命名 / 删除会话 |
-
-引擎端 `/v1/*`（`POST /v1/threads`、`GET /v1/threads/:id/messages`、`POST /v1/threads/:id/runs`、`GET /v1/runs/:id/events`、设备接口等）仅供管理端与设备端带 `x-engine-token` 调用，不直接暴露给浏览器。
-
-## 下一里程碑
-
-1. **权限 + 工作目录 + 设备工具**：把 `get_current_time` 扩展成可审批的工具调用；目录约束落到引擎与设备端；设备执行 `shell` / `grep` / 文件操作。
-2. **MCP / Skill / 插件**：管理端做配置与安装，引擎端通过 `ToolRegistry` 接入。
-3. **记忆 / 做梦 / 上下文压缩**：在 `engine_messages`、`engine_runs` 之上增加摘要、记忆、整理任务。
-4. **账号体系与部署**：密码 / OAuth 登录、真正的多租户权限、运行租约与崩溃恢复、独立构建产物部署。
+1. 真正的账号登录 / 角色权限（当前只有两个种子用户 + 前端选择器）
+2. 工具权限审批（危险操作确认）
+3. 上下文压缩、记忆、做梦机制
+4. MCP / Skill / 插件
+5. 设备接入端与远程工具执行
+6. 多实例运行租约、生产部署

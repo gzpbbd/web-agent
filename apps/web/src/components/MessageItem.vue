@@ -33,12 +33,7 @@ const thinkingLabel = computed(() =>
   tools.value.length > 0 ? "正在处理工具结果…" : "正在思考…",
 );
 
-const modelText = computed(() => {
-  const meta = props.message.meta;
-  if (!meta) return "";
-  if (meta.demoMode) return props.modelLabel ?? "本地演示模型";
-  return meta.model ?? props.modelLabel ?? "";
-});
+const modelText = computed(() => props.message.meta?.model ?? props.modelLabel ?? "");
 
 const usageText = computed(() => {
   const usage = props.message.usage;

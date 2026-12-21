@@ -1,33 +1,41 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { ChevronDown, Folder, Plus, Search, X } from "lucide-vue-next";
+import { ChevronDown, Folder, FolderPlus, Plus, Search, X } from "lucide-vue-next";
 import BrandMark from "./BrandMark.vue";
 import {
-  engineLabel,
+  openWorkspaceDialog,
   selectConversation as select,
   startNewChat,
   state,
+  switchUser,
 } from "../stores/chat";
 
 const query = ref("");
 const searchOpen = ref(false);
 const searchInput = ref<HTMLInputElement | null>(null);
-const collapsed = ref(false);
+const collapsedIds = ref<Set<string>>(new Set());
 
-const filtered = computed(() => {
+const groups = computed(() => {
   const q = query.value.trim().toLowerCase();
-  if (!q) return state.conversations;
-  return state.conversations.filter((conversation) =>
-    conversation.title.toLowerCase().includes(q),
-  );
+  return state.workspaces
+    .map((workspace) => {
+      const all = state.conversations.filter(
+        (conversation) => conversation.workspaceId === workspace.id,
+      );
+      const visible = q
+        ? all.filter((conversation) => conversation.title.toLowerCase().includes(q))
+        : all;
+      return { workspace, conversations: visible, total: all.length };
+    })
+    .filter((group) => !q || group.conversations.length > 0);
 });
 
-const initial = computed(() => Array.from(state.user?.displayName ?? "本")[0] ?? "本");
+const initial = computed(() => Array.from(state.user?.displayName ?? "?" )[0] ?? "?");
 
 const statusText = computed(() => {
   if (!state.serviceReachable) return "管理端不可达";
   if (!state.engineOnline) return "引擎离线";
-  return `引擎在线 · ${engineLabel.value}`;
+  return "引擎在线";
 });
 
 const statusClass = computed(() => {
@@ -51,6 +59,17 @@ function closeSearch(): void {
   searchOpen.value = false;
 }
 
+function toggleWorkspace(id: string): void {
+  const next = new Set(collapsedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  collapsedIds.value = next;
+}
+
+function isCollapsed(id: string): boolean {
+  return collapsedIds.value.has(id);
+}
+
 async function choose(id: string): Promise<void> {
   query.value = "";
   searchOpen.value = false;
@@ -58,9 +77,26 @@ async function choose(id: string): Promise<void> {
 }
 
 function newChat(): void {
+  if (state.workspaces.length === 0) {
+    openWorkspaceDialog();
+    return;
+  }
   query.value = "";
   searchOpen.value = false;
   startNewChat();
+}
+
+function newChatIn(workspaceId: string): void {
+  query.value = "";
+  searchOpen.value = false;
+  startNewChat(workspaceId);
+}
+
+async function onUserChange(event: Event): Promise<void> {
+  const value = (event.target as HTMLSelectElement).value;
+  query.value = "";
+  searchOpen.value = false;
+  await switchUser(value);
 }
 </script>
 
@@ -79,16 +115,27 @@ function newChat(): void {
 
     <div class="workspace-head">
       <span class="section-label">工作区</span>
-      <button
-        class="ghost-button"
-        type="button"
-        :aria-label="searchOpen ? '关闭搜索' : '搜索对话'"
-        :aria-expanded="searchOpen"
-        @click="toggleSearch"
-      >
-        <X v-if="searchOpen" :size="15" />
-        <Search v-else :size="15" />
-      </button>
+      <div class="workspace-head-actions">
+        <button
+          class="ghost-button"
+          type="button"
+          :aria-label="searchOpen ? '关闭搜索' : '搜索对话'"
+          :aria-expanded="searchOpen"
+          @click="toggleSearch"
+        >
+          <X v-if="searchOpen" :size="15" />
+          <Search v-else :size="15" />
+        </button>
+        <button
+          class="ghost-button"
+          type="button"
+          aria-label="新建工作区"
+          title="新建工作区"
+          @click="openWorkspaceDialog"
+        >
+          <FolderPlus :size="15" />
+        </button>
+      </div>
     </div>
 
     <Transition name="search">
@@ -114,40 +161,75 @@ function newChat(): void {
       </div>
     </Transition>
 
-    <div class="workspace-block">
-      <button
-        class="workspace-row"
-        type="button"
-        :aria-expanded="!collapsed"
-        aria-controls="conversation-list"
-        @click="collapsed = !collapsed"
-      >
-        <ChevronDown :size="13" class="chevron" :class="{ collapsed }" />
-        <Folder :size="15" class="folder-icon" />
-        <span class="workspace-name">{{ state.workspaceName }}</span>
-        <span class="workspace-count">{{ state.conversations.length }}</span>
-      </button>
-
-      <div v-show="!collapsed" id="conversation-list" class="conv-list">
-        <button
-          v-for="conversation in filtered"
-          :key="conversation.id"
-          type="button"
-          class="conv-item"
-          :class="{ active: conversation.id === state.currentId }"
-          :aria-current="conversation.id === state.currentId ? 'page' : undefined"
-          :title="conversation.title"
-          @click="choose(conversation.id)"
+    <div class="workspace-scroll">
+      <section v-for="group in groups" :key="group.workspace.id" class="workspace-group">
+        <div class="workspace-row" :class="{ selected: group.workspace.id === state.selectedWorkspaceId }">
+          <button
+            class="workspace-toggle"
+            type="button"
+            :aria-expanded="!isCollapsed(group.workspace.id)"
+            :title="`${group.workspace.name}\n${group.workspace.path}`"
+            @click="toggleWorkspace(group.workspace.id)"
+          >
+            <ChevronDown
+              :size="13"
+              class="chevron"
+              :class="{ collapsed: isCollapsed(group.workspace.id) && !query }"
+            />
+            <Folder :size="15" class="folder-icon" />
+            <span class="workspace-name">{{ group.workspace.name }}</span>
+          </button>
+          <span class="workspace-count">{{ group.total }}</span>
+          <button
+            class="ws-add"
+            type="button"
+            :aria-label="`在 ${group.workspace.name} 新建会话`"
+            :title="`在「${group.workspace.name}」新建会话`"
+            @click="newChatIn(group.workspace.id)"
+          >
+            <Plus :size="13" />
+          </button>
+        </div>
+        <div
+          v-if="group.workspace.id === state.selectedWorkspaceId"
+          class="workspace-path"
+          :title="group.workspace.path"
         >
-          <span
-            class="conv-dot"
-            :class="{ live: conversation.id === state.currentId && state.streaming }"
-          ></span>
-          <span class="conv-title">{{ conversation.title }}</span>
-        </button>
-        <p v-if="filtered.length === 0" class="conv-empty">
-          {{ query ? "没有匹配的对话" : "还没有对话，写下第一句吧" }}
-        </p>
+          {{ group.workspace.path }}
+        </div>
+
+        <div
+          v-show="!isCollapsed(group.workspace.id) || Boolean(query)"
+          class="conv-list"
+        >
+          <button
+            v-for="conversation in group.conversations"
+            :key="conversation.id"
+            type="button"
+            class="conv-item"
+            :class="{ active: conversation.id === state.currentId }"
+            :aria-current="conversation.id === state.currentId ? 'page' : undefined"
+            :title="conversation.title"
+            @click="choose(conversation.id)"
+          >
+            <span
+              class="conv-dot"
+              :class="{ live: conversation.id === state.currentId && state.streaming }"
+            ></span>
+            <span class="conv-title">{{ conversation.title }}</span>
+          </button>
+          <p v-if="group.conversations.length === 0" class="conv-empty">
+            {{ query ? "没有匹配的对话" : "还没有会话" }}
+          </p>
+        </div>
+      </section>
+
+      <div v-if="groups.length === 0" class="workspace-empty">
+        <template v-if="query">没有匹配的对话</template>
+        <template v-else>
+          <p>还没有工作区</p>
+          <button type="button" @click="openWorkspaceDialog">新建工作区</button>
+        </template>
       </div>
     </div>
 
@@ -155,10 +237,20 @@ function newChat(): void {
       <div class="user-card">
         <div class="avatar" aria-hidden="true">{{ initial }}</div>
         <div class="user-meta">
-          <div class="user-name">{{ state.user?.displayName ?? "本地用户" }}</div>
-          <div class="user-sub" :class="statusClass" :title="statusText">
+          <select
+            class="user-select"
+            :value="state.user?.id ?? ''"
+            aria-label="切换用户"
+            title="切换用户"
+            @change="onUserChange"
+          >
+            <option v-for="user in state.users" :key="user.id" :value="user.id">
+              {{ user.displayName }} (@{{ user.username }})
+            </option>
+          </select>
+          <div class="user-sub" :class="statusClass">
             <span class="status-dot"></span>
-            <span class="status-text">{{ statusText }}</span>
+            <span>{{ statusText }}</span>
           </div>
         </div>
       </div>
@@ -261,6 +353,12 @@ function newChat(): void {
   letter-spacing: 0.09em;
 }
 
+.workspace-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
 .ghost-button {
   width: 26px;
   height: 26px;
@@ -340,20 +438,37 @@ function newChat(): void {
   transform: translateY(-3px);
 }
 
-.workspace-block {
+.workspace-scroll {
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
+  margin: 0 -4px;
+  padding: 0 4px 8px;
+}
+
+.workspace-group {
+  margin-bottom: 10px;
 }
 
 .workspace-row {
   display: flex;
   align-items: center;
+  gap: 2px;
+  padding: 0 4px 0 0;
+  border-radius: 8px;
+}
+
+.workspace-row:hover {
+  background: rgba(27, 29, 27, 0.04);
+}
+
+.workspace-toggle {
+  display: flex;
+  align-items: center;
   gap: 5px;
-  width: 100%;
-  padding: 7px 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 6px 7px 8px;
   border-radius: 8px;
   color: var(--ink-soft);
   font-size: 13px;
@@ -361,8 +476,8 @@ function newChat(): void {
   text-align: left;
 }
 
-.workspace-row:hover {
-  background: rgba(27, 29, 27, 0.04);
+.workspace-toggle:focus-visible {
+  outline-offset: -2px;
 }
 
 .chevron {
@@ -387,23 +502,57 @@ function newChat(): void {
 }
 
 .workspace-count {
-  margin-left: auto;
+  flex: 0 0 auto;
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 500;
   color: var(--faint);
 }
 
+.ws-add {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--faint);
+  opacity: 0.55;
+  transition:
+    opacity 0.14s var(--ease),
+    background 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.workspace-row:hover .ws-add,
+.workspace-row.selected .ws-add,
+.ws-add:focus-visible {
+  opacity: 1;
+}
+
+.ws-add:hover {
+  background: rgba(49, 94, 231, 0.09);
+  color: var(--accent);
+}
+
+.workspace-path {
+  margin: -2px 8px 3px 26px;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .conv-list {
-  flex: 1;
-  margin: 4px 4px 0 15px;
-  padding: 2px 0 8px 12px;
+  margin: 2px 4px 0 15px;
+  padding: 2px 0 2px 12px;
   border-left: 1px solid #e1e2d9;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  overflow-y: auto;
-  min-height: 0;
 }
 
 .conv-item {
@@ -470,10 +619,27 @@ function newChat(): void {
 }
 
 .conv-empty {
-  padding: 8px 9px;
+  padding: 7px 9px;
   color: var(--faint);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.workspace-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 14px 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.workspace-empty button {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .sidebar-foot {
@@ -509,28 +675,41 @@ function newChat(): void {
   flex: 1;
 }
 
-.user-name {
+.user-select {
+  display: block;
+  width: 100%;
+  margin: 0 0 1px 0;
+  padding: 0 16px 0 0;
+  border: 0;
+  border-radius: 4px;
+  outline-offset: 2px;
+  appearance: none;
+  -webkit-appearance: none;
+  background:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%) calc(100% - 9px) 55% / 4px 4px no-repeat,
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%) calc(100% - 5px) 55% / 4px 4px no-repeat;
   color: var(--ink);
+  font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.user-select option {
+  color: var(--ink);
+  background: var(--surface);
 }
 
 .user-sub {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 1px;
   color: var(--muted);
   font-size: 10.5px;
   line-height: 1.4;
   white-space: nowrap;
-  overflow: hidden;
-}
-
-.status-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .status-dot {

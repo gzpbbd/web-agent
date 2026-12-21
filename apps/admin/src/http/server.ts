@@ -2,36 +2,37 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import Fastify from "fastify";
 import {
   createConversationSchema,
+  createWorkspaceSchema,
   sendMessageSchema,
-  updateConversationSchema,
-  type ConversationDto,
   type ErrorBody,
   type HealthDto,
+  type UserDto,
 } from "@web-agent/contracts";
-import type { AuthService } from "../application/auth-service.ts";
-import type { ConversationService } from "../application/conversation-service.ts";
+import type { ChatService } from "../application/chat-service.ts";
 import type { AdminEnv } from "../env.ts";
-import {
-  AppError,
-  EngineApiError,
-  EngineUnavailableError,
-} from "../domain/errors.ts";
+import { AppError, EngineApiError, EngineUnavailableError } from "../domain/errors.ts";
 import type { EngineClient } from "../infrastructure/engine-client.ts";
 import type { AdminStore } from "../infrastructure/admin-store.ts";
-import { requireUser } from "./auth.ts";
 import { errorBody, parseInput } from "./validation.ts";
 
 export interface AdminHttpDeps {
   env: AdminEnv;
   store: AdminStore;
-  auth: AuthService;
-  conversations: ConversationService;
+  chats: ChatService;
   engine: EngineClient;
 }
 
 function headerValue(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0];
   return value ?? undefined;
+}
+
+async function currentUser(
+  chats: ChatService,
+  request: FastifyRequest,
+): Promise<UserDto> {
+  const userId = headerValue(request.headers["x-user-id"]) ?? "usr_alice";
+  return chats.requireUser(userId);
 }
 
 /** Pipes an upstream SSE body to the browser with backpressure + abort. */
@@ -78,13 +79,12 @@ async function pipeSse(
 
 /**
  * Public BFF for the Vue app.
- *
- * Identity, agents and the user's conversation index come from admin_* tables.
- * Everything harness-related (messages, runs, events) is fetched through the
- * engine's HTTP interface and streamed through unchanged.
+ * Ownership is filtered by the x-user-id header (v1 has no real login yet).
+ * Everything harness-related is fetched through the engine HTTP API and
+ * streamed through unchanged.
  */
 export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInstance> {
-  const { env, store, auth, conversations, engine } = deps;
+  const { env, store, chats, engine } = deps;
   const app = Fastify({ logger: { level: "warn" } });
 
   app.setErrorHandler((error, request, reply) => {
@@ -125,40 +125,41 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     return { status: "ok", engine: (await engine.health()) ? "up" : "down" };
   });
 
-  app.get("/api/bootstrap", async (request, reply) => {
-    const user = await requireUser(auth, request, reply);
-    return conversations.bootstrap(user);
+  app.get("/api/bootstrap", async (request) => {
+    return chats.bootstrap(headerValue(request.headers["x-user-id"]));
   });
 
-  app.get("/api/conversations", async (request, reply) => {
-    const user = await requireUser(auth, request, reply);
-    return { items: await conversations.listConversations(user.id) };
+  app.post("/api/workspaces", async (request, reply) => {
+    const user = await currentUser(chats, request);
+    const input = parseInput(createWorkspaceSchema, request.body);
+    const workspace = await chats.createWorkspace(user.id, input);
+    return reply.code(201).send({ workspace });
   });
 
   app.post("/api/conversations", async (request, reply) => {
-    const user = await requireUser(auth, request, reply);
+    const user = await currentUser(chats, request);
     const input = parseInput(createConversationSchema, request.body);
-    const conversation = await conversations.createConversation(user.id, input.agentId);
-    return reply.code(201).send({ conversation } satisfies { conversation: ConversationDto });
+    const conversation = await chats.createConversation(user.id, input);
+    return reply.code(201).send({ conversation });
   });
 
-  app.get("/api/conversations/:conversationId/messages", async (request, reply) => {
-    const user = await requireUser(auth, request, reply);
+  app.get("/api/conversations/:conversationId/messages", async (request) => {
+    const user = await currentUser(chats, request);
     const { conversationId } = request.params as { conversationId: string };
-    return conversations.getMessages(user.id, conversationId);
+    return chats.getMessages(user.id, conversationId);
   });
 
-  app.post("/api/conversations/:conversationId/runs", async (request, reply) => {
-    const user = await requireUser(auth, request, reply);
+  app.post("/api/conversations/:conversationId/runs", async (request) => {
+    const user = await currentUser(chats, request);
     const { conversationId } = request.params as { conversationId: string };
     const input = parseInput(sendMessageSchema, request.body);
-    return conversations.sendMessage(user.id, conversationId, input.content);
+    return chats.sendMessage(user.id, conversationId, input.content, input.modelId);
   });
 
   app.get(
     "/api/conversations/:conversationId/runs/:runId/events",
     async (request, reply) => {
-      const user = await requireUser(auth, request, reply);
+      const user = await currentUser(chats, request);
       const { conversationId, runId } = request.params as {
         conversationId: string;
         runId: string;
@@ -168,7 +169,7 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
       const onClose = () => controller.abort();
       reply.raw.once("close", onClose);
       try {
-        const upstream = await conversations.streamRunEvents(
+        const upstream = await chats.streamRunEvents(
           user.id,
           conversationId,
           runId,
@@ -191,38 +192,18 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
 
   app.post(
     "/api/conversations/:conversationId/runs/:runId/cancel",
-    async (request, reply) => {
-      const user = await requireUser(auth, request, reply);
+    async (request) => {
+      const user = await currentUser(chats, request);
       const { conversationId, runId } = request.params as {
         conversationId: string;
         runId: string;
       };
-      return { run: await conversations.cancelRun(user.id, conversationId, runId) };
+      return { run: await chats.cancelRun(user.id, conversationId, runId) };
     },
   );
 
-  app.patch("/api/conversations/:conversationId", async (request, reply) => {
-    const user = await requireUser(auth, request, reply);
-    const { conversationId } = request.params as { conversationId: string };
-    const input = parseInput(updateConversationSchema, request.body);
-    return {
-      conversation: await conversations.renameConversation(
-        user.id,
-        conversationId,
-        input.title,
-      ),
-    };
-  });
-
-  app.delete("/api/conversations/:conversationId", async (request, reply) => {
-    const user = await requireUser(auth, request, reply);
-    const { conversationId } = request.params as { conversationId: string };
-    await conversations.deleteConversation(user.id, conversationId);
-    return { deleted: true };
-  });
-
-  // Keep the service name discoverable for debugging without leaking config.
-  app.get("/api/meta", async () => ({ workspace: { name: env.workspaceName } }));
+  // Keeps the resolved workspace root discoverable for debugging.
+  app.get("/api/meta", async () => ({ workspacesRoot: env.workspacesRoot }));
 
   return app;
 }

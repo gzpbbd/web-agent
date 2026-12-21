@@ -6,6 +6,7 @@ import type {
   RunEvent,
   SendMessageResponse,
   ThreadMessagesDto,
+  WorkspaceDto,
 } from "@web-agent/contracts";
 
 export class ApiClientError extends Error {
@@ -19,13 +20,23 @@ export class ApiClientError extends Error {
   }
 }
 
+let currentUserId: string | null = null;
+
+/** v1 has no login yet: the frontend tells the admin API which seeded user it is. */
+export function setApiUserId(userId: string | null): void {
+  currentUserId = userId;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
       method,
       credentials: "same-origin",
-      headers: body === undefined ? {} : { "content-type": "application/json" },
+      headers: {
+        ...(currentUserId ? { "x-user-id": currentUserId } : {}),
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -60,15 +71,11 @@ export const api = {
 
   bootstrap: () => request<BootstrapDto>("GET", "/api/bootstrap"),
 
-  listConversations: () =>
-    request<{ items: ConversationDto[] }>("GET", "/api/conversations"),
+  createWorkspace: (input: { name: string; path?: string }) =>
+    request<{ workspace: WorkspaceDto }>("POST", "/api/workspaces", input),
 
-  createConversation: (agentId?: string) =>
-    request<{ conversation: ConversationDto }>(
-      "POST",
-      "/api/conversations",
-      agentId ? { agentId } : {},
-    ),
+  createConversation: (input: { workspaceId: string; modelId: string }) =>
+    request<{ conversation: ConversationDto }>("POST", "/api/conversations", input),
 
   getMessages: (conversationId: string) =>
     request<ThreadMessagesDto>(
@@ -76,30 +83,17 @@ export const api = {
       `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
     ),
 
-  sendMessage: (conversationId: string, content: string) =>
+  sendMessage: (conversationId: string, content: string, modelId: string) =>
     request<SendMessageResponse>(
       "POST",
       `/api/conversations/${encodeURIComponent(conversationId)}/runs`,
-      { content },
+      { content, modelId },
     ),
 
   cancelRun: (conversationId: string, runId: string) =>
     request<{ run: { id: string; status: string } }>(
       "POST",
       `/api/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}/cancel`,
-    ),
-
-  renameConversation: (conversationId: string, title: string) =>
-    request<{ conversation: ConversationDto }>(
-      "PATCH",
-      `/api/conversations/${encodeURIComponent(conversationId)}`,
-      { title },
-    ),
-
-  deleteConversation: (conversationId: string) =>
-    request<{ deleted: boolean }>(
-      "DELETE",
-      `/api/conversations/${encodeURIComponent(conversationId)}`,
     ),
 };
 

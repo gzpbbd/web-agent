@@ -1,6 +1,7 @@
 import type {
-  AgentSnapshot,
+  EngineModelConfig,
   ThreadMessagesDto,
+  WorkspaceSnapshot,
 } from "@web-agent/contracts";
 import type {
   EngineStore,
@@ -19,16 +20,20 @@ export class ThreadService {
     private readonly worker: RunWorker,
   ) {}
 
-  createThread(id: string, agent: AgentSnapshot): Promise<ThreadRecord> {
-    return this.store.createThread(id, agent);
+  createThread(id: string, workspace: WorkspaceSnapshot): Promise<ThreadRecord> {
+    return this.store.createThread(id, workspace);
   }
 
   async threadMessages(threadId: string): Promise<ThreadMessagesDto | null> {
     return this.store.listThreadMessages(threadId);
   }
 
-  async createRun(threadId: string, content: string): Promise<RunRecord> {
-    const { run } = await this.store.createRunWithUserMessage(threadId, content);
+  async createRun(
+    threadId: string,
+    content: string,
+    model: EngineModelConfig,
+  ): Promise<RunRecord> {
+    const { run } = await this.store.createRunWithUserMessage(threadId, content, model);
     this.worker.wake();
     return run;
   }

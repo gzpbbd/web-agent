@@ -8,7 +8,10 @@ import MessageItem from "./MessageItem.vue";
 import type { DisplayTool } from "./ToolTraceList.vue";
 import {
   isBusy,
+  openWorkspaceDialog,
   refreshHealth,
+  selectedModel,
+  selectedWorkspace,
   sendMessage,
   state,
   toToolTraces,
@@ -45,10 +48,7 @@ const displayMessages = computed<MessageDto[]>(() => {
       runId: streaming.runId,
       createdAt: new Date(streaming.startedAt).toISOString(),
       usage: null,
-      meta: {
-        model: state.engineInfo?.model,
-        demoMode: state.engineInfo?.demoMode,
-      },
+      meta: { model: selectedModel.value?.name },
     });
   }
   return list;
@@ -164,8 +164,11 @@ onMounted(() => {
         <EmptyState
           v-else-if="isEmpty"
           :disabled="!state.engineOnline"
-          :model-label="state.engineInfo?.label"
+          :has-workspace="state.workspaces.length > 0"
+          :workspace-name="selectedWorkspace?.name"
+          :model-name="selectedModel?.name"
           @suggest="onSuggest"
+          @create-workspace="openWorkspaceDialog"
         />
 
         <div v-else class="message-list">
@@ -175,7 +178,7 @@ onMounted(() => {
             :message="message"
             :live="message.id === '__streaming__' && Boolean(state.streaming)"
             :live-tools="message.id === '__streaming__' ? liveTools : undefined"
-            :model-label="state.engineInfo?.label"
+            :model-label="selectedModel?.name"
           />
         </div>
       </div>

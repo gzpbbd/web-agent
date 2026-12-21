@@ -16,24 +16,26 @@ const pool = createPool(env.databaseUrl, {
 
 await migrate(pool, { logger: (line) => console.log(`[engine][db] ${line}`) });
 
-const provider = createModelProvider(env);
 const tools = new ToolRegistry(buildBuiltinTools());
 const store = new EngineStore(pool);
 const worker = new RunWorker({
   store,
-  provider,
   tools,
+  providerFactory: (config) => createModelProvider(config, env.modelTimeoutMs),
   maxSteps: env.agentMaxSteps,
   pollMs: env.workerPollMs,
   concurrency: env.workerConcurrency,
 });
 const threadService = new ThreadService(store, worker);
-const app = await buildEngineServer({ env, store, threadService, provider });
+const app = await buildEngineServer({ env, store, threadService });
 
 worker.start();
 await app.listen({ host: env.host, port: env.port });
 console.log(
-  `[engine] listening on http://${env.host}:${env.port} · model=${provider.label} / ${provider.model}${provider.demoMode ? " (demo)" : ""}`,
+  `[engine] listening on http://${env.host}:${env.port} · tools=${tools
+    .list()
+    .map((tool) => tool.name)
+    .join(", ")} · maxSteps=${env.agentMaxSteps}`,
 );
 
 let shuttingDown = false;

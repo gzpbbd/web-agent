@@ -1,28 +1,35 @@
 <script setup lang="ts">
-import { ArrowUpRight, Clock, Code, Compass } from "lucide-vue-next";
+import { ArrowUpRight, FilePlus2, FolderPlus, Search, Terminal } from "lucide-vue-next";
 import BrandMark from "./BrandMark.vue";
 
-defineProps<{ disabled?: boolean; modelLabel?: string }>();
-const emit = defineEmits<{ suggest: [prompt: string] }>();
+defineProps<{
+  disabled?: boolean;
+  hasWorkspace: boolean;
+  workspaceName?: string;
+  modelName?: string;
+}>();
+
+const emit = defineEmits<{ suggest: [prompt: string]; "create-workspace": [] }>();
 
 const suggestions = [
   {
-    title: "现在几点了？",
-    hint: "看一次真实的工具调用",
-    prompt: "现在几点了？",
-    icon: Clock,
+    title: "看看这个工作区",
+    hint: "让 agent 调用 shell / 文件工具",
+    prompt: "请用工具查看当前工作区里有哪些文件，然后用一句话总结这个工作区。",
+    icon: Terminal,
   },
   {
-    title: "写一个防抖函数",
-    hint: "返回可复制的 TypeScript 代码",
-    prompt: "帮我写一个 TypeScript 防抖函数",
-    icon: Code,
+    title: "新建 hello.txt",
+    hint: "调用 write_file + read_file",
+    prompt:
+      "请在当前工作区创建一个 hello.txt 文件，内容写 Hello from web-agent，然后读回文件确认内容。",
+    icon: FilePlus2,
   },
   {
-    title: "你能做什么？",
-    hint: "了解这个版本已经实现的能力",
-    prompt: "你能做什么？",
-    icon: Compass,
+    title: "搜索一个关键词",
+    hint: "调用 search_files",
+    prompt: "请用 search_files 在当前工作区搜索 agent，并告诉我匹配到的文件和行号。",
+    icon: Search,
   },
 ] as const;
 </script>
@@ -33,35 +40,54 @@ const suggestions = [
       <BrandMark :size="46" />
     </div>
     <p class="eyebrow">WEB-AGENT / 新会话</p>
-    <h2 class="empty-title">从一句话开始。</h2>
-    <p class="lede">
-      每一轮对话都会写进 PostgreSQL；模型、工具调用和用量都摊开给你看。刷新页面，它还在。
-    </p>
 
-    <div class="suggestions" aria-label="试试这些">
-      <button
-        v-for="item in suggestions"
-        :key="item.prompt"
-        type="button"
-        class="suggestion"
-        :disabled="disabled"
-        @click="emit('suggest', item.prompt)"
-      >
-        <span class="suggestion-icon"><component :is="item.icon" :size="16" /></span>
-        <span class="suggestion-copy">
-          <span class="suggestion-title">{{ item.title }}</span>
-          <span class="suggestion-hint">{{ item.hint }}</span>
-        </span>
-        <ArrowUpRight :size="14" class="suggestion-arrow" />
+    <template v-if="!hasWorkspace">
+      <h2 class="empty-title">先建一个工作区。</h2>
+      <p class="lede">
+        工作区对应本机的一个目录。建好之后，Agent 的读写文件、搜索和 shell 命令都会在这个目录里执行。
+      </p>
+      <button class="create-workspace" type="button" @click="emit('create-workspace')">
+        <FolderPlus :size="16" />
+        新建工作区
       </button>
-    </div>
+      <p class="empty-note">
+        <template v-if="disabled">Harness 引擎暂时离线，启动后就可以开始对话。</template>
+        <template v-else-if="modelName">当前模型：{{ modelName }}（可在下方输入框切换）</template>
+      </p>
+    </template>
 
-    <p class="empty-note">
-      <template v-if="disabled">Harness 引擎暂时离线，启动后就可以开始对话。</template>
-      <template v-else>
-        当前模型：{{ modelLabel ?? "Harness 引擎" }} · 对话会自动保存在本机
-      </template>
-    </p>
+    <template v-else>
+      <h2 class="empty-title">从一句话开始。</h2>
+      <p class="lede">
+        当前工作区是「{{ workspaceName }}」。Agent 会按需调用 read_file、write_file、search_files、run_shell
+        来完成任务；每一步工具调用都实时显示在对话里。
+      </p>
+
+      <div class="suggestions" aria-label="试试这些">
+        <button
+          v-for="item in suggestions"
+          :key="item.prompt"
+          type="button"
+          class="suggestion"
+          :disabled="disabled"
+          @click="emit('suggest', item.prompt)"
+        >
+          <span class="suggestion-icon"><component :is="item.icon" :size="16" /></span>
+          <span class="suggestion-copy">
+            <span class="suggestion-title">{{ item.title }}</span>
+            <span class="suggestion-hint">{{ item.hint }}</span>
+          </span>
+          <ArrowUpRight :size="14" class="suggestion-arrow" />
+        </button>
+      </div>
+
+      <p class="empty-note">
+        <template v-if="disabled">Harness 引擎暂时离线，启动后就可以开始对话。</template>
+        <template v-else>
+          当前模型：{{ modelName ?? "未选择" }} · 工作区：{{ workspaceName }}
+        </template>
+      </p>
+    </template>
   </section>
 </template>
 
@@ -107,16 +133,38 @@ const suggestions = [
 }
 
 .lede {
-  max-width: 660px;
+  max-width: 690px;
   margin: 15px 0 0;
   color: var(--muted);
   font-size: 14px;
   line-height: 1.78;
 }
 
+.create-workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 28px;
+  padding: 10px 16px;
+  border-radius: 11px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(49, 94, 231, 0.18);
+  transition:
+    background 0.15s var(--ease),
+    transform 0.15s var(--ease);
+}
+
+.create-workspace:hover {
+  background: var(--accent-strong);
+  transform: translateY(-1px);
+}
+
 .suggestions {
   width: 100%;
-  max-width: 790px;
+  max-width: 820px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
@@ -219,8 +267,8 @@ const suggestions = [
     margin-top: 24px;
   }
 
-  .empty-note {
-    text-align: left;
+  .create-workspace {
+    align-self: flex-start;
   }
 }
 </style>

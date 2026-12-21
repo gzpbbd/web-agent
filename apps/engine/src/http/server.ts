@@ -4,19 +4,11 @@ import {
   TERMINAL_EVENT_TYPES,
   createRunSchema,
   createThreadSchema,
-  heartbeatSchema,
-  registerDeviceSchema,
-  type EngineInfo,
   type RunDto,
 } from "@web-agent/contracts";
 import type { ThreadService } from "../application/thread-service.ts";
 import type { EngineEnv } from "../env.ts";
-import type { ModelProvider } from "../domain/model.ts";
-import type {
-  EngineStore,
-  RunRecord,
-  ThreadRecord,
-} from "../infrastructure/persistence/store.ts";
+import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
 import { ThreadBusyError, ThreadNotFoundError } from "../infrastructure/persistence/store.ts";
 import { HttpError, errorBody, parseInput } from "./errors.ts";
 
@@ -24,7 +16,6 @@ export interface EngineHttpDeps {
   env: EngineEnv;
   store: EngineStore;
   threadService: ThreadService;
-  provider: ModelProvider;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -44,10 +35,6 @@ function asRunDto(run: RunRecord): RunDto {
   };
 }
 
-function asThreadDto(thread: ThreadRecord): Record<string, unknown> {
-  return { ...thread };
-}
-
 function isTerminal(status: string): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
@@ -61,11 +48,11 @@ function errorCode(error: unknown): string | undefined {
 
 /**
  * Engine HTTP surface. It is an internal API: every /v1 route requires the
- * shared ENGINE_INTERNAL_TOKEN and is meant to be reached by the admin service
- * (and device clients in later milestones), never directly by a browser.
+ * shared ENGINE_INTERNAL_TOKEN and is meant to be reached by the admin service,
+ * never directly by a browser.
  */
 export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyInstance> {
-  const { env, store, threadService, provider } = deps;
+  const { env, store, threadService } = deps;
   const app = Fastify({ logger: { level: "warn" } });
 
   app.setErrorHandler((error, request, reply) => {
@@ -107,15 +94,6 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     }
   });
 
-  app.get("/v1/meta", async (): Promise<EngineInfo> => ({
-    provider: provider.key,
-    model: provider.model,
-    label: provider.label,
-    demoMode: provider.demoMode,
-    maxSteps: env.agentMaxSteps,
-    features: ["simple-react-loop", "streaming", "tool:get_current_time", "postgres-persistence"],
-  }));
-
   /* ----------------------------- threads ---------------------------- */
 
   app.post("/v1/threads", async (request, reply) => {
@@ -123,8 +101,8 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     const existing = await store.getThread(parsed.id);
     if (existing) throw new HttpError(409, "THREAD_EXISTS", "会话已存在");
     try {
-      const thread = await threadService.createThread(parsed.id, parsed.agent);
-      return reply.code(201).send({ thread: asThreadDto(thread) });
+      const thread = await threadService.createThread(parsed.id, parsed.workspace);
+      return reply.code(201).send({ thread });
     } catch (error) {
       if (errorCode(error) === "23505") {
         throw new HttpError(409, "THREAD_EXISTS", "会话已存在");
@@ -153,7 +131,7 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     const { threadId } = request.params as { threadId: string };
     const parsed = parseInput(createRunSchema, request.body);
     try {
-      const run = await threadService.createRun(threadId, parsed.content);
+      const run = await threadService.createRun(threadId, parsed.content, parsed.model);
       return reply.code(202).send({ run: asRunDto(run) });
     } catch (error) {
       if (error instanceof ThreadBusyError) {
@@ -260,24 +238,6 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
       if (!res.writableEnded) res.end();
     }
   });
-
-  /* ----------------------------- devices ---------------------------- */
-
-  app.post("/v1/devices/register", async (request, reply) => {
-    const parsed = parseInput(registerDeviceSchema, request.body);
-    const device = await store.registerDevice(parsed);
-    return reply.code(201).send({ device });
-  });
-
-  app.post("/v1/devices/:deviceId/heartbeat", async (request) => {
-    const { deviceId } = request.params as { deviceId: string };
-    const parsed = parseInput(heartbeatSchema, request.body);
-    const device = await store.heartbeatDevice(deviceId, parsed.status);
-    if (!device) throw new HttpError(404, "DEVICE_NOT_FOUND", "设备不存在，请重新注册");
-    return { device };
-  });
-
-  app.get("/v1/devices", async () => ({ devices: await store.listDevices() }));
 
   return app;
 }

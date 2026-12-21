@@ -37,11 +37,8 @@ export interface ModelStreamRequest {
   signal: AbortSignal;
 }
 
-/** Port implemented by every model adapter (demo, OpenAI compatible, ...). */
+/** Port implemented by the model adapter. The first version has one: OpenAI-compatible. */
 export interface ModelProvider {
-  readonly key: string;
-  readonly label: string;
   readonly model: string;
-  readonly demoMode: boolean;
   stream(request: ModelStreamRequest): AsyncIterable<ModelStreamPart>;
 }

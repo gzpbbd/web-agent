@@ -3,6 +3,8 @@ import type { ModelToolSpec } from "./model.ts";
 export interface ToolContext {
   runId: string;
   threadId: string;
+  /** The workspace directory this conversation is bound to. */
+  workspacePath: string;
   signal: AbortSignal;
 }
 

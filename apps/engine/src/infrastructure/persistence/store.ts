@@ -1,16 +1,27 @@
 import { randomUUID } from "node:crypto";
 import type {
-  AgentSnapshot,
+  ActiveRunDto,
   AssistantMeta,
-  DeviceDto,
+  EngineModelConfig,
   MessageDto,
   RunDto,
   RunEvent,
   RunStatus,
   ThreadMessagesDto,
   TokenUsage,
+  WorkspaceSnapshot,
 } from "@web-agent/contracts";
 import type { DbClient, DbPool } from "@web-agent/database";
+
+class StoreError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "StoreError";
+  }
+}
 
 export class ThreadBusyError extends Error {
   constructor() {
@@ -26,11 +37,17 @@ export class ThreadNotFoundError extends Error {
   }
 }
 
+export class RunNotFoundError extends StoreError {
+  constructor() {
+    super("RUN_NOT_FOUND", "运行不存在");
+  }
+}
+
 export interface ThreadRecord {
   id: string;
-  agentId: string;
-  agentName: string;
-  systemPrompt: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspacePath: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -41,6 +58,7 @@ export interface RunRecord {
   status: RunStatus;
   error: string | null;
   usage: TokenUsage | null;
+  modelConfig: EngineModelConfig;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -48,9 +66,9 @@ export interface RunRecord {
 
 interface ThreadRow {
   id: string;
-  agent_id: string;
-  agent_name: string;
-  system_prompt: string;
+  workspace_id: string;
+  workspace_name: string;
+  workspace_path: string;
   created_at: Date;
   updated_at: Date;
 }
@@ -61,6 +79,7 @@ interface RunRow {
   status: RunStatus;
   error: string | null;
   usage: TokenUsage | null;
+  model_config: EngineModelConfig;
   created_at: Date;
   started_at: Date | null;
   finished_at: Date | null;
@@ -76,16 +95,6 @@ interface MessageRow {
   created_at: Date;
 }
 
-interface DeviceRow {
-  id: string;
-  name: string;
-  platform: string;
-  capabilities: string[];
-  status: "online" | "offline";
-  last_seen_at: Date;
-  registered_at: Date;
-}
-
 function iso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
@@ -97,27 +106,29 @@ function isoOrNull(value: Date | string | null): string | null {
 function toThreadRecord(row: ThreadRow): ThreadRecord {
   return {
     id: row.id,
-    agentId: row.agent_id,
-    agentName: row.agent_name,
-    systemPrompt: row.system_prompt,
+    workspaceId: row.workspace_id,
+    workspaceName: row.workspace_name,
+    workspacePath: row.workspace_path,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
 }
 
-export function toRunRecord(row: RunRow): RunRecord {
+function toRunRecord(row: RunRow): RunRecord {
   return {
     id: row.id,
     threadId: row.thread_id,
     status: row.status,
     error: row.error,
     usage: row.usage,
+    modelConfig: row.model_config,
     createdAt: iso(row.created_at),
     startedAt: isoOrNull(row.started_at),
     finishedAt: isoOrNull(row.finished_at),
   };
 }
 
+/** Public shape: never includes model_config.apiKey. */
 export function toRunDto(row: RunRow): RunDto {
   return {
     id: row.id,
@@ -140,18 +151,6 @@ function toMessageDto(row: MessageRow): MessageDto {
     createdAt: iso(row.created_at),
     usage: row.usage,
     meta: row.meta,
-  };
-}
-
-function toDeviceDto(row: DeviceRow): DeviceDto {
-  return {
-    id: row.id,
-    name: row.name,
-    platform: row.platform,
-    capabilities: row.capabilities ?? [],
-    status: row.status,
-    lastSeenAt: iso(row.last_seen_at),
-    registeredAt: iso(row.registered_at),
   };
 }
 
@@ -178,10 +177,8 @@ export type RunEventPayload = RunEvent extends infer E
 
 /**
  * PostgreSQL persistence for the engine.
- *
- * Conversations/messages/runs/events live in engine_* tables. The admin
- * service owns identity and agent definitions in admin_* tables and talks to
- * this service only through its HTTP interface.
+ * Only engine_* tables are touched here; model configs / workspaces / ownership
+ * are owned by the admin service.
  */
 export class EngineStore {
   constructor(private readonly pool: DbPool) {}
@@ -192,12 +189,12 @@ export class EngineStore {
 
   /* ------------------------------ threads --------------------------- */
 
-  async createThread(id: string, agent: AgentSnapshot): Promise<ThreadRecord> {
+  async createThread(id: string, workspace: WorkspaceSnapshot): Promise<ThreadRecord> {
     const result = await this.pool.query<ThreadRow>(
-      `INSERT INTO engine_threads (id, agent_id, agent_name, system_prompt)
+      `INSERT INTO engine_threads (id, workspace_id, workspace_name, workspace_path)
        VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [id, agent.id, agent.name, agent.systemPrompt],
+      [id, workspace.id, workspace.name, workspace.path],
     );
     return toThreadRecord(result.rows[0]!);
   }
@@ -211,10 +208,7 @@ export class EngineStore {
   }
 
   async deleteThread(id: string): Promise<boolean> {
-    const result = await this.pool.query(
-      "DELETE FROM engine_threads WHERE id = $1",
-      [id],
-    );
+    const result = await this.pool.query("DELETE FROM engine_threads WHERE id = $1", [id]);
     return (result.rowCount ?? 0) > 0;
   }
 
@@ -247,20 +241,13 @@ export class EngineStore {
   private async insertAssistantMessage(
     client: DbClient,
     input: NewAssistantMessage,
-    runId: string | null = null,
+    runId: string,
   ): Promise<string> {
     const id = randomUUID();
     await client.query(
       `INSERT INTO engine_messages (id, thread_id, role, content, run_id, usage, meta)
        VALUES ($1, $2, 'assistant', $3, $4, $5, $6)`,
-      [
-        id,
-        input.threadId,
-        input.content,
-        runId,
-        input.usage,
-        input.meta,
-      ],
+      [id, input.threadId, input.content, runId, input.usage, input.meta],
     );
     return id;
   }
@@ -268,12 +255,13 @@ export class EngineStore {
   /* ------------------------------- runs ----------------------------- */
 
   /**
-   * Creates the queued run and its user message atomically.
-   * The partial unique index guarantees one active run per thread.
+   * Creates the queued run (with its model snapshot) and the user message
+   * atomically. The partial unique index allows one active run per thread.
    */
   async createRunWithUserMessage(
     threadId: string,
     content: string,
+    modelConfig: EngineModelConfig,
   ): Promise<{ run: RunRecord; userMessageId: string }> {
     const runId = randomUUID();
     const userMessageId = randomUUID();
@@ -287,10 +275,10 @@ export class EngineStore {
       if ((thread.rowCount ?? 0) === 0) throw new ThreadNotFoundError();
 
       const runResult = await client.query<RunRow>(
-        `INSERT INTO engine_runs (id, thread_id, status)
-         VALUES ($1, $2, 'queued')
+        `INSERT INTO engine_runs (id, thread_id, status, model_config)
+         VALUES ($1, $2, 'queued', $3::jsonb)
          RETURNING *`,
-        [runId, threadId],
+        [runId, threadId, JSON.stringify(modelConfig)],
       );
       await client.query(
         `INSERT INTO engine_messages (id, thread_id, role, content, run_id)
@@ -353,9 +341,9 @@ export class EngineStore {
   }
 
   /**
-   * Commits an assistant message and marks the run complete in one
-   * transaction. Returns null when another writer (cancel) already finalized
-   * the run.
+   * Commits the assistant message, the completed status and the terminal
+   * run.completed event in one transaction. Returns null when another writer
+   * (cancel) already finalized the run.
    */
   async finalizeCompletedRun(
     runId: string,
@@ -383,8 +371,6 @@ export class EngineStore {
         { threadId, content, usage, meta },
         runId,
       );
-      // The terminal status and the terminal event commit together, so an SSE
-      // reader can never observe a terminal run without its final event.
       await client.query(
         `INSERT INTO engine_events (run_id, type, data)
          VALUES ($1, 'run.completed', $2::jsonb)`,
@@ -578,50 +564,6 @@ export class EngineStore {
       } as RunEvent,
     }));
   }
-
-  /* ------------------------------ devices --------------------------- */
-
-  async registerDevice(input: {
-    name: string;
-    platform: string;
-    capabilities: string[];
-  }): Promise<DeviceDto> {
-    const result = await this.pool.query<DeviceRow>(
-      `INSERT INTO engine_devices (id, name, platform, capabilities, status)
-       VALUES ($1, $2, $3, $4::jsonb, 'online')
-       ON CONFLICT (name, platform) DO UPDATE
-       SET capabilities = EXCLUDED.capabilities,
-           status = 'online',
-           last_seen_at = now()
-       RETURNING *`,
-      [
-        `dev_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
-        input.name,
-        input.platform,
-        JSON.stringify(input.capabilities),
-      ],
-    );
-    return toDeviceDto(result.rows[0]!);
-  }
-
-  async heartbeatDevice(
-    id: string,
-    status: "online" | "offline",
-  ): Promise<DeviceDto | null> {
-    const result = await this.pool.query<DeviceRow>(
-      `UPDATE engine_devices
-       SET status = $2, last_seen_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [id, status],
-    );
-    return result.rows[0] ? toDeviceDto(result.rows[0]) : null;
-  }
-
-  async listDevices(): Promise<DeviceDto[]> {
-    const result = await this.pool.query<DeviceRow>(
-      "SELECT * FROM engine_devices ORDER BY last_seen_at DESC",
-    );
-    return result.rows.map(toDeviceDto);
-  }
 }
+
+export type { ActiveRunDto };
