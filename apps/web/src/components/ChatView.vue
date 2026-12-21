@@ -3,16 +3,11 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import type { MessageDto } from "@web-agent/contracts";
 import { ArrowDown, LoaderCircle, WifiOff } from "lucide-vue-next";
 import Composer from "./Composer.vue";
-import EmptyState from "./EmptyState.vue";
 import MessageItem from "./MessageItem.vue";
 import type { DisplayTool } from "./ToolTraceList.vue";
 import {
-  isBusy,
-  openWorkspaceDialog,
   refreshHealth,
   selectedModel,
-  selectedWorkspace,
-  sendMessage,
   state,
   toToolTraces,
   type LiveTool,
@@ -58,8 +53,13 @@ const liveTools = computed<DisplayTool[]>(() =>
   state.streaming ? toDisplayTools(state.streaming.tools) : [],
 );
 
-const isEmpty = computed(
-  () => displayMessages.value.length === 0 && !state.messagesLoading,
+// 首页 = 纯输入框的新会话入口：不显示大标题、示例卡片，也不自动打开旧会话。
+const showHome = computed(
+  () =>
+    !state.currentId &&
+    state.messages.length === 0 &&
+    !state.messagesLoading &&
+    !state.streaming,
 );
 
 const offlineText = computed(() => {
@@ -94,11 +94,6 @@ function onScroll(): void {
   if (!element) return;
   stickToBottom.value =
     element.scrollHeight - element.scrollTop - element.clientHeight < 84;
-}
-
-function onSuggest(prompt: string): void {
-  if (!state.engineOnline || isBusy.value) return;
-  void sendMessage(prompt);
 }
 
 watch(
@@ -141,8 +136,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="chat-view">
-    <div ref="scrollEl" class="chat-scroll" @scroll.passive="onScroll">
+  <div class="chat-view" :class="{ 'is-home': showHome }">
+    <div v-if="!showHome" ref="scrollEl" class="chat-scroll" @scroll.passive="onScroll">
       <div class="chat-column">
         <Transition name="fade">
           <div v-if="offlineText" class="offline-banner" role="status">
@@ -160,16 +155,6 @@ onMounted(() => {
           <LoaderCircle :size="17" class="spin" />
           正在读取对话…
         </div>
-
-        <EmptyState
-          v-else-if="isEmpty"
-          :disabled="!state.engineOnline"
-          :has-workspace="state.workspaces.length > 0"
-          :workspace-name="selectedWorkspace?.name"
-          :model-name="selectedModel?.name"
-          @suggest="onSuggest"
-          @create-workspace="openWorkspaceDialog"
-        />
 
         <div v-else class="message-list">
           <MessageItem
@@ -207,6 +192,16 @@ onMounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.chat-view.is-home {
+  justify-content: center;
+  padding-bottom: 7vh;
+}
+
+.chat-view.is-home :deep(.composer-zone) {
+  background: transparent;
+  padding-bottom: 0;
 }
 
 .chat-scroll {

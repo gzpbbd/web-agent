@@ -224,6 +224,21 @@ export class AdminStore {
     return toWorkspaceDto(result.rows[0]!);
   }
 
+  async renameWorkspace(
+    userId: string,
+    workspaceId: string,
+    name: string,
+  ): Promise<WorkspaceDto | null> {
+    const result = await this.pool.query<WorkspaceRow>(
+      `UPDATE admin_workspaces
+       SET name = $3, updated_at = now()
+       WHERE id = $1 AND user_id = $2
+       RETURNING *`,
+      [workspaceId, userId, name],
+    );
+    return result.rows[0] ? toWorkspaceDto(result.rows[0]) : null;
+  }
+
   /* --------------------------- conversations ------------------------ */
 
   async listConversations(userId: string): Promise<ConversationRecord[]> {

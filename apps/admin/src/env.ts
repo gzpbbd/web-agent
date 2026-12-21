@@ -24,7 +24,6 @@ const envSchema = z.object({
   DEEPSEEK_BASE_URL: z.string().url().default("https://api.deepseek.com"),
   DEEPSEEK_MODEL: z.string().trim().min(1).default("deepseek-flash"),
   DEEPSEEK_MODEL_LABEL: z.string().trim().min(1).default("DeepSeek-V4.1-Flash"),
-  WORKSPACES_ROOT: z.string().trim().min(1).default("data/workspaces"),
 });
 
 export interface AdminEnv {
@@ -37,7 +36,6 @@ export interface AdminEnv {
   deepseekBaseUrl: string;
   deepseekModel: string;
   deepseekModelLabel: string;
-  workspacesRoot: string;
 }
 
 export function loadAdminEnv(raw: NodeJS.ProcessEnv = process.env): AdminEnv {
@@ -52,8 +50,5 @@ export function loadAdminEnv(raw: NodeJS.ProcessEnv = process.env): AdminEnv {
     deepseekBaseUrl: parsed.DEEPSEEK_BASE_URL,
     deepseekModel: parsed.DEEPSEEK_MODEL,
     deepseekModelLabel: parsed.DEEPSEEK_MODEL_LABEL,
-    workspacesRoot: path.isAbsolute(parsed.WORKSPACES_ROOT)
-      ? path.normalize(parsed.WORKSPACES_ROOT)
-      : path.resolve(ROOT, parsed.WORKSPACES_ROOT),
   };
 }

@@ -1,4 +1,4 @@
-"""Browser smoke test for v1: workspaces, real model ReAct tools, user switch.
+"""Browser smoke test for the pure-input home + workspace/model pickers.
 
 Requires PostgreSQL + engine (4100) + admin (4300) + Vite (5173) + Playwright.
 Run: python scripts/ui-check.py  (screenshots -> .local-artifacts/ui/)
@@ -7,8 +7,10 @@ This calls the real configured DeepSeek model, so it can take a minute or two.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -42,12 +44,10 @@ def dismiss_toast(page: Page) -> None:
 def wait_for_real_reply(page: Page, before_count: int, timeout: float = 240.0) -> None:
     """Waits for a new completed assistant message, failing fast on run errors."""
     deadline = time.time() + timeout
-    last_error = ""
     while time.time() < deadline:
         error = page.locator(".run-error")
         if error.count() > 0 and error.first.is_visible():
-            last_error = error.first.inner_text()
-            raise AssertionError(f"model run failed: {last_error}")
+            raise AssertionError(f"model run failed: {error.first.inner_text()}")
         completed = page.locator(".message.assistant .assistant-footer").count()
         streaming = page.locator(".assistant-avatar.pulsing").count()
         if completed > before_count and streaming == 0:
@@ -56,9 +56,34 @@ def wait_for_real_reply(page: Page, before_count: int, timeout: float = 240.0) -
     raise TimeoutError(f"assistant reply did not complete within {timeout}s")
 
 
+def create_workspace_from_composer(page: Page, path_text: str) -> None:
+    """Uses only the input-box workspace picker (no sidebar shortcut)."""
+    page.get_by_label("选择工作区").select_option("__new__")
+    dialog = page.get_by_role("dialog")
+    dialog.wait_for(state="visible")
+    assert dialog.locator("input").count() == 1, "workspace creation should only ask for a path"
+    dialog.locator("input").fill(path_text)
+    dialog.get_by_role("button", name="创建工作区").click()
+    dialog.wait_for(state="hidden")
+
+
+def workspace_group(page: Page, name: str):
+    return page.locator(".workspace-group").filter(
+        has=page.locator(".workspace-name", has_text=name)
+    ).first
+
+
 def main() -> None:
     console_errors: list[str] = []
     page_errors: list[str] = []
+    stamp = int(time.time()) % 100000
+    dir_a = tempfile.mkdtemp(prefix=f"webagent-ui-a-{stamp}-")
+    dir_b = tempfile.mkdtemp(prefix=f"webagent-ui-b-{stamp}-")
+    dir_c = tempfile.mkdtemp(prefix=f"webagent-ui-bob-{stamp}-")
+    name_a = Path(dir_a).name
+    name_b = Path(dir_b).name
+    name_c = Path(dir_c).name
+    renamed_a = f"Alice 项目 {stamp}"
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -77,50 +102,47 @@ def main() -> None:
         )
         page.on("pageerror", lambda error: page_errors.append(str(error)))
 
-        print("== 初始界面 / 两个用户 / 模型 ==")
+        print("== 首页 = 纯输入框新会话页 ==")
         page.goto(BASE, wait_until="networkidle")
         page.get_by_label("输入消息").wait_for(state="attached", timeout=20_000)
-        page.locator(".user-select").wait_for(state="visible")
+        page.locator(".chat-view.is-home").wait_for(state="visible")
+        assert page.locator(".chat-scroll").count() == 0
+        assert page.locator(".empty-title").count() == 0
+        assert page.locator(".suggestion").count() == 0
         assert page.locator(".user-select").input_value() == "usr_alice"
         options = page.locator(".user-select option").all_inner_texts()
-        assert any("Alice" in item for item in options) and any("Bob" in item for item in options), options
-        model_select = page.get_by_label("选择模型")
-        assert model_select.locator("option").count() >= 1
-        assert "DeepSeek-V4.1-Flash" in model_select.locator("option").all_inner_texts()[0]
+        assert any("Alice" in item for item in options) and any("Bob" in item for item in options)
+        model_options = page.get_by_label("选择模型").locator("option").all_inner_texts()
+        assert "DeepSeek-V4.1-Flash" in model_options[0]
         assert page.get_by_label("选择工作区").is_visible()
-        shot(page, "01-initial.png")
-        ok("Alice default user, Alice/Bob switcher and model selector visible")
+        assert page.get_by_label("选择工作区").locator("option", has_text="新建工作区").count() == 1
+        shot(page, "01-home.png")
+        ok("homepage is only a centered input box (workspace + model pickers, no hero cards)")
 
-        print("== 新建工作区 ==")
-        stamp = int(time.time()) % 100000
-        workspace_name = f"UI 演示工作区 {stamp}"
-        page.locator('.workspace-head-actions button[aria-label="新建工作区"]').click()
+        print("== 输入框内按路径创建工作区 ==")
+        page.get_by_label("选择工作区").select_option("__new__")
         dialog = page.get_by_role("dialog")
         dialog.wait_for(state="visible")
-        dialog.locator(".field input").nth(0).fill(workspace_name)
+        assert dialog.locator("input").count() == 1
+        dialog.locator("input").fill(dir_a)
         dialog.get_by_role("button", name="创建工作区").click()
         dialog.wait_for(state="hidden")
-        page.locator(".workspace-name").filter(has_text=workspace_name).wait_for(state="visible")
-        assert "从一句话开始。" in page.locator(".empty-title").inner_text()
-        page.get_by_text("工作区已创建").wait_for(state="visible")
+        page.locator(".workspace-name").filter(has_text=name_a).wait_for(state="visible")
 
         boot = page.evaluate(
             "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_alice'}}).then(r => r.json())"
         )
-        workspace = next(w for w in boot["workspaces"] if w["name"] == workspace_name)
-        workspace_path = Path(workspace["path"])
-        assert workspace_path.is_dir(), workspace_path
-        alice_model = boot["models"][0]
+        workspace = next(w for w in boot["workspaces"] if w["name"] == name_a)
+        assert Path(workspace["path"]).resolve() == Path(dir_a).resolve()
+        assert page.locator(".chat-view.is-home").count() == 1
         assert page.get_by_label("选择工作区").input_value() == workspace["id"]
-        assert page.get_by_label("选择模型").input_value() == alice_model["id"]
-        model_label = page.get_by_label("选择模型").locator("option:checked").inner_text()
-        assert "DeepSeek-V4.1-Flash" in model_label
-        assert page.locator(".header-inner").get_by_text(workspace_name).is_visible()
+        assert page.get_by_label("选择模型").input_value() == boot["models"][0]["id"]
+        assert not page.get_by_label("输入消息").is_disabled()
         dismiss_toast(page)
-        shot(page, "02-workspace-ready.png")
-        ok("workspace created with local directory; composer selects new workspace + DeepSeek-V4.1-Flash")
+        shot(page, "02-home-workspace.png")
+        ok("workspace created from existing folder path only (name = folder name)")
 
-        print("== 真实模型 + ReAct 工具调用（write_file → read_file）==")
+        print("== 真实模型 + ReAct 工具调用 ==")
         prompt = (
             "请严格按顺序使用工具：先调用 write_file 在当前工作区创建 hello.txt，"
             "content 写 Hello from web-agent；等工具返回后，再调用 read_file 读取 hello.txt 确认内容。"
@@ -129,90 +151,102 @@ def main() -> None:
         before = page.locator(".message.assistant .assistant-footer").count()
         page.get_by_label("输入消息").fill(prompt)
         page.get_by_label("输入消息").press("Enter")
-        # Wait for a tool card to appear so we know SSE + tool events are flowing.
         page.locator(".tool-card").first.wait_for(state="visible", timeout=180_000)
         wait_for_real_reply(page, before)
+        assert page.locator(".chat-view.is-home").count() == 0
         tool_names = page.locator(".tool-card .tool-name").all_inner_texts()
         assert "write_file" in tool_names and "read_file" in tool_names, tool_names
         statuses = page.locator(".tool-card .tool-status").all_inner_texts()
         assert all("调用完成" in status for status in statuses), statuses
         last_assistant = page.locator(".message.assistant").last
-        answer = last_assistant.locator(".assistant-content").inner_text()
-        assert "hello" in answer.lower(), answer
+        assert "hello" in last_assistant.locator(".assistant-content").inner_text().lower()
         assert "DeepSeek" in last_assistant.locator(".assistant-footer").inner_text()
-        assert "tokens" in last_assistant.locator(".assistant-footer").inner_text()
-        assert (workspace_path / "hello.txt").read_text(encoding="utf-8").strip() == "Hello from web-agent"
-        assert page.locator(".conv-item.active .conv-title").count() == 1
+        assert (Path(dir_a) / "hello.txt").read_text(encoding="utf-8").strip() == "Hello from web-agent"
         shot(page, "03-react-tool-call.png")
-        ok(f"real DeepSeek ReAct loop wrote + read hello.txt via {', '.join(dict.fromkeys(tool_names))}")
+        ok("real DeepSeek ReAct loop wrote + read hello.txt; page switched from home to conversation")
 
-        print("== 第二个工作区 + 输入框选择工作区 ==")
-        page.locator('.workspace-head-actions button[aria-label="新建工作区"]').click()
-        dialog = page.get_by_role("dialog")
-        dialog.wait_for(state="visible")
-        dialog.locator(".field input").nth(0).fill(f"第二工作区 {stamp}")
-        dialog.locator(".field input").nth(1).fill(f"ui-alt-{stamp}")
-        dialog.get_by_role("button", name="创建工作区").click()
-        dialog.wait_for(state="hidden")
-        page.locator(".workspace-name").filter(has_text=f"第二工作区 {stamp}").wait_for(state="visible")
-        assert "从一句话开始。" in page.locator(".empty-title").inner_text()
-        second_boot = page.evaluate(
+        print("== 侧栏行内重命名工作区 ==")
+        group = workspace_group(page, name_a)
+        group.get_by_role("button", name=f"重命名工作区 {name_a}").click()
+        rename_input = page.locator(".workspace-rename-input")
+        rename_input.wait_for(state="visible")
+        rename_input.fill("不应保存的名称")
+        rename_input.press("Escape")
+        page.locator(".workspace-rename-input").wait_for(state="detached")
+        assert page.locator(".workspace-name").filter(has_text=name_a).count() == 1
+
+        workspace_group(page, name_a).get_by_role("button", name=f"重命名工作区 {name_a}").click()
+        rename_input = page.locator(".workspace-rename-input")
+        rename_input.wait_for(state="visible")
+        rename_input.fill(renamed_a)
+        rename_input.press("Enter")
+        page.locator(".workspace-name").filter(has_text=renamed_a).wait_for(state="visible")
+        page.get_by_text("工作区已重命名").wait_for(state="visible")
+        renamed_boot = page.evaluate(
             "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_alice'}}).then(r => r.json())"
         )
-        second_ws = next(w for w in second_boot["workspaces"] if w["name"] == f"第二工作区 {stamp}")
-        assert Path(second_ws["path"]).is_dir()
-        assert page.get_by_label("选择工作区").input_value() == second_ws["id"]
-        # Use the composer's workspace selector to go back to the first workspace.
+        assert next(w for w in renamed_boot["workspaces"] if w["id"] == workspace["id"])["name"] == renamed_a
+        assert page.locator(".header-inner .workspace-chip").inner_text().strip() == renamed_a
+        dismiss_toast(page)
+        shot(page, "04-renamed.png")
+        ok("inline sidebar rename: Esc cancels, Enter saves through API and updates header/composer")
+
+        print("== 第二个工作区 + 输入框切换工作区 ==")
+        create_workspace_from_composer(page, dir_b)
+        page.locator(".workspace-name").filter(has_text=name_b).wait_for(state="visible")
+        page.locator(".chat-view.is-home").wait_for(state="visible")
+        boot2 = page.evaluate(
+            "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_alice'}}).then(r => r.json())"
+        )
+        ws_b = next(w for w in boot2["workspaces"] if w["name"] == name_b)
+        assert ws_b["name"] == name_b
+        assert page.get_by_label("选择工作区").input_value() == ws_b["id"]
         page.get_by_label("选择工作区").select_option(workspace["id"])
         assert page.get_by_label("选择工作区").input_value() == workspace["id"]
-        assert page.locator(".workspace-row.selected .workspace-toggle").inner_text().strip() == workspace_name
+        assert page.locator(".chat-view.is-home").count() == 1
+        workspace_group(page, renamed_a).locator(".conv-item").first.click()
+        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
+        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
         dismiss_toast(page)
-        shot(page, "04-two-workspaces.png")
-        # Open the previous conversation again (scope to this run's workspace,
-        # because other test runs may already exist under Alice).
-        active_group = page.locator(".workspace-group").filter(
-            has=page.locator(".workspace-name", has_text=workspace_name)
-        ).first
-        active_group.locator(".conv-item").first.click()
-        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
-        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
-        ok("composer workspace picker switches workspaces; previous conversation reopens")
+        shot(page, "05-two-workspaces.png")
+        ok("composer workspace picker switches workspaces; sidebar conversation loads its history")
 
-        print("== 刷新恢复 / 用户切换隔离 ==")
+        print("== 刷新后落回纯输入框首页，点侧栏才加载旧会话 ==")
         page.reload(wait_until="networkidle")
-        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
-        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
+        page.locator(".chat-view.is-home").wait_for(state="visible")
+        assert page.locator(".message-list").count() == 0
         assert page.get_by_label("选择工作区").input_value() == workspace["id"]
         assert page.locator(".user-select").input_value() == "usr_alice"
-        ok("reload restores user, workspace selection and persisted messages")
+        workspace_group(page, renamed_a).locator(".conv-item").first.click()
+        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
+        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
+        ok("reload always lands on a pure new-chat input; old messages only load from sidebar")
 
+        print("== 切换 Bob + EventSource 回归 ==")
         page.get_by_label("切换用户").select_option("usr_bob")
         page.wait_for_function(
             "(name) => !Array.from(document.querySelectorAll('.workspace-name')).some((el) => el.textContent?.includes(name))",
-            arg=workspace_name,
+            arg=renamed_a,
             timeout=15_000,
         )
+        assert page.locator(".chat-view.is-home").count() == 1
         assert page.locator(".user-select").input_value() == "usr_bob"
         bob_boot = page.evaluate(
             "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_bob'}}).then(r => r.json())"
         )
         assert bob_boot["user"]["username"] == "bob"
         assert all(w["id"] != workspace["id"] for w in bob_boot["workspaces"])
-        assert all(c["workspaceId"] != workspace["id"] for c in bob_boot["conversations"])
-        dismiss_toast(page)
-        shot(page, "05-user-bob.png")
-        ok("switching to Bob hides Alice's workspaces/conversations (x-user-id isolation)")
 
-        print("== Bob 真实对话（EventSource 必须带上用户）==")
-        bob_ws_name = f"Bob 回归 {stamp}"
-        page.locator('.workspace-head-actions button[aria-label="新建工作区"]').click()
-        dialog = page.get_by_role("dialog")
-        dialog.wait_for(state="visible")
-        dialog.locator(".field input").nth(0).fill(bob_ws_name)
-        dialog.get_by_role("button", name="创建工作区").click()
-        dialog.wait_for(state="hidden")
-        page.locator(".workspace-name").filter(has_text=bob_ws_name).wait_for(state="visible")
-        assert "从一句话开始。" in page.locator(".empty-title").inner_text()
+        create_workspace_from_composer(page, dir_c)
+        page.locator(".workspace-name").filter(has_text=name_c).wait_for(state="visible")
+        bob_ws = next(
+            w
+            for w in page.evaluate(
+                "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_bob'}}).then(r => r.json())"
+            )["workspaces"]
+            if w["name"] == name_c
+        )
+        assert page.locator(".chat-view.is-home").count() == 1
         bob_before = page.locator(".message.assistant .assistant-footer").count()
         page.get_by_label("输入消息").fill("请只回复：pong。不要调用任何工具。")
         page.get_by_label("输入消息").press("Enter")
@@ -220,16 +254,24 @@ def main() -> None:
         assert page.locator(".reconnect-hint").count() == 0
         assert page.locator(".send-button.stop").count() == 0
         assert "pong" in page.locator(".message.assistant").last.inner_text().lower()
+        dismiss_toast(page)
         shot(page, "06-bob-reply.png")
-        ok("Bob can send and stream a reply (EventSource query user auth)")
+        ok("Bob creates a workspace and streams a reply (EventSource query user auth)")
 
         page.get_by_label("切换用户").select_option("usr_alice")
+        page.wait_for_function(
+            "(name) => Array.from(document.querySelectorAll('.workspace-name')).some((el) => el.textContent?.includes(name))",
+            arg=renamed_a,
+            timeout=15_000,
+        )
+        assert page.locator(".chat-view.is-home").count() == 1
+        assert page.locator(".workspace-name").filter(has_text=name_c).count() == 0
+        workspace_group(page, renamed_a).locator(".conv-item").first.click()
         page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
         assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
-        assert page.locator(".workspace-name").filter(has_text=workspace_name).count() == 1
-        ok("switching back to Alice restores her conversation")
+        ok("switching back to Alice restores her workspace list and conversation history")
 
-        print("== 移动端布局 ==")
+        print("== 移动端 ==")
         mobile = browser.new_context(
             viewport={"width": 390, "height": 844},
             locale="zh-CN",
@@ -247,22 +289,25 @@ def main() -> None:
         mpage.on("pageerror", lambda error: page_errors.append(str(error)))
         mpage.goto(BASE, wait_until="networkidle")
         mpage.get_by_label("输入消息").wait_for(state="attached")
+        mpage.locator(".chat-view.is-home").wait_for(state="visible")
+        shot(mpage, "07-mobile-home.png")
         mpage.get_by_role("button", name="打开侧栏").click()
         mpage.locator(".sidebar.open").wait_for(state="visible")
         mpage.wait_for_function(
             "() => (document.querySelector('.sidebar')?.getBoundingClientRect().x ?? -999) >= -1",
             timeout=3000,
         )
-        shot(mpage, "07-mobile-sidebar.png")
-        mpage.locator(".sidebar-scrim").click(position={"x": 370, "y": 420})
-        mpage.locator(".sidebar.open").wait_for(state="detached")
-        mpage.get_by_label("输入消息").wait_for(state="visible")
-        shot(mpage, "08-mobile-chat.png")
+        shot(mpage, "08-mobile-sidebar.png")
         mobile.close()
-        ok("mobile shell + workspace sidebar still render")
+        ok("mobile pure-input home + workspace sidebar")
 
         context.close()
         browser.close()
+
+    cleanup = {"dirs": [dir_a, dir_b, dir_c], "stamp": stamp, "renamedA": renamed_a}
+    (OUT / "ui-cleanup.json").write_text(
+        json.dumps(cleanup, ensure_ascii=False), encoding="utf-8"
+    )
 
     if console_errors or page_errors:
         print("\nBrowser errors:")

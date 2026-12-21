@@ -17,14 +17,6 @@ import { NEW_CONVERSATION_TITLE, deriveConversationTitle } from "../domain/defau
 import type { EngineClient } from "../infrastructure/engine-client.ts";
 import type { AdminStore, ConversationRecord } from "../infrastructure/admin-store.ts";
 
-function slug(value: string): string {
-  const cleaned = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return cleaned.slice(0, 32) || "workspace";
-}
-
 function toPublicConversation(record: ConversationRecord): ConversationDto {
   return {
     id: record.id,
@@ -51,7 +43,6 @@ export class ChatService {
   constructor(
     private readonly store: AdminStore,
     private readonly engine: EngineClient,
-    private readonly workspacesRoot: string,
   ) {}
 
   /* ------------------------------ users ----------------------------- */
@@ -78,37 +69,40 @@ export class ChatService {
 
   /* ---------------------------- workspaces -------------------------- */
 
-  async createWorkspace(
-    userId: string,
-    input: { name: string; path?: string },
-  ): Promise<WorkspaceDto> {
+  /**
+   * 第一版创建工作区只收路径：必须是本机已存在的文件夹（不自动创建目录）。
+   * 名称默认取文件夹名，后续可在侧栏里改。
+   */
+  async createWorkspace(userId: string, pathInput: string): Promise<WorkspaceDto> {
     await this.requireUser(userId);
-    const name = input.name.trim();
-    if (!name) throw new AppError(400, "VALIDATION_ERROR", "工作区名称不能为空");
-
-    const id = `ws_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const target = input.path
-      ? path.isAbsolute(input.path)
-        ? path.resolve(input.path)
-        : path.resolve(this.workspacesRoot, input.path)
-      : path.join(this.workspacesRoot, `${slug(name)}-${randomUUID().slice(0, 6)}`);
-
+    if (!path.isAbsolute(pathInput)) {
+      throw new AppError(400, "WORKSPACE_PATH_INVALID", "请输入本机文件夹的绝对路径");
+    }
+    const target = path.resolve(pathInput);
+    let stat;
     try {
-      await fs.mkdir(target, { recursive: true });
-      const stat = await fs.stat(target);
-      if (!stat.isDirectory()) {
-        throw new AppError(400, "WORKSPACE_PATH_INVALID", "目录路径不是文件夹");
-      }
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      throw new AppError(
-        400,
-        "WORKSPACE_PATH_INVALID",
-        `无法创建工作区目录：${error instanceof Error ? error.message : String(error)}`,
-      );
+      stat = await fs.stat(target);
+    } catch {
+      throw new AppError(400, "WORKSPACE_PATH_NOT_FOUND", "目录不存在，请检查路径");
+    }
+    if (!stat.isDirectory()) {
+      throw new AppError(400, "WORKSPACE_PATH_INVALID", "这个路径不是文件夹");
     }
 
+    const id = `ws_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const name = path.basename(target) || target;
     return this.store.createWorkspace({ id, userId, name, path: target });
+  }
+
+  async renameWorkspace(
+    userId: string,
+    workspaceId: string,
+    name: string,
+  ): Promise<WorkspaceDto> {
+    await this.requireUser(userId);
+    const updated = await this.store.renameWorkspace(userId, workspaceId, name.trim());
+    if (!updated) throw new AppError(404, "WORKSPACE_NOT_FOUND", "工作区不存在或无权访问");
+    return updated;
   }
 
   /* --------------------------- conversations ------------------------ */

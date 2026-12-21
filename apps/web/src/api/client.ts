@@ -75,8 +75,15 @@ export const api = {
 
   bootstrap: () => request<BootstrapDto>("GET", "/api/bootstrap"),
 
-  createWorkspace: (input: { name: string; path?: string }) =>
+  createWorkspace: (input: { path: string }) =>
     request<{ workspace: WorkspaceDto }>("POST", "/api/workspaces", input),
+
+  renameWorkspace: (workspaceId: string, name: string) =>
+    request<{ workspace: WorkspaceDto }>(
+      "PATCH",
+      `/api/workspaces/${encodeURIComponent(workspaceId)}`,
+      { name },
+    ),
 
   createConversation: (input: { workspaceId: string; modelId: string }) =>
     request<{ conversation: ConversationDto }>("POST", "/api/conversations", input),

@@ -16,26 +16,23 @@ import {
   state,
 } from "./stores/chat";
 
-const workspaceName = ref("");
 const workspacePath = ref("");
 const workspaceBusy = ref(false);
-const workspaceNameInput = ref<HTMLInputElement | null>(null);
+const workspacePathInput = ref<HTMLInputElement | null>(null);
 let healthTimer: ReturnType<typeof setInterval> | null = null;
 
 async function submitWorkspace(): Promise<void> {
-  const name = workspaceName.value.trim();
-  if (!name) {
-    state.workspaceError = "请填写工作区名称";
-    workspaceNameInput.value?.focus();
+  const pathInput = workspacePath.value.trim();
+  if (!pathInput) {
+    state.workspaceError = "请输入工作区路径";
+    workspacePathInput.value?.focus();
     return;
   }
   if (workspaceBusy.value) return;
   workspaceBusy.value = true;
-  const path = workspacePath.value.trim();
-  const ok = await createWorkspace(name, path || undefined);
+  const ok = await createWorkspace(pathInput);
   workspaceBusy.value = false;
   if (ok) {
-    workspaceName.value = "";
     workspacePath.value = "";
   }
 }
@@ -55,11 +52,10 @@ watch(
   () => state.workspaceDialogOpen,
   async (open) => {
     if (!open) return;
-    workspaceName.value = "";
     workspacePath.value = "";
     workspaceBusy.value = false;
     await nextTick();
-    workspaceNameInput.value?.focus();
+    workspacePathInput.value?.focus();
   },
 );
 
@@ -158,32 +154,21 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <p class="modal-copy">
-            工作区对应本机的一个目录。Agent 的 read_file、write_file、search_files、run_shell
-            都会在这个目录中运行。
+            输入本机上一个已存在文件夹的绝对路径。工作区名称默认取文件夹名，创建后可以在左侧栏重命名。
           </p>
           <form @submit.prevent="submitWorkspace">
             <label class="field">
-              <span class="field-label">工作区名称</span>
+              <span class="field-label">工作区路径</span>
               <input
-                ref="workspaceNameInput"
-                v-model="workspaceName"
-                type="text"
-                maxlength="60"
-                placeholder="例如：web-agent 实验"
-                autocomplete="off"
-              />
-            </label>
-            <label class="field">
-              <span class="field-label">目录路径（可选）</span>
-              <input
+                ref="workspacePathInput"
                 v-model="workspacePath"
                 type="text"
                 maxlength="500"
-                placeholder="留空则自动在 data/workspaces 下创建"
+                placeholder="例如：D:\code\agent-project\tmp"
                 autocomplete="off"
                 spellcheck="false"
               />
-              <span class="field-hint">也可以填本机绝对路径；相对路径会解析到 data/workspaces</span>
+              <span class="field-hint">路径必须已存在；Agent 的文件工具与 shell 会在这个目录中运行。</span>
             </label>
             <p v-if="state.workspaceError" class="modal-error" role="alert">
               {{ state.workspaceError }}
@@ -193,7 +178,7 @@ onBeforeUnmount(() => {
               <button
                 class="btn primary"
                 type="submit"
-                :disabled="workspaceBusy || !workspaceName.trim()"
+                :disabled="workspaceBusy || !workspacePath.trim()"
               >
                 {{ workspaceBusy ? "创建中…" : "创建工作区" }}
               </button>

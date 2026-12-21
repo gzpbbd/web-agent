@@ -4,7 +4,7 @@
 
 旧原型保留在 `archive/web-agent-v0.1` 分支。
 
-![新建工作区后的对话页](docs/screenshots/workspace.png)
+![首页：纯输入框 + 工作区/模型下拉](docs/screenshots/home.png)
 
 ![真实 DeepSeek ReAct 工具调用：write_file → read_file](docs/screenshots/chat.png)
 
@@ -12,15 +12,15 @@
 
 - **两个用户账号**：`admin_users` 里种子写入 Alice（`usr_alice`）和 Bob（`usr_bob`）。前端左下角切换账号，管理端按 `x-user-id` 区分所有权；两个用户的工作区、会话、模型配置互不可见。
 - **用户模型配置表**：`admin_models` 每个用户一条，字段就是 OpenAI 兼容格式——`base_url`、`api_key`、`model`。种子来自 `.env`：两个用户都使用本机 DeepSeek key + `deepseek-flash`（DeepSeek-V4.1-Flash）。API key 不会返回给浏览器。
-- **工作区**：`admin_workspaces` 保存名称和本机目录。可以在侧栏 / 空状态 / 输入框下拉里新建工作区；不填路径时自动创建在 `data/workspaces/` 下。侧栏按工作区分组展示会话，可在任一个工作区下新建会话。
-- **输入框选择工作区、模型**：底部输入框有两个下拉选择器。切换工作区（已有会话时）会开始该工作区下的新会话草稿；每条消息按当前选择的模型配置执行（模型快照存到本次 run 上）。
+- **工作区**：`admin_workspaces` 保存名称和本机目录。创建时只填一个**已存在文件夹的绝对路径**（不填名称、不自动建目录）；名称默认取文件夹名，创建后可在左侧工作区行内重命名（悬停/选中时点铅笔，Enter 保存、Esc 取消）。侧栏按工作区分组展示会话。
+- **首页 = 纯输入框新会话入口**：打开或刷新页面后主区域只有居中的输入框（没有大标题、示例卡片，也不自动打开旧会话）；输入框内嵌**工作区**与**模型**下拉。工作区下拉包含 `＋ 新建工作区…`，选模型后每条消息按当前模型配置执行（模型快照存到本次 run 上）。旧会话只从左侧点开。
 - **真正的 ReAct loop**：`AgentLoop` → 真实模型返回 `tool_calls` → `ToolRegistry` 执行工具 → 工具结果作为 `tool` 消息回填 → 模型下一步继续，直到最终文本或达到 `AGENT_MAX_STEPS`。
 - **四个工作区工具**：
   - `read_file`：带行号读取工作区内文本文件，支持 `start_line` / `limit`
   - `write_file`：创建 / 覆盖 / 追加文件，自动建父目录
   - `search_files`：不区分大小写搜索文件名与文本内容，返回相对路径、行号和匹配行
   - `run_shell`：在当前工作区目录执行 shell 命令，返回退出码、stdout、stderr，默认 30s 超时
-- **对话持久化与流式**：消息、run、工具轨迹、token 用量都在 PostgreSQL；SSE 事件用 `engine_events.id` 作为 id 支持 `Last-Event-ID` 断点续传；刷新、切走再回来会从 `activeRun` 恢复正在生成的回复。
+- **对话持久化与流式**：消息、run、工具轨迹、token 用量都在 PostgreSQL；SSE 事件用 `engine_events.id` 作为 id 支持 `Last-Event-ID` 断点续传；已打开的会话切走再回来会从 `activeRun` 恢复正在生成的回复（刷新首页会回到纯输入框）。
 - **DSH 风格界面**：浅色工作台、侧栏工作区 / 会话、阅读列、圆角输入区、工具调用卡片、Markdown 代码块复制、停止生成、移动端布局。
 
 ### v1 明确不在范围内
@@ -106,9 +106,9 @@ pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 首次使用的顺序：
 
 1. 打开页面，默认用户是 **Alice**；左下角可以切换 Alice / Bob。
-2. 点「新建工作区」，填名称；目录路径可留空（自动建在 `data/workspaces/<name>-<suffix>`），也可填本机绝对路径。
-3. 在下方输入框确认/选择 **工作区** 和 **模型**（当前都预置为 DeepSeek-V4.1-Flash）。
-4. 发送消息，例如：`请使用工具查看当前工作区有哪些文件，然后总结。` 或直接点空状态里的示例卡片。
+2. 在居中输入框的「工作区」下拉里选 `＋ 新建工作区…`，只填一个已存在文件夹的绝对路径（例如 `D:\code\agent-project\tmp`）→ 创建工作区；名称默认取文件夹名。侧栏顶部也有新建工作区按钮。
+3. 工作区创建后，可在左侧工作区行内重命名；在输入框确认 **工作区**、**模型**（预置 DeepSeek-V4.1-Flash）。
+4. 发送消息，例如：`请用工具看看当前工作区有哪些文件，然后总结。`
 
 - `pnpm dev` 会自动执行迁移；数据库不可用时先确认 `pnpm db:up` 成功、`5432` 没有被占用。
 - Windows 可能保留 `4000` 端口，因此管理端默认用 `4300`。修改 `ADMIN_PORT` 时，把 `ADMIN_PROXY_TARGET=http://127.0.0.1:<新端口>` 传给 Vite。
@@ -125,7 +125,6 @@ pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容 base URL |
 | `DEEPSEEK_MODEL` | `deepseek-flash` | DeepSeek 模型 API id（展示名 DeepSeek-V4.1-Flash） |
 | `DEEPSEEK_MODEL_LABEL` | `DeepSeek-V4.1-Flash` | 界面显示名 |
-| `WORKSPACES_ROOT` | `data/workspaces` | 新建工作区留空路径时的根目录 |
 | `AGENT_MAX_STEPS` | `10` | ReAct 循环最大步数 |
 | `MODEL_TIMEOUT_MS` | `180000` | 单次模型请求超时支持 |
 | `ENGINE_WORKER_CONCURRENCY` | `1` | 单引擎进程并发 worker 数 |
@@ -161,13 +160,14 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
 
 - `pnpm typecheck`：5 个包全部通过
 - `pnpm test`：**14/14**（ReAct 循环 5 项、工具 6 项、OpenAI 适配器 3 项）
-- `pnpm test:smoke`：**11/11**，实测 DeepSeek 在真实 run 中：
+- `pnpm test:smoke`：**12/12**，实测 DeepSeek 在真实 run 中：
   - run 1：`write_file → read_file`，写出 `hello.txt`，3 步（含模型思考），usage ≈ 3436 tokens
   - run 2：`search_files → run_shell`，验证文件名搜索与 shell 输出
+  - 工作区按已存在路径创建（名称取文件夹名）、PATCH 改名、不存在的路径被拒绝
   - SSE `Last-Event-ID` 重放、EventSource 无自定义 header 时用 `?userId=` 鉴权、用户隔离、apiKey 不出现在响应中
-- `pnpm test:ui`：**9/9**，真实浏览器操作：Alice 新建工作区、真实模型 `write_file → read_file`、输入框切换工作区/模型、刷新恢复、切换 Bob 验证隔离、Bob 真实发消息并流式收到回复、移动端侧栏
+- `pnpm test:ui`：**9/9**，真实浏览器操作：纯输入框首页、输入框里按路径创建工作区、真实模型 `write_file → read_file`、侧栏行内改名（Esc/Enter）、输入框切换工作区/模型、刷新落回首页再点侧栏加载旧会话、切换 Bob 验证隔离与 SSE、移动端首页
 
-测试输出与截图：`.local-artifacts/ui/`。smoke 测试会用临时工作区（系统临时目录）；UI 测试会在 `data/workspaces/` 下创建演示工作区。
+测试输出与截图：`.local-artifacts/ui/`。smoke 与 UI 测试都会在系统临时目录创建测试工作区。
 
 ## 目录速览
 
@@ -193,13 +193,13 @@ web-agent/
 │  └─ web/src/
 │     ├─ api/client.ts · stores/chat.ts
 │     ├─ components/    AppSidebar · ChatHeader · ChatView · MessageItem ·
-│     │                 Composer · EmptyState · ToolTraceList · MarkdownContent
+│     │                 Composer · ToolTraceList · MarkdownContent
 │     ├─ lib/markdown.ts · styles/main.css · App.vue
 ├─ packages/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
 ├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）
-└─ docs/screenshots/     workspace.png · chat.png
+└─ docs/screenshots/     home.png · chat.png
 ```
 
 ## 下一步

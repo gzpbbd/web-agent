@@ -22,13 +22,13 @@ await seedAccounts(store, {
 });
 
 const engine = new EngineClient(env.engineUrl, env.engineInternalToken);
-const chats = new ChatService(store, engine, env.workspacesRoot);
+const chats = new ChatService(store, engine);
 const app = await buildAdminServer({ env, store, chats, engine });
 
 await app.listen({ host: env.host, port: env.port });
 console.log(`[admin] listening on http://${env.host}:${env.port} · engine=${env.engineUrl}`);
 console.log(
-  `[admin] seeded 2 users (alice, bob) · model=${env.deepseekModelLabel} (${env.deepseekModel}) · workspacesRoot=${env.workspacesRoot}`,
+  `[admin] seeded 2 users (alice, bob) · model=${env.deepseekModelLabel} (${env.deepseekModel})`,
 );
 
 let shuttingDown = false;

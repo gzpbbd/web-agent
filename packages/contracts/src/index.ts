@@ -6,18 +6,21 @@ import { z } from "zod";
 
 export const MAX_MESSAGE_CHARS = 20_000;
 
+// 创建工作区只需要输入一个已存在的本机目录路径；名称取文件夹名，之后可在侧栏修改。
 export const createWorkspaceSchema = z.object({
+  path: z
+    .string()
+    .trim()
+    .min(1, "请输入工作区路径")
+    .max(500, "目录路径过长"),
+});
+
+export const updateWorkspaceSchema = z.object({
   name: z
     .string()
     .trim()
     .min(1, "工作区名称不能为空")
     .max(60, "工作区名称最多 60 个字符"),
-  path: z
-    .string()
-    .trim()
-    .max(500, "目录路径过长")
-    .optional()
-    .transform((value) => (value ? value : undefined)),
 });
 
 export const createConversationSchema = z.object({
@@ -63,6 +66,7 @@ export const createRunSchema = z.object({
 });
 
 export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
+export type UpdateWorkspaceInput = z.infer<typeof updateWorkspaceSchema>;
 export type CreateConversationInput = z.infer<typeof createConversationSchema>;
 export type SendMessageInput = z.infer<typeof sendMessageSchema>;
 export type WorkspaceSnapshot = z.infer<typeof workspaceSnapshotSchema>;

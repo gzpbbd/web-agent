@@ -4,6 +4,7 @@ import {
   createConversationSchema,
   createWorkspaceSchema,
   sendMessageSchema,
+  updateWorkspaceSchema,
   type ErrorBody,
   type HealthDto,
   type UserDto,
@@ -132,8 +133,15 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   app.post("/api/workspaces", async (request, reply) => {
     const user = await currentUser(chats, request);
     const input = parseInput(createWorkspaceSchema, request.body);
-    const workspace = await chats.createWorkspace(user.id, input);
+    const workspace = await chats.createWorkspace(user.id, input.path);
     return reply.code(201).send({ workspace });
+  });
+
+  app.patch("/api/workspaces/:workspaceId", async (request) => {
+    const user = await currentUser(chats, request);
+    const { workspaceId } = request.params as { workspaceId: string };
+    const input = parseInput(updateWorkspaceSchema, request.body);
+    return { workspace: await chats.renameWorkspace(user.id, workspaceId, input.name) };
   });
 
   app.post("/api/conversations", async (request, reply) => {
@@ -209,9 +217,6 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
       return { run: await chats.cancelRun(user.id, conversationId, runId) };
     },
   );
-
-  // Keeps the resolved workspace root discoverable for debugging.
-  app.get("/api/meta", async () => ({ workspacesRoot: env.workspacesRoot }));
 
   return app;
 }

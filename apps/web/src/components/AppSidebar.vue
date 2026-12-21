@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { ChevronDown, Folder, FolderPlus, Plus, Search, X } from "lucide-vue-next";
+import { ChevronDown, Folder, FolderPlus, Pencil, Plus, Search, X } from "lucide-vue-next";
 import BrandMark from "./BrandMark.vue";
 import {
   openWorkspaceDialog,
+  renameWorkspace,
   selectConversation as select,
   startNewChat,
   state,
@@ -14,6 +15,8 @@ const query = ref("");
 const searchOpen = ref(false);
 const searchInput = ref<HTMLInputElement | null>(null);
 const collapsedIds = ref<Set<string>>(new Set());
+const editingId = ref<string | null>(null);
+const editingName = ref("");
 
 const groups = computed(() => {
   const q = query.value.trim().toLowerCase();
@@ -98,6 +101,29 @@ async function onUserChange(event: Event): Promise<void> {
   searchOpen.value = false;
   await switchUser(value);
 }
+
+async function startRename(workspace: { id: string; name: string }): Promise<void> {
+  editingId.value = workspace.id;
+  editingName.value = workspace.name;
+  await nextTick();
+  const input = document.querySelector<HTMLInputElement>(".workspace-rename-input");
+  input?.focus();
+  input?.select();
+}
+
+function cancelRename(): void {
+  editingId.value = null;
+  editingName.value = "";
+}
+
+async function commitRename(workspace: { id: string; name: string }): Promise<void> {
+  if (editingId.value !== workspace.id) return;
+  const next = editingName.value.trim();
+  editingId.value = null;
+  editingName.value = "";
+  if (!next || next === workspace.name) return;
+  await renameWorkspace(workspace.id, next);
+}
 </script>
 
 <template>
@@ -164,7 +190,23 @@ async function onUserChange(event: Event): Promise<void> {
     <div class="workspace-scroll">
       <section v-for="group in groups" :key="group.workspace.id" class="workspace-group">
         <div class="workspace-row" :class="{ selected: group.workspace.id === state.selectedWorkspaceId }">
+          <div v-if="editingId === group.workspace.id" class="workspace-toggle workspace-rename">
+            <ChevronDown :size="13" class="chevron" />
+            <Folder :size="15" class="folder-icon" />
+            <input
+              v-model="editingName"
+              class="workspace-rename-input"
+              type="text"
+              maxlength="60"
+              aria-label="工作区名称"
+              @click.stop
+              @keydown.enter.prevent="commitRename(group.workspace)"
+              @keydown.esc.prevent="cancelRename"
+              @blur="commitRename(group.workspace)"
+            />
+          </div>
           <button
+            v-else
             class="workspace-toggle"
             type="button"
             :aria-expanded="!isCollapsed(group.workspace.id)"
@@ -179,16 +221,27 @@ async function onUserChange(event: Event): Promise<void> {
             <Folder :size="15" class="folder-icon" />
             <span class="workspace-name">{{ group.workspace.name }}</span>
           </button>
-          <span class="workspace-count">{{ group.total }}</span>
-          <button
-            class="ws-add"
-            type="button"
-            :aria-label="`在 ${group.workspace.name} 新建会话`"
-            :title="`在「${group.workspace.name}」新建会话`"
-            @click="newChatIn(group.workspace.id)"
-          >
-            <Plus :size="13" />
-          </button>
+          <template v-if="editingId !== group.workspace.id">
+            <span class="workspace-count">{{ group.total }}</span>
+            <button
+              class="ws-add"
+              type="button"
+              :aria-label="`在 ${group.workspace.name} 新建会话`"
+              :title="`在「${group.workspace.name}」新建会话`"
+              @click="newChatIn(group.workspace.id)"
+            >
+              <Plus :size="13" />
+            </button>
+            <button
+              class="ws-add"
+              type="button"
+              :aria-label="`重命名工作区 ${group.workspace.name}`"
+              title="重命名工作区"
+              @click="startRename(group.workspace)"
+            >
+              <Pencil :size="12" />
+            </button>
+          </template>
         </div>
         <div
           v-if="group.workspace.id === state.selectedWorkspaceId"
@@ -478,6 +531,28 @@ async function onUserChange(event: Event): Promise<void> {
 
 .workspace-toggle:focus-visible {
   outline-offset: -2px;
+}
+
+.workspace-rename {
+  cursor: text;
+  padding-right: 8px;
+}
+
+.workspace-rename-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 2px 5px;
+  border: 1px solid #b8c4ea;
+  border-radius: 5px;
+  outline: 0;
+  background: var(--surface);
+  box-shadow: 0 0 0 3px rgba(49, 94, 231, 0.07);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
 }
 
 .chevron {

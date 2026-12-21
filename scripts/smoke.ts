@@ -208,21 +208,36 @@ async function main(): Promise<void> {
   assert.notEqual(bootBob.models[0]!.id, aliceModel.id, "each user owns a separate model row");
   ok("Bob is isolated from Alice's business data");
 
-  const workspaceName = `smoke-${Date.now()}`;
   const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "webagent-smoke-"));
   try {
+    const missingPath = await alice.request("POST", "/api/workspaces", {
+      path: path.join(workspaceDir, "does-not-exist"),
+    });
+    assert.equal(missingPath.status, 400, "workspace path must already be an existing folder");
+
     const createdWorkspace = await alice.json<{ workspace: WorkspaceDto }>(
       "POST",
       "/api/workspaces",
-      { name: workspaceName, path: workspaceDir },
+      { path: workspaceDir },
       201,
     );
     assert.equal(
       path.resolve(createdWorkspace.workspace.path).toLowerCase(),
       path.resolve(workspaceDir).toLowerCase(),
     );
+    assert.equal(createdWorkspace.workspace.name, path.basename(workspaceDir));
     const workspace = createdWorkspace.workspace;
-    ok("workspace created", workspace.path);
+    ok("workspace created from an existing path (name defaults to folder name)", workspace.path);
+
+    const renamedWorkspace = await alice.json<{ workspace: WorkspaceDto }>(
+      "PATCH",
+      `/api/workspaces/${workspace.id}`,
+      { name: "Smoke 工作区" },
+      200,
+    );
+    assert.equal(renamedWorkspace.workspace.name, "Smoke 工作区");
+    assert.equal(renamedWorkspace.workspace.path, workspace.path);
+    ok("workspace name renamed via PATCH (path unchanged)");
 
     const bobSees = await bob.json<BootstrapDto>("GET", "/api/bootstrap");
     assert.equal(

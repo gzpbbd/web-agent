@@ -398,20 +398,9 @@ async function applyBootstrap(data: BootstrapDto): Promise<void> {
     data.workspaces[0]?.id ??
     null;
 
-  const savedConversation = safeLocalGet(`wa.conversationId.${data.user.id}`);
-  const target =
-    data.conversations.find((conversation) => conversation.id === savedConversation) ??
-    data.conversations[0];
-  if (target) {
-    await selectConversation(target.id);
-  } else {
-    state.currentId = null;
-    state.messages = [];
-    state.messagesLoading = false;
-    state.streaming = null;
-    state.reconnecting = false;
-    state.runError = null;
-  }
+  // 首页永远是一个新会话输入框（纯输入框入口）。旧会话不会自动打开，
+  // 只有用户从左侧点选时才加载历史消息。
+  startNewChat(state.selectedWorkspaceId ?? undefined);
 }
 
 export async function bootstrap(): Promise<void> {
@@ -516,10 +505,10 @@ export function closeWorkspaceDialog(): void {
   state.workspaceError = null;
 }
 
-export async function createWorkspace(name: string, path?: string): Promise<boolean> {
+export async function createWorkspace(pathInput: string): Promise<boolean> {
   state.workspaceError = null;
   try {
-    const { workspace } = await api.createWorkspace({ name, ...(path ? { path } : {}) });
+    const { workspace } = await api.createWorkspace({ path: pathInput });
     state.workspaces.push(workspace);
     state.workspaces.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     state.workspaceDialogOpen = false;
@@ -529,6 +518,24 @@ export async function createWorkspace(name: string, path?: string): Promise<bool
     return true;
   } catch (error) {
     state.workspaceError = errorMessage(error);
+    return false;
+  }
+}
+
+export async function renameWorkspace(workspaceId: string, nameInput: string): Promise<boolean> {
+  const name = nameInput.trim();
+  if (!name) return false;
+  try {
+    const { workspace } = await api.renameWorkspace(workspaceId, name);
+    const index = state.workspaces.findIndex((item) => item.id === workspaceId);
+    if (index >= 0) state.workspaces.splice(index, 1, workspace);
+    for (const conversation of state.conversations) {
+      if (conversation.workspaceId === workspaceId) conversation.workspaceName = workspace.name;
+    }
+    notify("工作区已重命名", "success");
+    return true;
+  } catch (error) {
+    notify(`重命名失败：${errorMessage(error)}`, "error");
     return false;
   }
 }
