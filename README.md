@@ -69,6 +69,7 @@
 6. 模型返回 tool call 时，`AgentLoop` 调 `ToolRegistry` 执行工具（cwd 为工作区目录），写 `tool.started` / `tool.finished` 事件，把结果回填为 `role: tool` 消息后再次调模型。
 7. 最终 assistant 消息、run completed 状态与 `run.completed` 事件在同一事务提交；浏览器通过 SSE 实时看到 `message.delta`，完成后刷新消息列表得到最终工具轨迹。
 8. 浏览器或引擎重连时，`Last-Event-ID`（数值等于 `engine_events.id`）让 SSE 只回放更大的事件。
+9. 浏览器 `EventSource` 不能设置自定义请求头，所以只有 SSE 路由额外接受 events URL 上的 `?userId=`（其他接口仍用 `x-user-id`）；它和普通接口一样校验会话归属，避免 Bob 的事件流被当成默认 Alice 而 404。
 
 > 引擎进程只保留当前 run 的 `AbortController`，可恢复数据都在 PostgreSQL。多引擎实例可同时领取不同 run；进程崩溃时 queued run 会保留，running run 的租约恢复尚未实现。
 
@@ -160,11 +161,11 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
 
 - `pnpm typecheck`：5 个包全部通过
 - `pnpm test`：**14/14**（ReAct 循环 5 项、工具 6 项、OpenAI 适配器 3 项）
-- `pnpm test:smoke`：**10/10**，实测 DeepSeek 在真实 run 中：
+- `pnpm test:smoke`：**11/11**，实测 DeepSeek 在真实 run 中：
   - run 1：`write_file → read_file`，写出 `hello.txt`，3 步（含模型思考），usage ≈ 3436 tokens
   - run 2：`search_files → run_shell`，验证文件名搜索与 shell 输出
-  - SSE `Last-Event-ID` 重放、用户隔离、apiKey 不出现在响应中
-- `pnpm test:ui`：**8/8**，真实浏览器操作：Alice 新建工作区、真实模型 `write_file → read_file`、输入框切换工作区/模型、刷新恢复、切换 Bob 验证隔离、移动端侧栏
+  - SSE `Last-Event-ID` 重放、EventSource 无自定义 header 时用 `?userId=` 鉴权、用户隔离、apiKey 不出现在响应中
+- `pnpm test:ui`：**9/9**，真实浏览器操作：Alice 新建工作区、真实模型 `write_file → read_file`、输入框切换工作区/模型、刷新恢复、切换 Bob 验证隔离、Bob 真实发消息并流式收到回复、移动端侧栏
 
 测试输出与截图：`.local-artifacts/ui/`。smoke 测试会用临时工作区（系统临时目录）；UI 测试会在 `data/workspaces/` 下创建演示工作区。
 

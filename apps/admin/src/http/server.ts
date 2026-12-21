@@ -159,11 +159,19 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   app.get(
     "/api/conversations/:conversationId/runs/:runId/events",
     async (request, reply) => {
-      const user = await currentUser(chats, request);
       const { conversationId, runId } = request.params as {
         conversationId: string;
         runId: string;
       };
+      // The browser uses EventSource here, which cannot set x-user-id. Prefer
+      // the normal header (curl/tests) and fall back to the query param the
+      // frontend appends to the events URL.
+      const query = request.query as Record<string, string | string[] | undefined>;
+      const userId =
+        headerValue(request.headers["x-user-id"]) ??
+        headerValue(query.userId) ??
+        "usr_alice";
+      const user = await chats.requireUser(userId);
       const lastEventId = headerValue(request.headers["last-event-id"]);
       const controller = new AbortController();
       const onClose = () => controller.abort();

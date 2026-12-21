@@ -168,8 +168,12 @@ def main() -> None:
         assert page.locator(".workspace-row.selected .workspace-toggle").inner_text().strip() == workspace_name
         dismiss_toast(page)
         shot(page, "04-two-workspaces.png")
-        # Open the previous conversation again.
-        page.locator(".conv-item").first.click()
+        # Open the previous conversation again (scope to this run's workspace,
+        # because other test runs may already exist under Alice).
+        active_group = page.locator(".workspace-group").filter(
+            has=page.locator(".workspace-name", has_text=workspace_name)
+        ).first
+        active_group.locator(".conv-item").first.click()
         page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
         assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
         ok("composer workspace picker switches workspaces; previous conversation reopens")
@@ -198,6 +202,26 @@ def main() -> None:
         dismiss_toast(page)
         shot(page, "05-user-bob.png")
         ok("switching to Bob hides Alice's workspaces/conversations (x-user-id isolation)")
+
+        print("== Bob 真实对话（EventSource 必须带上用户）==")
+        bob_ws_name = f"Bob 回归 {stamp}"
+        page.locator('.workspace-head-actions button[aria-label="新建工作区"]').click()
+        dialog = page.get_by_role("dialog")
+        dialog.wait_for(state="visible")
+        dialog.locator(".field input").nth(0).fill(bob_ws_name)
+        dialog.get_by_role("button", name="创建工作区").click()
+        dialog.wait_for(state="hidden")
+        page.locator(".workspace-name").filter(has_text=bob_ws_name).wait_for(state="visible")
+        assert "从一句话开始。" in page.locator(".empty-title").inner_text()
+        bob_before = page.locator(".message.assistant .assistant-footer").count()
+        page.get_by_label("输入消息").fill("请只回复：pong。不要调用任何工具。")
+        page.get_by_label("输入消息").press("Enter")
+        wait_for_real_reply(page, bob_before)
+        assert page.locator(".reconnect-hint").count() == 0
+        assert page.locator(".send-button.stop").count() == 0
+        assert "pong" in page.locator(".message.assistant").last.inner_text().lower()
+        shot(page, "06-bob-reply.png")
+        ok("Bob can send and stream a reply (EventSource query user auth)")
 
         page.get_by_label("切换用户").select_option("usr_alice")
         page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
@@ -229,11 +253,11 @@ def main() -> None:
             "() => (document.querySelector('.sidebar')?.getBoundingClientRect().x ?? -999) >= -1",
             timeout=3000,
         )
-        shot(mpage, "06-mobile-sidebar.png")
+        shot(mpage, "07-mobile-sidebar.png")
         mpage.locator(".sidebar-scrim").click(position={"x": 370, "y": 420})
         mpage.locator(".sidebar.open").wait_for(state="detached")
         mpage.get_by_label("输入消息").wait_for(state="visible")
-        shot(mpage, "07-mobile-chat.png")
+        shot(mpage, "08-mobile-chat.png")
         mobile.close()
         ok("mobile shell + workspace sidebar still render")
 

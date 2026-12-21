@@ -27,6 +27,10 @@ export function setApiUserId(userId: string | null): void {
   currentUserId = userId;
 }
 
+export function getApiUserId(): string | null {
+  return currentUserId;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
@@ -117,7 +121,11 @@ export function subscribeRunEvents(
   runId: string,
   handlers: RunEventHandlers,
 ): () => void {
-  const url = `/api/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}/events`;
+  // EventSource cannot send custom headers. Pass the selected local user in
+  // the query string, otherwise a Bob run would be authorized as the fallback
+  // (Alice) and fail with 404 before a single event arrives.
+  const userQuery = currentUserId ? `?userId=${encodeURIComponent(currentUserId)}` : "";
+  const url = `/api/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}/events${userQuery}`;
   const source = new EventSource(url);
   let closed = false;
 

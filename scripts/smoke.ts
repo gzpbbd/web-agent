@@ -320,6 +320,30 @@ async function main(): Promise<void> {
     assert.equal(replay.at(-1)!.event.type, "run.completed");
     ok("SSE Last-Event-ID replay resumes after numeric event id");
 
+    // EventSource cannot set x-user-id. The frontend appends ?userId=..., so
+    // verify the query-string fallback works without any custom header and
+    // still rejects another user's run.
+    const eventSourceResponse = await fetch(
+      `${ADMIN_URL}/api/conversations/${conversation.id}/runs/${sent1.runId}/events?userId=${ALICE}`,
+      { headers: { accept: "text/event-stream" } },
+    );
+    assert.equal(eventSourceResponse.status, 200, "EventSource-style SSE request without x-user-id");
+    let eventSourceTerminal = "";
+    for await (const frame of sseFrames(eventSourceResponse)) {
+      if (TERMINAL.has(frame.event.type)) {
+        eventSourceTerminal = frame.event.type;
+        break;
+      }
+    }
+    assert.equal(eventSourceTerminal, "run.completed");
+    const wrongUserSse = await fetch(
+      `${ADMIN_URL}/api/conversations/${conversation.id}/runs/${sent1.runId}/events?userId=${BOB}`,
+      { headers: { accept: "text/event-stream" } },
+    );
+    assert.equal(wrongUserSse.status, 404, "SSE query user must not bypass ownership");
+    await wrongUserSse.body?.cancel();
+    ok("EventSource-style SSE auth via userId query (no x-user-id header)");
+
     /* -------- real model ReAct run #2: search_files + run_shell -------- */
     console.log("  … calling real DeepSeek model (run 2: search_files + run_shell)");
     const prompt2 =
