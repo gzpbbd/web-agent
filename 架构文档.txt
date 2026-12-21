@@ -1,0 +1,20 @@
+分层：
+    管理端：管理不同用户的数据，提供账号体系，提供 skill、mcp、插件 等管理功能，如果要读取和 agent harness 相关的数据，则用引擎端的接口，如果要读取业务数据，则读取业务端数据库,node.js +ts 实现
+    agent harness 引擎端：执行 agent react loop，支持水平扩展，无状态，数据都放在 PostgreSQL 数据库中，提供数字团队、super agent 等能力 , node.js +ts 实现
+    设备接入端：将 mac、windows、linux注册到 agent harness 引擎端，使得可以执行 grep、shell 等工具，是客户端程序，node.js +ts 实现
+    前端：vue3+typescript 实现
+
+
+
+数据库：
+    PostgreSQL，引擎端、管理端的表，用不同的前缀
+
+
+实现的功能：
+    简单的 agent react loop 执行
+    实现指定工作目录
+    执行支持 mcp、skill、插件
+    实现权限控制
+    实现 memory
+    实现做梦机制
+    实现上下文压缩
