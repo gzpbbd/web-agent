@@ -87,6 +87,8 @@
 | `engine_` | `engine_events` | 流式事件（bigserial id 即 SSE 游标） |
 | `infra_` | `infra_schema_migrations` | 迁移记录 |
 
+所有表和列都带有 PostgreSQL `COMMENT`（见 `packages/database/src/migrations/002_comments.sql`），在 Navicat 等客户端的“注释”列可以直接看到每张表、每个字段的用途和关联关系。
+
 ## 快速开始
 
 环境要求：Node.js ≥ 24、pnpm 10、Docker Desktop（或本地 PostgreSQL 16）、一个可用的 DeepSeek API key。
