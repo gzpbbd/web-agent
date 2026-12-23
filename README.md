@@ -1,8 +1,10 @@
 # web-agent
 
-按 [架构文档.txt](./架构文档.txt) 的分层，从零实现的 agent 平台。**v1 只做一条真正跑通的链路**：管理端 + Agent 引擎端 + Vue 3 前端，真实 DeepSeek 模型通过 ReAct 循环调用工作区工具并给出最终回答。
+按 [架构文档.txt](./架构文档.txt) 的分层，从零实现的 agent 平台。**v1 只做一条真正跑通的链路**：管理端 + Agent 引擎端 + Vue 3 前端，真实模型（DeepSeek / 智谱 GLM）通过 ReAct 循环调用工作区工具并给出最终回答。
 
 旧原型保留在 `archive/web-agent-v0.1` 分支。
+
+设计取舍（会话 URL、主键、事件合并、多模型配置）见 [docs/design-decisions.md](docs/design-decisions.md)。
 
 ![首页：纯输入框 + 工作区/模型下拉](docs/screenshots/home.png)
 
@@ -11,16 +13,17 @@
 ## v1 实现了什么
 
 - **两个用户账号**：`admin_users` 里种子写入 Alice（`usr_alice`）和 Bob（`usr_bob`）。前端左下角切换账号，管理端按 `x-user-id` 区分所有权；两个用户的工作区、会话、模型配置互不可见。
-- **用户模型配置表**：`admin_models` 每个用户一条，字段就是 OpenAI 兼容格式——`base_url`、`api_key`、`model`。种子来自 `.env`：两个用户都使用本机 DeepSeek key + `deepseek-flash`（DeepSeek-V4.1-Flash）。API key 不会返回给浏览器。
+- **多模型配置**：`config/providers.json` 声明 provider（`baseUrl` + `apiKeyEnv` + 模型列表），管理端启动时按 `.env` 里的 key 为 Alice / Bob 各 seed 一份 `admin_models` 行。内置 DeepSeek（`deepseek-flash`）与智谱 GLM（`glm-5.2`，Coding Plan 的 OpenAI 兼容端点）；新增模型只改 JSON，不改代码。API key 不会返回给浏览器。
 - **工作区**：`admin_workspaces` 保存名称和本机目录。创建时只填一个**已存在文件夹的绝对路径**（不填名称、不自动建目录）；名称默认取文件夹名，创建后可在左侧工作区行内重命名（悬停/选中时点铅笔，Enter 保存、Esc 取消）。侧栏按工作区分组展示会话。
 - **首页 = 纯输入框新会话入口**：打开或刷新页面后主区域只有居中的输入框（没有大标题、示例卡片，也不自动打开旧会话）；输入框内嵌**工作区**与**模型**下拉。工作区下拉包含 `＋ 新建工作区…`，选模型后每条消息按当前模型配置执行（模型快照存到本次 run 上）。旧会话只从左侧点开。
+- **会话 URL**：`/` 是新会话首页，`/c/<conversationId>` 直达会话。选中/新建会话同步 `history.pushState`，后退/前进由 `popstate` 恢复，链接可分享、可收藏。
 - **真正的 ReAct loop**：`AgentLoop` → 真实模型返回 `tool_calls` → `ToolRegistry` 执行工具 → 工具结果作为 `tool` 消息回填 → 模型下一步继续，直到最终文本或达到 `AGENT_MAX_STEPS`。
 - **四个工作区工具**：
   - `read_file`：带行号读取工作区内文本文件，支持 `start_line` / `limit`
   - `write_file`：创建 / 覆盖 / 追加文件，自动建父目录
   - `search_files`：不区分大小写搜索文件名与文本内容，返回相对路径、行号和匹配行
   - `run_shell`：在当前工作区目录执行 shell 命令，返回退出码、stdout、stderr，默认 30s 超时
-- **对话持久化与流式**：消息、run、工具轨迹、token 用量都在 PostgreSQL；SSE 事件用 `engine_events.id` 作为 id 支持 `Last-Event-ID` 断点续传；已打开的会话切走再回来会从 `activeRun` 恢复正在生成的回复（刷新首页会回到纯输入框）。
+- **对话持久化与流式**：消息、run、工具轨迹、token 用量都在 PostgreSQL；SSE 事件用 `engine_events.id` 作为 id 支持 `Last-Event-ID` 断点续传；流式增量由 `DeltaBatcher` 按 80ms / 256 字符合并落库，避免每个 token 一行；已打开的会话切走再回来会从 `activeRun` 恢复正在生成的回复。
 - **DSH 风格界面**：浅色工作台、侧栏工作区 / 会话、阅读列、圆角输入区、工具调用卡片、Markdown 代码块复制、停止生成、移动端布局。
 
 ### v1 明确不在范围内
@@ -62,14 +65,15 @@
 ### 一次对话的数据流
 
 1. 浏览器在输入框选好工作区、模型，发送消息。
-2. 管理端校验用户、工作区、会话、模型归属，把消息和当前模型的 **OpenAI 兼容配置快照**（baseUrl / apiKey / model）作为内部请求发给引擎。
+2. 管理端校验用户、工作区、会话、模型归属，把消息和当前模型的 **OpenAI 兼容配置快照**（baseUrl / apiKey / model，模型行来自 `config/providers.json` 的 provider 目录）作为内部请求发给引擎。
 3. 引擎在同一个事务写入 `engine_runs(queued)` 和用户消息；部分唯一索引保证一个会话同时只有一个活动 run。
 4. 引擎内的 `RunWorker` 用 `FOR UPDATE SKIP LOCKED` 领取 queued run，构造系统提示（工作区路径、平台、工具使用规则）并把历史消息发给模型。
 5. `OpenAICompatibleProvider` 以 `stream: true` 调用 `{base_url}/chat/completions`，增量解析 `delta.content` 与 `delta.tool_calls`。
 6. 模型返回 tool call 时，`AgentLoop` 调 `ToolRegistry` 执行工具（cwd 为工作区目录），写 `tool.started` / `tool.finished` 事件，把结果回填为 `role: tool` 消息后再次调模型。
-7. 最终 assistant 消息、run completed 状态与 `run.completed` 事件在同一事务提交；浏览器通过 SSE 实时看到 `message.delta`，完成后刷新消息列表得到最终工具轨迹。
+7. 最终 assistant 消息、run completed 状态与 `run.completed` 事件在同一事务提交；浏览器通过 SSE 实时看到 `message.delta`（增量先在内存合并，每 80ms / 256 字符写一条），完成后刷新消息列表得到最终工具轨迹。
 8. 浏览器或引擎重连时，`Last-Event-ID`（数值等于 `engine_events.id`）让 SSE 只回放更大的事件。
 9. 浏览器 `EventSource` 不能设置自定义请求头，所以只有 SSE 路由额外接受 events URL 上的 `?userId=`（其他接口仍用 `x-user-id`）；它和普通接口一样校验会话归属，避免 Bob 的事件流被当成默认 Alice 而 404。
+10. run 进入终态时，`model_config.apiKey` 会被置空；只保留 baseUrl / model 便于追溯。
 
 > 引擎进程只保留当前 run 的 `AbortController`，可恢复数据都在 PostgreSQL。多引擎实例可同时领取不同 run；进程崩溃时 queued run 会保留，running run 的租约恢复尚未实现。
 
@@ -78,11 +82,11 @@
 | 前缀 | 表 | 说明 |
 | --- | --- | --- |
 | `admin_` | `admin_users` | 两个种子账号：Alice、Bob |
-| `admin_` | `admin_models` | 用户配置的模型（OpenAI 兼容字段，含 key，仅本地） |
+| `admin_` | `admin_models` | 按 `config/providers.json` 种子写入的模型（每用户一份，含 key，仅本地） |
 | `admin_` | `admin_workspaces` | 工作区名称 + 本机目录路径 |
 | `admin_` | `admin_conversations` | 会话索引：owner、workspace、model、title、更新时间 |
 | `engine_` | `engine_threads` | 线程与工作区路径快照 |
-| `engine_` | `engine_runs` | 运行状态、usage、模型配置快照 |
+| `engine_` | `engine_runs` | 运行状态、usage、模型配置快照（终态脱敏 apiKey） |
 | `engine_` | `engine_messages` | user / assistant 消息、usage、工具轨迹 meta |
 | `engine_` | `engine_events` | 流式事件（bigserial id 即 SSE 游标） |
 | `infra_` | `infra_schema_migrations` | 迁移记录 |
@@ -91,14 +95,14 @@
 
 ## 快速开始
 
-环境要求：Node.js ≥ 24、pnpm 10、Docker Desktop（或本地 PostgreSQL 16）、一个可用的 DeepSeek API key。
+环境要求：Node.js ≥ 24、pnpm 10、Docker Desktop（或本地 PostgreSQL 16）、至少一个 provider 的 API key（DeepSeek 或智谱 GLM）。
 
 ```powershell
 cd D:\code\agent-project\web-agent
 
 pnpm install
 pnpm db:up                         # 启动 webagent-postgres（Docker Desktop 需先运行）
-Copy-Item .env.example .env        # 首次；然后填入 DEEPSEEK_API_KEY
+Copy-Item .env.example .env        # 首次；然后填入 DEEPSEEK_API_KEY / GLM_API_KEY（至少一个）
 
 pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 ```
@@ -109,7 +113,7 @@ pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 
 1. 打开页面，默认用户是 **Alice**；左下角可以切换 Alice / Bob。
 2. 在居中输入框的「工作区」下拉里选 `＋ 新建工作区…`，只填一个已存在文件夹的绝对路径（例如 `D:\code\agent-project\tmp`）→ 创建工作区；名称默认取文件夹名。侧栏顶部也有新建工作区按钮。
-3. 工作区创建后，可在左侧工作区行内重命名；在输入框确认 **工作区**、**模型**（预置 DeepSeek-V4.1-Flash）。
+3. 工作区创建后，可在左侧工作区行内重命名；在输入框确认 **工作区**、**模型**（预置 DeepSeek-V4.1-Flash 与 GLM-5.2）。
 4. 发送消息，例如：`请用工具看看当前工作区有哪些文件，然后总结。`
 
 - `pnpm dev` 会自动执行迁移；数据库不可用时先确认 `pnpm db:up` 成功、`5432` 没有被占用。
@@ -123,15 +127,13 @@ pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 | `DATABASE_URL` | `postgresql://webagent:webagent@127.0.0.1:5432/webagent` | 管理端与引擎共用，表前缀隔离 |
 | `ADMIN_PORT` / `ENGINE_PORT` | `4300` / `4100` | 本地监听端口（只绑 `127.0.0.1`） |
 | `ENGINE_INTERNAL_TOKEN` | `dev-internal-token` | 管理端 → 引擎的内部凭证；生产必须替换 |
-| `DEEPSEEK_API_KEY` | 必填 | 本机 DeepSeek key；只写入 `.env` 与 `admin_models` |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI 兼容 base URL |
-| `DEEPSEEK_MODEL` | `deepseek-flash` | DeepSeek 模型 API id（展示名 DeepSeek-V4.1-Flash） |
-| `DEEPSEEK_MODEL_LABEL` | `DeepSeek-V4.1-Flash` | 界面显示名 |
+| `DEEPSEEK_API_KEY` | 按需 | `config/providers.json` 里 deepseek 的 `apiKeyEnv`；只写入 `.env` 与 `admin_models` |
+| `GLM_API_KEY` | 按需 | `config/providers.json` 里 glm 的 `apiKeyEnv`（智谱 Coding Plan） |
 | `AGENT_MAX_STEPS` | `10` | ReAct 循环最大步数 |
 | `MODEL_TIMEOUT_MS` | `180000` | 单次模型请求超时支持 |
 | `ENGINE_WORKER_CONCURRENCY` | `1` | 单引擎进程并发 worker 数 |
 
-启动时管理端会 seed：Alice / Bob 两个用户 + 每个用户一条模型配置（同 key、`deepseek-flash`）。修改 `.env` 后重启管理端即可同步模型配置。
+provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `apiKeyEnv` 时对应 provider 会被跳过并打印提示。启动时管理端会 seed：Alice / Bob 两个用户 + 每个用户每个可用模型一行 `admin_models`。修改 `.env` 或 `config/providers.json` 后重启管理端即可同步。
 
 ## 工具与安全边界（v1）
 
@@ -145,7 +147,7 @@ pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 - 文件工具会拒绝解析后跳出工作区目录的路径（`../` 等）。
 - **v1 没有权限审批**（按需求暂不做），因此 `write_file` / `run_shell` 会直接执行；`run_shell` 只在指定的工作区目录下运行，但不是安全沙箱，请只指向你信任的目录。
 - 工具调用结果（前 500 字符预览）与工具轨迹会随 assistant 消息持久化到 `meta`，页面显示可展开卡片。
-- 每个模型配置的快照存在本次 run 上，所以同一会话下一轮可以切换模型，无需改代码。
+- 每个模型配置的快照存在本次 run 上，所以同一会话下一轮可以切换模型，无需改代码；run 终态后快照里的 apiKey 会被置空。
 
 ## 验证
 
@@ -161,13 +163,16 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
 最近一次验证结果：
 
 - `pnpm typecheck`：5 个包全部通过
-- `pnpm test`：**14/14**（ReAct 循环 5 项、工具 6 项、OpenAI 适配器 3 项）
-- `pnpm test:smoke`：**12/12**，实测 DeepSeek 在真实 run 中：
-  - run 1：`write_file → read_file`，写出 `hello.txt`，3 步（含模型思考），usage ≈ 3436 tokens
-  - run 2：`search_files → run_shell`，验证文件名搜索与 shell 输出
+- `pnpm test`：**22/22**（ReAct 循环 5 项、工具 6 项、OpenAI 适配器 3 项、DeltaBatcher 5 项、URL 路由 3 项）
+- `pnpm test:smoke`：**13/13**，真实模型 + 真实工具调用：
+  - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步（含模型思考），usage ≈ 3459 tokens
+  - DeepSeek run 2：`search_files → run_shell`，验证文件名搜索与 shell 输出，usage ≈ 4056 tokens
+  - GLM run：`glm-5.2` 通过 Coding Plan 的 OpenAI 兼容端点完成一次回答（usage ≈ 907 tokens）
   - 工作区按已存在路径创建（名称取文件夹名）、PATCH 改名、不存在的路径被拒绝
   - SSE `Last-Event-ID` 重放、EventSource 无自定义 header 时用 `?userId=` 鉴权、用户隔离、apiKey 不出现在响应中
-- `pnpm test:ui`：**9/9**，真实浏览器操作：纯输入框首页、输入框里按路径创建工作区、真实模型 `write_file → read_file`、侧栏行内改名（Esc/Enter）、输入框切换工作区/模型、刷新落回首页再点侧栏加载旧会话、切换 Bob 验证隔离与 SSE、移动端首页
+  - 流式事件合并生效：每个 run 只落 1–2 条 `message.delta`（合并前是每个 token 一条）
+  - 终态 run 的 `model_config.apiKey` 已置空，`baseUrl` / `model` 保留（psql 验证）
+- `pnpm test:ui`：**11/11**，真实浏览器操作：纯输入框首页、输入框里按路径创建工作区、真实模型 `write_file → read_file`、侧栏行内改名（Esc/Enter）、输入框切换工作区/模型、`/c/:id` 刷新保留会话、新会话回到 `/`、后退恢复会话、切换 Bob 验证隔离与 SSE、移动端首页
 
 测试输出与截图：`.local-artifacts/ui/`。smoke 与 UI 测试都会在系统临时目录创建测试工作区。
 
@@ -178,22 +183,24 @@ web-agent/
 ├─ 架构文档.txt
 ├─ docker-compose.yml
 ├─ .env.example
+├─ config/providers.json   provider 目录（baseUrl + apiKeyEnv + 模型列表，不含密钥）
 ├─ apps/
 │  ├─ admin/src/
 │  │  ├─ application/   chat-service.ts · seed-service.ts
 │  │  ├─ domain/        errors.ts · defaults.ts
 │  │  ├─ http/          server.ts · validation.ts
-│  │  ├─ infrastructure/ admin-store.ts · engine-client.ts
+│  │  ├─ infrastructure/ admin-store.ts · engine-client.ts · model-catalog.ts
 │  │  └─ env.ts · index.ts
 │  ├─ engine/src/
 │  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts
-│  │  ├─ application/   run-worker.ts · thread-service.ts
+│  │  ├─ application/   run-worker.ts · thread-service.ts · delta-batcher.ts
 │  │  ├─ infrastructure/ models/openai.ts · persistence/store.ts · tools/builtin.ts
 │  │  ├─ http/          server.ts
 │  │  ├─ env.ts · index.ts
-│  │  └─ test/          agent-loop · tools · openai-provider
+│  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher
 │  └─ web/src/
-│     ├─ api/client.ts · stores/chat.ts
+│     ├─ api/client.ts · stores/chat.ts · lib/routing.ts
+│     ├─ test/          routing.test.ts
 │     ├─ components/    AppSidebar · ChatHeader · ChatView · MessageItem ·
 │     │                 Composer · ToolTraceList · MarkdownContent
 │     ├─ lib/markdown.ts · styles/main.css · App.vue
@@ -201,7 +208,7 @@ web-agent/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
 ├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）
-└─ docs/screenshots/     home.png · chat.png
+└─ docs/                 design-decisions.md · screenshots/home.png · chat.png
 ```
 
 ## 下一步
@@ -212,3 +219,4 @@ web-agent/
 4. MCP / Skill / 插件
 5. 设备接入端与远程工具执行
 6. 多实例运行租约、生产部署
+7. 页面内模型管理（增删 provider / key，当前先通过 config + .env 配置）

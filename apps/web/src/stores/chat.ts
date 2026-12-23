@@ -10,6 +10,12 @@ import type {
   WorkspaceDto,
 } from "@web-agent/contracts";
 import { api, ApiClientError, setApiUserId, subscribeRunEvents } from "../api/client";
+import {
+  currentConversationIdFromUrl,
+  onConversationUrlChange,
+  syncConversationUrl,
+  type UrlSyncMode,
+} from "../lib/routing";
 
 export interface LiveTool {
   callId: string;
@@ -330,7 +336,10 @@ export function toToolTraces(tools: LiveTool[]): ToolTrace[] {
 /*  Loading / selection                                                */
 /* ------------------------------------------------------------------ */
 
-export async function selectConversation(id: string): Promise<void> {
+export async function selectConversation(
+  id: string,
+  options: { url?: UrlSyncMode } = {},
+): Promise<void> {
   stopSubscription();
   const generation = ++selectGeneration;
   state.currentId = id;
@@ -340,6 +349,7 @@ export async function selectConversation(id: string): Promise<void> {
   state.reconnecting = false;
   state.runError = null;
   state.sidebarOpen = false;
+  syncConversationUrl(id, options.url ?? "push");
 
   const conversation = state.conversations.find((item) => item.id === id);
   if (conversation) {
@@ -375,6 +385,17 @@ export async function selectConversation(id: string): Promise<void> {
   }
 }
 
+/**
+ * Keeps the address bar in sync with back/forward navigation. The store stays
+ * the source of truth; the URL only projects `state.currentId`.
+ */
+export function installUrlRouting(): () => void {
+  return onConversationUrlChange((conversationId) => {
+    if (conversationId) void selectConversation(conversationId, { url: "none" });
+    else startNewChat(undefined, { url: "none" });
+  });
+}
+
 async function applyBootstrap(data: BootstrapDto): Promise<void> {
   state.users = data.users;
   state.user = data.user;
@@ -398,9 +419,14 @@ async function applyBootstrap(data: BootstrapDto): Promise<void> {
     data.workspaces[0]?.id ??
     null;
 
-  // 首页永远是一个新会话输入框（纯输入框入口）。旧会话不会自动打开，
-  // 只有用户从左侧点选时才加载历史消息。
-  startNewChat(state.selectedWorkspaceId ?? undefined);
+  // `/c/<id>` 直达会话；其它情况回到纯输入框首页。URL 指向当前用户看不到
+  // 的会话时（分享链接、切换账号）清掉地址，避免留在错误页面。
+  const urlConversationId = currentConversationIdFromUrl();
+  if (urlConversationId && data.conversations.some((item) => item.id === urlConversationId)) {
+    await selectConversation(urlConversationId, { url: "none" });
+    return;
+  }
+  startNewChat(state.selectedWorkspaceId ?? undefined, { url: "replace" });
 }
 
 export async function bootstrap(): Promise<void> {
@@ -445,7 +471,10 @@ export async function switchUser(userId: string): Promise<void> {
   }
 }
 
-export function startNewChat(workspaceId?: string): void {
+export function startNewChat(
+  workspaceId?: string,
+  options: { url?: UrlSyncMode } = {},
+): void {
   stopSubscription();
   selectGeneration += 1;
   state.currentId = null;
@@ -456,6 +485,7 @@ export function startNewChat(workspaceId?: string): void {
   state.runError = null;
   state.sidebarOpen = false;
   state.workspaceDialogOpen = false;
+  syncConversationUrl(null, options.url ?? "push");
 
   if (workspaceId && state.workspaces.some((workspace) => workspace.id === workspaceId)) {
     state.selectedWorkspaceId = workspaceId;
@@ -608,6 +638,7 @@ export async function sendMessage(rawText: string): Promise<boolean> {
       upsertConversation(conversation);
       state.currentId = conversation.id;
       conversationId = conversation.id;
+      syncConversationUrl(conversation.id, "push");
       safeLocalSet("wa.lastConversation", conversation.id);
       persistConversation(conversation.id);
       selectGeneration += 1;

@@ -4,6 +4,7 @@ import type { ModelMessage, ModelProvider } from "../domain/model.ts";
 import { buildSystemPrompt } from "../domain/system-prompt.ts";
 import type { ToolRegistry } from "../domain/tools.ts";
 import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
+import { DeltaBatcher } from "./delta-batcher.ts";
 
 export interface RunWorkerOptions {
   store: EngineStore;
@@ -106,6 +107,11 @@ export class RunWorker {
     let partialText = "";
     let provider: ModelProvider | null = null;
     const modelName = run.modelConfig.name || run.modelConfig.model;
+    const deltas = new DeltaBatcher({
+      intervalMs: 80,
+      maxChars: 256,
+      write: (delta) => store.appendEvent(run.id, { type: "message.delta", delta }),
+    });
 
     try {
       const thread = await store.getThread(run.threadId);
@@ -161,7 +167,12 @@ export class RunWorker {
         messages,
         signal: controller.signal,
         emit: async (event) => {
-          if (event.type === "message.delta") partialText += event.delta;
+          if (event.type === "message.delta") {
+            partialText += event.delta;
+            await deltas.push(event.delta);
+            return;
+          }
+          await deltas.flush();
           await store.appendEvent(run.id, event);
         },
       });
@@ -173,6 +184,7 @@ export class RunWorker {
         tools: result.tools,
       };
 
+      await deltas.flush();
       const completed = await store.finalizeCompletedRun(
         run.id,
         thread.id,
@@ -201,6 +213,7 @@ export class RunWorker {
 
       if (aborted && current?.status === "cancelled") {
         const meta: AssistantMeta = { model: modelName, tools: [] };
+        await deltas.flush().catch(() => undefined);
         await store
           .finalizeCancelledRun({
             runId: run.id,
@@ -222,10 +235,12 @@ export class RunWorker {
         message = "运行已取消";
       }
       // failRun commits the failed status and run.failed event together.
+      await deltas.flush().catch(() => undefined);
       await store.failRun(run.id, message).catch(() => null);
       console.error(`[worker] run ${run.id} failed: ${message}`);
     } finally {
       if (watcher) clearInterval(watcher);
+      await deltas.dispose();
       this.active.delete(run.id);
     }
   }

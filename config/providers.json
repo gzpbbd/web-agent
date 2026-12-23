@@ -1,0 +1,22 @@
+{
+  "providers": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "models": [
+        { "id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash" }
+      ]
+    },
+    {
+      "id": "glm",
+      "name": "智谱 GLM",
+      "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "apiKeyEnv": "GLM_API_KEY",
+      "models": [
+        { "id": "glm-5.2", "name": "GLM-5.2" }
+      ]
+    }
+  ]
+}

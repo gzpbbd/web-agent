@@ -113,7 +113,8 @@ def main() -> None:
         options = page.locator(".user-select option").all_inner_texts()
         assert any("Alice" in item for item in options) and any("Bob" in item for item in options)
         model_options = page.get_by_label("选择模型").locator("option").all_inner_texts()
-        assert "DeepSeek-V4.1-Flash" in model_options[0]
+        assert "DeepSeek-V4.1-Flash" in model_options
+        assert "GLM-5.2" in model_options
         assert page.get_by_label("选择工作区").is_visible()
         assert page.get_by_label("选择工作区").locator("option", has_text="新建工作区").count() == 1
         shot(page, "01-home.png")
@@ -211,16 +212,33 @@ def main() -> None:
         shot(page, "05-two-workspaces.png")
         ok("composer workspace picker switches workspaces; sidebar conversation loads its history")
 
-        print("== 刷新后落回纯输入框首页，点侧栏才加载旧会话 ==")
+        print("== URL 与会话同步：刷新 / 新会话 / 后退 ==")
+        conversation = next(
+            item for item in boot2["conversations"] if item["workspaceId"] == workspace["id"]
+        )
+        assert page.url.endswith(f"/c/{conversation['id']}"), page.url
+        page.reload(wait_until="networkidle")
+        page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
+        assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
+        assert page.locator(".chat-view.is-home").count() == 0
+        assert page.url.endswith(f"/c/{conversation['id']}")
+        ok("URL carries the conversation id; reload restores the same conversation")
+
+        page.get_by_role("button", name="新会话").click()
+        page.locator(".chat-view.is-home").wait_for(state="visible")
+        assert page.url.rstrip("/") == BASE, page.url
         page.reload(wait_until="networkidle")
         page.locator(".chat-view.is-home").wait_for(state="visible")
         assert page.locator(".message-list").count() == 0
         assert page.get_by_label("选择工作区").input_value() == workspace["id"]
         assert page.locator(".user-select").input_value() == "usr_alice"
-        workspace_group(page, renamed_a).locator(".conv-item").first.click()
+        ok("new chat resets the URL to / and reload lands on the empty home")
+
+        page.go_back(wait_until="networkidle")
         page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
+        assert page.url.endswith(f"/c/{conversation['id']}")
         assert "hello" in page.locator(".message.assistant").last.inner_text().lower()
-        ok("reload always lands on a pure new-chat input; old messages only load from sidebar")
+        ok("browser back restores the conversation from the URL")
 
         print("== 切换 Bob + EventSource 回归 ==")
         page.get_by_label("切换用户").select_option("usr_bob")

@@ -12,6 +12,7 @@ import {
   closeWorkspaceDialog,
   createWorkspace,
   currentConversation,
+  installUrlRouting,
   refreshHealth,
   state,
 } from "./stores/chat";
@@ -20,6 +21,7 @@ const workspacePath = ref("");
 const workspaceBusy = ref(false);
 const workspacePathInput = ref<HTMLInputElement | null>(null);
 let healthTimer: ReturnType<typeof setInterval> | null = null;
+let stopUrlRouting: (() => void) | null = null;
 
 async function submitWorkspace(): Promise<void> {
   const pathInput = workspacePath.value.trim();
@@ -69,6 +71,7 @@ watch(
 
 onMounted(() => {
   window.addEventListener("keydown", onGlobalKeydown);
+  stopUrlRouting = installUrlRouting();
   void bootstrap();
   void refreshHealth();
   healthTimer = setInterval(() => {
@@ -78,6 +81,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onGlobalKeydown);
+  stopUrlRouting?.();
   if (healthTimer) clearInterval(healthTimer);
 });
 </script>

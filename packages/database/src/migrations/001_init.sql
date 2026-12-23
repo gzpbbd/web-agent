@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS engine_runs (
                   CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
     error         text,
     usage         jsonb,
-    -- 本 run 使用的模型快照（OpenAI 格式：baseUrl / apiKey / model）
+    -- 本 run 使用的模型快照（OpenAI 格式：baseUrl / apiKey / model）。
+    -- 进入终态时 apiKey 会被置空，只保留 baseUrl / model 便于追溯。
     model_config  jsonb NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
     started_at    timestamptz,

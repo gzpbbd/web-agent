@@ -1,11 +1,5 @@
 import type { AdminStore } from "../infrastructure/admin-store.ts";
-
-export interface SeedConfig {
-  deepseekApiKey: string;
-  deepseekBaseUrl: string;
-  deepseekModel: string;
-  deepseekModelLabel: string;
-}
+import { modelRowId, type CatalogProvider } from "../infrastructure/model-catalog.ts";
 
 export const SEED_USERS = [
   { id: "usr_alice", username: "alice", displayName: "Alice" },
@@ -13,20 +7,28 @@ export const SEED_USERS = [
 ] as const;
 
 /**
- * First version has exactly two local accounts. Each account gets its own
- * model row pointing at the same DeepSeek key / v4.1 Flash config from .env.
- * Re-running this on boot keeps the model rows in sync with .env.
+ * First version has exactly two local accounts. Each account gets one row per
+ * model declared in config/providers.json, pointing at that provider's
+ * OpenAI-compatible endpoint and key. Re-running this on boot keeps the rows
+ * in sync with the config file and the environment.
  */
-export async function seedAccounts(store: AdminStore, config: SeedConfig): Promise<void> {
+export async function seedAccounts(
+  store: AdminStore,
+  providers: CatalogProvider[],
+): Promise<void> {
   for (const user of SEED_USERS) {
     await store.upsertSeedUser(user);
-    await store.upsertUserModel({
-      id: `mdl_${user.username}_deepseek`,
-      userId: user.id,
-      name: config.deepseekModelLabel,
-      baseUrl: config.deepseekBaseUrl,
-      apiKey: config.deepseekApiKey,
-      model: config.deepseekModel,
-    });
+    for (const provider of providers) {
+      for (const model of provider.models) {
+        await store.upsertUserModel({
+          id: modelRowId(user.username, provider.id, model.id),
+          userId: user.id,
+          name: model.name,
+          baseUrl: provider.baseUrl,
+          apiKey: provider.apiKey,
+          model: model.id,
+        });
+      }
+    }
   }
 }

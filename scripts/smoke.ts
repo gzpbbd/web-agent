@@ -196,10 +196,18 @@ async function main(): Promise<void> {
   assert.match(aliceModel.name, /DeepSeek/i);
   assert.match(aliceModel.name, /Flash/i);
   assert.equal("apiKey" in aliceModel, false, "model API must never leak apiKey");
+  const glmModel = boot.models.find((model) => model.model === "glm-5.2");
+  assert.ok(glmModel, "Alice should have a glm-5.2 model config");
+  assert.match(glmModel.name, /GLM/i);
+  assert.equal("apiKey" in glmModel, false, "model API must never leak apiKey");
   const rawBoot = await (await alice.request("GET", "/api/bootstrap")).text();
   assert.equal(rawBoot.includes("apiKey"), false, "bootstrap JSON must not contain apiKey");
   assert.equal(rawBoot.includes("DEEPSEEK_API_KEY"), false);
-  ok("two seeded users + per-user model table (apiKey hidden)", `${aliceModel.model} / ${aliceModel.name}`);
+  assert.equal(rawBoot.includes("GLM_API_KEY"), false);
+  ok(
+    "two seeded users + provider catalog models (apiKey hidden)",
+    boot.models.map((model) => `${model.model} / ${model.name}`).join(" | "),
+  );
 
   const bootBob = await bob.json<BootstrapDto>("GET", "/api/bootstrap");
   assert.equal(bootBob.user.id, BOB);
@@ -392,6 +400,31 @@ async function main(): Promise<void> {
       "REAL ReAct loop: search_files + run_shell",
       `${finished2.map((event) => event.name).join(" → ")}`,
     );
+
+    /* -------- real GLM run: provider catalog + OpenAI-compatible endpoint -- */
+    console.log("  … calling real GLM model (glm-5.2)");
+    const glmConversation = await alice.json<{ conversation: ConversationDto }>(
+      "POST",
+      "/api/conversations",
+      { workspaceId: workspace.id, modelId: glmModel.id },
+      201,
+    );
+    const glmSent = await alice.json<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${glmConversation.conversation.id}/runs`,
+      { content: "请只回复一句中文：GLM 连接成功", modelId: glmModel.id },
+    );
+    const glmFrames = await collectRun(
+      alice,
+      glmConversation.conversation.id,
+      glmSent.runId,
+    );
+    assertIds(glmFrames);
+    printRunDiagnostics(glmFrames);
+    assert.equal(glmFrames.at(-1)!.event.type, "run.completed", "GLM run should complete");
+    const glmAnswer = textOf(glmFrames).trim();
+    assert.ok(glmAnswer.length > 0, "GLM run should stream a non-empty answer");
+    ok("REAL GLM provider: glm-5.2 via OpenAI-compatible endpoint", glmAnswer.slice(0, 40));
 
     /* --------------------------- user isolation ------------------------ */
     const stolen = await bob.request("GET", `/api/conversations/${conversation.id}/messages`);

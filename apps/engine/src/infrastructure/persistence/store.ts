@@ -13,6 +13,13 @@ import type {
 } from "@web-agent/contracts";
 import type { DbClient, DbPool } from "@web-agent/database";
 
+/**
+ * Terminal runs keep the model snapshot (id / name / baseUrl / model) for
+ * debugging and reproduction, but never the credential. Redacting in the same
+ * UPDATE as the status change keeps the two from diverging.
+ */
+const REDACTED_MODEL_CONFIG = `jsonb_set(model_config, '{apiKey}', '""'::jsonb)`;
+
 class StoreError extends Error {
   constructor(
     public readonly code: string,
@@ -357,7 +364,11 @@ export class EngineStore {
       await client.query("BEGIN");
       const updated = await client.query(
         `UPDATE engine_runs
-         SET status = 'completed', usage = $2, error = NULL, finished_at = now()
+         SET status = 'completed',
+             usage = $2,
+             error = NULL,
+             finished_at = now(),
+             model_config = ${REDACTED_MODEL_CONFIG}
          WHERE id = $1 AND status = 'running'
          RETURNING id`,
         [runId, usage],
@@ -411,7 +422,9 @@ export class EngineStore {
       if (current.rows[0].status === "running") {
         await client.query(
           `UPDATE engine_runs
-           SET status = 'cancelled', finished_at = now()
+           SET status = 'cancelled',
+               finished_at = now(),
+               model_config = ${REDACTED_MODEL_CONFIG}
            WHERE id = $1`,
           [input.runId],
         );
@@ -451,7 +464,10 @@ export class EngineStore {
       await client.query("BEGIN");
       const result = await client.query<RunRow>(
         `UPDATE engine_runs
-         SET status = 'failed', error = $2, finished_at = now()
+         SET status = 'failed',
+             error = $2,
+             finished_at = now(),
+             model_config = ${REDACTED_MODEL_CONFIG}
          WHERE id = $1 AND status IN ('queued', 'running')
          RETURNING *`,
         [runId, error],
@@ -504,7 +520,9 @@ export class EngineStore {
       const wasRunning = row.status === "running";
       const updated = await client.query<RunRow>(
         `UPDATE engine_runs
-         SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
+         SET status = 'cancelled',
+             finished_at = COALESCE(finished_at, now()),
+             model_config = ${REDACTED_MODEL_CONFIG}
          WHERE id = $1
          RETURNING *`,
         [runId],

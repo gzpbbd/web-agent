@@ -113,7 +113,7 @@ COMMENT ON COLUMN public.engine_runs.error IS
 COMMENT ON COLUMN public.engine_runs.usage IS
   '本次运行累计 token 用量（jsonb：promptTokens / completionTokens / totalTokens），跨多个 ReAct 步求和。';
 COMMENT ON COLUMN public.engine_runs.model_config IS
-  '本次运行使用的模型配置快照（jsonb：id / name / baseUrl / apiKey / model）。发消息那一刻决定，之后改模型配置不影响历史运行。含 apiKey 明文，勿外泄。';
+  '本次运行使用的模型配置快照（jsonb：id / name / baseUrl / apiKey / model）。发消息那一刻决定，之后改模型配置不影响历史运行。进入终态时 apiKey 会被置空，只保留 baseUrl / model 便于追溯。';
 COMMENT ON COLUMN public.engine_runs.created_at IS
   '创建（入队）时间。worker 按 created_at 升序领取。';
 COMMENT ON COLUMN public.engine_runs.started_at IS

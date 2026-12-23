@@ -13,7 +13,7 @@
     "dev:backend": "pnpm db:migrate && pnpm --parallel --stream --filter @web-agent/engine --filter @web-agent/admin dev",
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm --filter @web-agent/engine test",
+    "test": "pnpm -r --if-present test",
     "test:smoke": "tsx scripts/smoke.ts",
     "test:ui": "python scripts/ui-check.py",
     "db:migrate": "pnpm --filter @web-agent/database migrate",
