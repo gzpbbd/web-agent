@@ -9,11 +9,12 @@
     "node": ">=24"
   },
   "scripts": {
+    "docs:check": "node scripts/docs-check.mjs",
     "dev": "pnpm db:migrate && pnpm --parallel --stream --filter @web-agent/engine --filter @web-agent/admin --filter @web-agent/web dev",
     "dev:backend": "pnpm db:migrate && pnpm --parallel --stream --filter @web-agent/engine --filter @web-agent/admin dev",
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm docs:check && pnpm -r --if-present test",
     "test:smoke": "tsx scripts/smoke.ts",
     "test:ui": "python scripts/ui-check.py",
     "db:migrate": "pnpm --filter @web-agent/database migrate",

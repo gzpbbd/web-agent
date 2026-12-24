@@ -27,6 +27,7 @@ export async function seedAccounts(
           baseUrl: provider.baseUrl,
           apiKey: provider.apiKey,
           model: model.id,
+          contextWindow: model.contextWindow ?? 128_000,
         });
       }
     }

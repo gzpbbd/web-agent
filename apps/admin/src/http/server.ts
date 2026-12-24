@@ -7,6 +7,7 @@ import {
   updateWorkspaceSchema,
   type ErrorBody,
   type HealthDto,
+  type HttpLogsResponse,
   type UserDto,
 } from "@web-agent/contracts";
 import type { ChatService } from "../application/chat-service.ts";
@@ -128,6 +129,21 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
 
   app.get("/api/bootstrap", async (request) => {
     return chats.bootstrap(headerValue(request.headers["x-user-id"]));
+  });
+
+  app.get("/api/http-logs", async (request): Promise<HttpLogsResponse> => {
+    const user = await currentUser(chats, request);
+    const query = request.query as Record<string, string | string[] | undefined>;
+    const runId = headerValue(query.runId);
+    const rawLimit = Number(headerValue(query.limit) ?? 50);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
+      : 50;
+    const logs = await chats.listHttpLogs(user.id, {
+      runId: runId && runId.length > 0 ? runId : undefined,
+      limit,
+    });
+    return { logs };
   });
 
   app.post("/api/workspaces", async (request, reply) => {

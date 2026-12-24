@@ -20,6 +20,18 @@ const envSchema = z.object({
   AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(20).default(10),
   ENGINE_WORKER_POLL_MS: z.coerce.number().int().min(10).default(80),
   ENGINE_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(1),
+  COMPACT_THRESHOLD_RATIO: z.coerce.number().min(0.1).max(0.95).default(0.8),
+  COMPACT_RESERVE_TOKENS: z.coerce.number().int().min(0).default(8_192),
+  COMPACT_RETAIN_MESSAGES: z.coerce.number().int().min(0).max(50).default(6),
+  COMPACT_TRIGGER_TOKENS: z.coerce.number().int().min(0).default(0),
+  MEMORY_PROMPT_LIMIT: z.coerce.number().int().min(1).max(50).default(12),
+  MEMORY_PROMPT_MAX_CHARS: z.coerce.number().int().min(200).max(20_000).default(4_000),
+  HTTP_LOG_ENABLED: z
+    .string()
+    .optional()
+    .transform((value) => value === "true" || value === "1"),
+  HTTP_LOG_MAX_BODY_CHARS: z.coerce.number().int().min(256).max(1_000_000).default(65_536),
+  HTTP_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).max(365).default(7),
 });
 
 export interface EngineEnv {
@@ -31,6 +43,15 @@ export interface EngineEnv {
   agentMaxSteps: number;
   workerPollMs: number;
   workerConcurrency: number;
+  compactThresholdRatio: number;
+  compactReserveTokens: number;
+  compactRetainMessages: number;
+  compactTriggerTokens: number;
+  memoryPromptLimit: number;
+  memoryPromptMaxChars: number;
+  httpLogEnabled: boolean;
+  httpLogMaxBodyChars: number;
+  httpLogRetentionDays: number;
 }
 
 export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
@@ -44,5 +65,14 @@ export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
     agentMaxSteps: parsed.AGENT_MAX_STEPS,
     workerPollMs: parsed.ENGINE_WORKER_POLL_MS,
     workerConcurrency: parsed.ENGINE_WORKER_CONCURRENCY,
+    compactThresholdRatio: parsed.COMPACT_THRESHOLD_RATIO,
+    compactReserveTokens: parsed.COMPACT_RESERVE_TOKENS,
+    compactRetainMessages: parsed.COMPACT_RETAIN_MESSAGES,
+    compactTriggerTokens: parsed.COMPACT_TRIGGER_TOKENS,
+    memoryPromptLimit: parsed.MEMORY_PROMPT_LIMIT,
+    memoryPromptMaxChars: parsed.MEMORY_PROMPT_MAX_CHARS,
+    httpLogEnabled: parsed.HTTP_LOG_ENABLED,
+    httpLogMaxBodyChars: parsed.HTTP_LOG_MAX_BODY_CHARS,
+    httpLogRetentionDays: parsed.HTTP_LOG_RETENTION_DAYS,
   };
 }

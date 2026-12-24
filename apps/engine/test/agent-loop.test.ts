@@ -65,6 +65,7 @@ async function run(
   const result = await loop.run({
     runId: "run_test",
     threadId: "thread_test",
+    workspaceId: "ws_test",
     workspacePath: process.cwd(),
     messages: [
       { role: "system", content: "test" },

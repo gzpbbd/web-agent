@@ -5,6 +5,7 @@ import type {
   BootstrapDto,
   ConversationDto,
   EngineModelConfig,
+  HttpLogDto,
   ModelDto,
   RunDto,
   SendMessageResponse,
@@ -147,6 +148,14 @@ export class ChatService {
       }
       throw error;
     }
+  }
+
+  async listHttpLogs(
+    userId: string,
+    options: { runId?: string; limit?: number } = {},
+  ): Promise<HttpLogDto[]> {
+    await this.requireUser(userId);
+    return this.store.listHttpLogs(userId, options);
   }
 
   async sendMessage(

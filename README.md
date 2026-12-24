@@ -4,7 +4,7 @@
 
 旧原型保留在 `archive/web-agent-v0.1` 分支。
 
-设计取舍（会话 URL、主键、事件合并、多模型配置）见 [docs/design-decisions.md](docs/design-decisions.md)。
+文档索引见 [docs/index.md](docs/index.md)（Wiki 形式 + `pnpm docs:check` 校验）；v1 设计取舍见 [docs/design-decisions.md](docs/design-decisions.md)。
 
 ![首页：纯输入框 + 工作区/模型下拉](docs/screenshots/home.png)
 
@@ -26,9 +26,16 @@
 - **对话持久化与流式**：消息、run、工具轨迹、token 用量都在 PostgreSQL；SSE 事件用 `engine_events.id` 作为 id 支持 `Last-Event-ID` 断点续传；流式增量由 `DeltaBatcher` 按 80ms / 256 字符合并落库，避免每个 token 一行；已打开的会话切走再回来会从 `activeRun` 恢复正在生成的回复。
 - **DSH 风格界面**：浅色工作台、侧栏工作区 / 会话、阅读列、圆角输入区、工具调用卡片、Markdown 代码块复制、停止生成、移动端布局。
 
+## v2 实现了什么
+
+- **自动上下文压缩**：每次 run 构造上下文前估算 token 压力，超过 `模型窗口 × 0.8 − 预留` 时把较早的“已回答历史”交给同一模型摘要成检查点（`engine_threads.compaction_summary` + `compacted_through_ordinal`），后续只发送摘要 + 未覆盖消息；压缩时保留最近 6 条原文、不拆散一轮对话、不碰当前输入。详情见 [docs/features/context-compaction.md](docs/features/context-compaction.md)。
+- **长期记忆**：`engine_memories` 按工作区保存稳定事实/偏好；模型通过 `save_memory` / `search_memories` 工具读写，每次 run 前按最近使用时间注入 system prompt（限 12 条 / 4000 字符）。详情见 [docs/features/memory.md](docs/features/memory.md)。
+- **可开关的 HTTP 请求日志**：`HTTP_LOG_ENABLED=true` 时记录发给 LLM 的 URL、脱敏请求头、请求体、响应状态/响应体、耗时到 `infra_http_logs`；有界队列 + 批量异步写入，不阻塞模型调用；`GET /api/http-logs?runId=` 按会话归属查询。详情见 [docs/features/http-request-logs.md](docs/features/http-request-logs.md)。
+- **Wiki 文档体系**：`docs/index.md` 是总索引，文档间用 `[[相对路径|标题]]` 链接，`pnpm docs:check` 校验链接与登记。
+
 ### v1 明确不在范围内
 
-设备接入端（已从当前版本移除）、权限审批、记忆、做梦机制、上下文压缩、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
+设备接入端（已从当前版本移除）、权限审批、做梦机制、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
 
 ## 分层架构
 
@@ -74,6 +81,9 @@
 8. 浏览器或引擎重连时，`Last-Event-ID`（数值等于 `engine_events.id`）让 SSE 只回放更大的事件。
 9. 浏览器 `EventSource` 不能设置自定义请求头，所以只有 SSE 路由额外接受 events URL 上的 `?userId=`（其他接口仍用 `x-user-id`）；它和普通接口一样校验会话归属，避免 Bob 的事件流被当成默认 Alice 而 404。
 10. run 进入终态时，`model_config.apiKey` 会被置空；只保留 baseUrl / model 便于追溯。
+11. **压缩**：每次 run 前按 token 估算检查压力；超过阈值就把较早的已回答历史交给同一模型摘要，写入 `engine_threads`，后续用摘要 + 未覆盖消息构造上下文，并追加 `context.compacted` 事件。
+12. **记忆**：每次 run 前把当前工作区的长期记忆注入 system prompt；模型可调用 `save_memory` / `search_memories` 读写 `engine_memories`。
+13. **请求日志**：`HTTP_LOG_ENABLED=true` 时，OpenAI 适配器捕获请求/响应，经脱敏与截断后由 `HttpLogRecorder` 异步批量写入 `infra_http_logs`。
 
 > 引擎进程只保留当前 run 的 `AbortController`，可恢复数据都在 PostgreSQL。多引擎实例可同时领取不同 run；进程崩溃时 queued run 会保留，running run 的租约恢复尚未实现。
 
@@ -82,13 +92,15 @@
 | 前缀 | 表 | 说明 |
 | --- | --- | --- |
 | `admin_` | `admin_users` | 两个种子账号：Alice、Bob |
-| `admin_` | `admin_models` | 按 `config/providers.json` 种子写入的模型（每用户一份，含 key，仅本地） |
+| `admin_` | `admin_models` | 按 `config/providers.json` 种子写入的模型（每用户一份，含 key、`context_window`） |
 | `admin_` | `admin_workspaces` | 工作区名称 + 本机目录路径 |
 | `admin_` | `admin_conversations` | 会话索引：owner、workspace、model、title、更新时间 |
-| `engine_` | `engine_threads` | 线程与工作区路径快照 |
+| `engine_` | `engine_threads` | 线程与工作区路径快照；`compaction_summary` / `compacted_through_ordinal` 记录压缩检查点 |
 | `engine_` | `engine_runs` | 运行状态、usage、模型配置快照（终态脱敏 apiKey） |
-| `engine_` | `engine_messages` | user / assistant 消息、usage、工具轨迹 meta |
+| `engine_` | `engine_messages` | user / assistant 消息、`ordinal`、usage、工具轨迹 meta |
 | `engine_` | `engine_events` | 流式事件（bigserial id 即 SSE 游标） |
+| `engine_` | `engine_memories` | 长期记忆（按工作区，去重、带 `last_used_at`） |
+| `infra_` | `infra_http_logs` | 可开关的 HTTP 请求日志（脱敏、截断、`kind` 预留扩展） |
 | `infra_` | `infra_schema_migrations` | 迁移记录 |
 
 所有表和列都带有 PostgreSQL `COMMENT`（见 `packages/database/src/migrations/002_comments.sql`），在 Navicat 等客户端的“注释”列可以直接看到每张表、每个字段的用途和关联关系。
@@ -132,10 +144,18 @@ pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 | `AGENT_MAX_STEPS` | `10` | ReAct 循环最大步数 |
 | `MODEL_TIMEOUT_MS` | `180000` | 单次模型请求超时支持 |
 | `ENGINE_WORKER_CONCURRENCY` | `1` | 单引擎进程并发 worker 数 |
+| `COMPACT_THRESHOLD_RATIO` | `0.8` | 上下文压缩触发比例 |
+| `COMPACT_RESERVE_TOKENS` | `8192` | 压缩阈值预留的余量 token |
+| `COMPACT_RETAIN_MESSAGES` | `6` | 压缩时保留的最近已回答消息条数 |
+| `COMPACT_TRIGGER_TOKENS` | `0` | >0 时用绝对阈值覆盖比例公式（调试/测试） |
+| `MEMORY_PROMPT_LIMIT` / `MEMORY_PROMPT_MAX_CHARS` | `12` / `4000` | 注入 system prompt 的记忆条数 / 字符上限 |
+| `HTTP_LOG_ENABLED` | `false` | HTTP 请求日志总开关 |
+| `HTTP_LOG_MAX_BODY_CHARS` | `65536` | 请求体/响应体各自截断上限 |
+| `HTTP_LOG_RETENTION_DAYS` | `7` | 日志保留天数（启动时 + 每 6 小时清理） |
 
 provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `apiKeyEnv` 时对应 provider 会被跳过并打印提示。启动时管理端会 seed：Alice / Bob 两个用户 + 每个用户每个可用模型一行 `admin_models`。修改 `.env` 或 `config/providers.json` 后重启管理端即可同步。
 
-## 工具与安全边界（v1）
+## 工具与安全边界
 
 | 工具 | 参数 | 行为 |
 | --- | --- | --- |
@@ -143,11 +163,15 @@ provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `
 | `write_file` | `path`, `content`, `append?` | 在工作区内写入或追加，自动创建父目录 |
 | `search_files` | `query`, `path?`, `max_results?` | 搜索文件名与文本内容，跳过 `.git` / `node_modules` / `dist` 等目录 |
 | `run_shell` | `command`, `timeout_ms?` | 在当前工作区 cwd 下用系统 shell 执行（Windows 为 cmd.exe），返回退出码与输出 |
+| `save_memory` | `content` | v2：保存一条工作区长期记忆（≤500 字，按工作区去重） |
+| `search_memories` | `query?`, `limit?` | v2：关键词检索工作区长期记忆，返回最近使用的条目 |
 
 - 文件工具会拒绝解析后跳出工作区目录的路径（`../` 等）。
 - **v1 没有权限审批**（按需求暂不做），因此 `write_file` / `run_shell` 会直接执行；`run_shell` 只在指定的工作区目录下运行，但不是安全沙箱，请只指向你信任的目录。
 - 工具调用结果（前 500 字符预览）与工具轨迹会随 assistant 消息持久化到 `meta`，页面显示可展开卡片。
 - 每个模型配置的快照存在本次 run 上，所以同一会话下一轮可以切换模型，无需改代码；run 终态后快照里的 apiKey 会被置空。
+- 记忆按工作区隔离，不要保存密码/令牌等敏感凭据。
+- 开启 `HTTP_LOG_ENABLED` 后，`infra_http_logs` 会保存提示词与响应原文（请求头已脱敏），请按敏感数据管理。
 
 ## 验证
 
@@ -155,19 +179,23 @@ provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `
 
 ```powershell
 pnpm typecheck       # 所有包的 tsc / vue-tsc
-pnpm test            # 引擎单元测试：ReAct 循环、工具、OpenAI 适配器（不调用真实模型）
-pnpm test:smoke      # API 端到端：真实 DeepSeek 模型 + 真实工具调用（会消耗 token）
+pnpm docs:check      # Wiki 文档链接与 index.md 登记检查
+pnpm test            # docs:check + 引擎/前端单元测试（不调用真实模型）
+pnpm test:smoke      # API 端到端：真实模型 + 工具 + 压缩/记忆/HTTP 日志（会消耗 token）
 pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 token；需要 Python + Playwright）
 ```
 
 最近一次验证结果：
 
 - `pnpm typecheck`：5 个包全部通过
-- `pnpm test`：**22/22**（ReAct 循环 5 项、工具 6 项、OpenAI 适配器 3 项、DeltaBatcher 5 项、URL 路由 3 项）
-- `pnpm test:smoke`：**13/13**，真实模型 + 真实工具调用：
-  - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步（含模型思考），usage ≈ 3459 tokens
-  - DeepSeek run 2：`search_files → run_shell`，验证文件名搜索与 shell 输出，usage ≈ 4056 tokens
-  - GLM run：`glm-5.2` 通过 Coding Plan 的 OpenAI 兼容端点完成一次回答（usage ≈ 907 tokens）
+- `pnpm docs:check`：5 个文档全部登记、Wiki 链接可解析
+- `pnpm test`：**39/39**（引擎 36：ReAct 5、工具 6、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3；前端路由 3）
+- `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
+  - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
+  - DeepSeek run 2：`search_files → run_shell`，并触发 `context.compacted` 检查点事件
+  - GLM run：`glm-5.2` 通过 Coding Plan 的 OpenAI 兼容端点完成一次回答
+  - 记忆：新会话调用 `save_memory` 保存“最喜欢乌龙茶”，另一个新会话成功召回
+  - HTTP 日志：`GET /api/http-logs?runId=` 返回日志，`Authorization: [redacted]`，Bob 读不到 Alice 的日志
   - 工作区按已存在路径创建（名称取文件夹名）、PATCH 改名、不存在的路径被拒绝
   - SSE `Last-Event-ID` 重放、EventSource 无自定义 header 时用 `?userId=` 鉴权、用户隔离、apiKey 不出现在响应中
   - 流式事件合并生效：每个 run 只落 1–2 条 `message.delta`（合并前是每个 token 一条）
@@ -192,12 +220,14 @@ web-agent/
 │  │  ├─ infrastructure/ admin-store.ts · engine-client.ts · model-catalog.ts
 │  │  └─ env.ts · index.ts
 │  ├─ engine/src/
-│  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts
+│  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts · compaction.ts
 │  │  ├─ application/   run-worker.ts · thread-service.ts · delta-batcher.ts
-│  │  ├─ infrastructure/ models/openai.ts · persistence/store.ts · tools/builtin.ts
+│  │  ├─ infrastructure/ models/openai.ts · persistence/store.ts · tools/builtin.ts ·
+│  │  │                 tools/memory.ts · logging/http-log.ts
 │  │  ├─ http/          server.ts
 │  │  ├─ env.ts · index.ts
-│  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher
+│  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher ·
+│  │                    compaction · http-log · memory-tools
 │  └─ web/src/
 │     ├─ api/client.ts · stores/chat.ts · lib/routing.ts
 │     ├─ test/          routing.test.ts
@@ -207,16 +237,17 @@ web-agent/
 ├─ packages/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
-├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）
-└─ docs/                 design-decisions.md · screenshots/home.png · chat.png
+├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）· docs-check.mjs
+└─ docs/                 index.md（Wiki 索引）· design-decisions.md · features/*.md · screenshots/
 ```
 
 ## 下一步
 
 1. 真正的账号登录 / 角色权限（当前只有两个种子用户 + 前端选择器）
 2. 工具权限审批（危险操作确认）
-3. 上下文压缩、记忆、做梦机制
+3. 做梦机制、记忆自动抽取（Codex 式两阶段）与记忆管理 UI
 4. MCP / Skill / 插件
 5. 设备接入端与远程工具执行
 6. 多实例运行租约、生产部署
 7. 页面内模型管理（增删 provider / key，当前先通过 config + .env 配置）
+8. HTTP 请求日志的前端查看面板、手动 `/compact` 命令

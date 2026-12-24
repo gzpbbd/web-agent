@@ -55,6 +55,8 @@ export interface ThreadRecord {
   workspaceId: string;
   workspaceName: string;
   workspacePath: string;
+  compactionSummary: string | null;
+  compactedThroughOrdinal: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -76,6 +78,8 @@ interface ThreadRow {
   workspace_id: string;
   workspace_name: string;
   workspace_path: string;
+  compaction_summary: string | null;
+  compacted_through_ordinal: string | number;
   created_at: Date;
   updated_at: Date;
 }
@@ -94,12 +98,33 @@ interface RunRow {
 
 interface MessageRow {
   id: string;
+  ordinal: string;
   role: "user" | "assistant";
   content: string;
   run_id: string | null;
   usage: TokenUsage | null;
   meta: AssistantMeta | null;
   created_at: Date;
+}
+
+export interface MemoryRecord {
+  id: string;
+  workspaceId: string;
+  content: string;
+  sourceRunId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+}
+
+interface MemoryRow {
+  id: string;
+  workspace_id: string;
+  content: string;
+  source_run_id: string | null;
+  created_at: Date;
+  updated_at: Date;
+  last_used_at: Date | null;
 }
 
 function iso(value: Date | string): string {
@@ -116,6 +141,8 @@ function toThreadRecord(row: ThreadRow): ThreadRecord {
     workspaceId: row.workspace_id,
     workspaceName: row.workspace_name,
     workspacePath: row.workspace_path,
+    compactionSummary: row.compaction_summary ?? null,
+    compactedThroughOrdinal: Number(row.compacted_through_ordinal ?? 0),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -152,12 +179,25 @@ export function toRunDto(row: RunRow): RunDto {
 function toMessageDto(row: MessageRow): MessageDto {
   return {
     id: row.id,
+    ordinal: Number(row.ordinal),
     role: row.role,
     content: row.content,
     runId: row.run_id,
     createdAt: iso(row.created_at),
     usage: row.usage,
     meta: row.meta,
+  };
+}
+
+function toMemoryRecord(row: MemoryRow): MemoryRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    content: row.content,
+    sourceRunId: row.source_run_id,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+    lastUsedAt: isoOrNull(row.last_used_at),
   };
 }
 
@@ -236,13 +276,29 @@ export class EngineStore {
 
   async listMessages(threadId: string): Promise<MessageDto[]> {
     const result = await this.pool.query<MessageRow>(
-      `SELECT id, role, content, run_id, usage, meta, created_at
+      `SELECT id, ordinal, role, content, run_id, usage, meta, created_at
        FROM engine_messages
        WHERE thread_id = $1
        ORDER BY ordinal ASC`,
       [threadId],
     );
     return result.rows.map(toMessageDto);
+  }
+
+  /** Persists a compaction checkpoint: the summary and the last ordinal it covers. */
+  async updateThreadCompaction(
+    threadId: string,
+    summary: string,
+    throughOrdinal: number,
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE engine_threads
+       SET compaction_summary = $2,
+           compacted_through_ordinal = $3,
+           updated_at = now()
+       WHERE id = $1`,
+      [threadId, summary, throughOrdinal],
+    );
   }
 
   private async insertAssistantMessage(
@@ -581,6 +637,87 @@ export class EngineStore {
         type: row.type,
       } as RunEvent,
     }));
+  }
+
+  /* ------------------------------ memories -------------------------- */
+
+  async saveMemory(
+    workspaceId: string,
+    content: string,
+    sourceRunId: string | null,
+  ): Promise<MemoryRecord & { created: boolean }> {
+    const result = await this.pool.query<MemoryRow & { inserted: boolean }>(
+      `INSERT INTO engine_memories (id, workspace_id, content, source_run_id)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (workspace_id, content) DO UPDATE
+       SET updated_at = now(),
+           source_run_id = COALESCE(EXCLUDED.source_run_id, engine_memories.source_run_id)
+       RETURNING *, (xmax = 0) AS inserted`,
+      [randomUUID(), workspaceId, content, sourceRunId],
+    );
+    const row = result.rows[0]!;
+    return { ...toMemoryRecord(row), created: Boolean(row.inserted) };
+  }
+
+  async searchMemories(
+    workspaceId: string,
+    query: string,
+    limit = 5,
+  ): Promise<MemoryRecord[]> {
+    const trimmed = query.trim();
+    const result = trimmed
+      ? await this.pool.query<MemoryRow>(
+          `SELECT * FROM engine_memories
+           WHERE workspace_id = $1 AND content ILIKE $2 ESCAPE '\\'
+           ORDER BY COALESCE(last_used_at, updated_at) DESC, updated_at DESC
+           LIMIT $3`,
+          [workspaceId, `%${trimmed.replace(/[\\%_]/g, (char) => `\\${char}`)}%`, limit],
+        )
+      : await this.pool.query<MemoryRow>(
+          `SELECT * FROM engine_memories
+           WHERE workspace_id = $1
+           ORDER BY COALESCE(last_used_at, updated_at) DESC, updated_at DESC
+           LIMIT $2`,
+          [workspaceId, limit],
+        );
+    await this.touchMemories(result.rows);
+    return result.rows.map(toMemoryRecord);
+  }
+
+  /**
+   * Loads the workspace memories injected into the system prompt. The result
+   * is bounded by both count and characters so it cannot crowd out the task.
+   */
+  async listMemoriesForPrompt(
+    workspaceId: string,
+    limit = 12,
+    maxChars = 4000,
+  ): Promise<string[]> {
+    const result = await this.pool.query<MemoryRow>(
+      `SELECT * FROM engine_memories
+       WHERE workspace_id = $1
+       ORDER BY COALESCE(last_used_at, updated_at) DESC, updated_at DESC
+       LIMIT $2`,
+      [workspaceId, limit],
+    );
+    const picked: MemoryRow[] = [];
+    let used = 0;
+    for (const row of result.rows) {
+      const cost = row.content.length + 3;
+      if (used + cost > maxChars) break;
+      picked.push(row);
+      used += cost;
+    }
+    await this.touchMemories(picked);
+    return picked.map((row) => row.content);
+  }
+
+  private async touchMemories(rows: readonly MemoryRow[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.pool.query(
+      "UPDATE engine_memories SET last_used_at = now() WHERE id = ANY($1::text[])",
+      [rows.map((row) => row.id)],
+    );
   }
 }
 

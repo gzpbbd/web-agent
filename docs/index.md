@@ -1,0 +1,22 @@
+# web-agent 文档索引
+
+本目录采用 Wiki 形式组织：文档是 Markdown 文件，可以放在子文件夹中；文档之间用
+`[[相对路径|显示名]]` 链接（路径相对于 `docs/`）。根目录的 `index.md` 是总索引，
+实现或修改重要功能时同步更新这里。
+
+校验：`pnpm docs:check`（检查所有 Wiki 链接可解析、所有文档都已登记在本页）。
+
+| 文档 | 位置 | 概要 |
+| --- | --- | --- |
+| [[design-decisions.md|设计取舍]] | `design-decisions.md` | v1 的关键决策：会话 URL、主键、基础字段、事件合并、多模型配置复用 |
+| [[features/context-compaction.md|上下文压缩]] | `features/context-compaction.md` | 长对话自动压缩：阈值、摘要检查点、保留近期消息、`context.compacted` 事件 |
+| [[features/memory.md|长期记忆]] | `features/memory.md` | `save_memory` / `search_memories` 工具与每次运行前的系统提示注入 |
+| [[features/http-request-logs.md|HTTP 请求日志]] | `features/http-request-logs.md` | 可开关的 LLM 请求/响应落库：脱敏、截断、异步批量写入、保留策略 |
+
+## 约定
+
+- 文件名使用 kebab-case，放在 `docs/` 下的子目录中（如 `features/`）。
+- 文档间链接统一写 `[[<相对 docs/ 的路径>|<标题>]]`，例如 `[[features/memory.md|长期记忆]]`。
+- 新增文档后必须在本页登记，`pnpm docs:check` 会失败如果遗漏。
+- 图片放在 `docs/screenshots/`，不参与 Wiki 链接检查。
+- 文档描述“为什么这样做、数据怎么流动、如何验证”，而不是逐行解释代码。

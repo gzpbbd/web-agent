@@ -1,6 +1,7 @@
 import type {
   ConversationDto,
   EngineModelConfig,
+  HttpLogDto,
   ModelDto,
   UserDto,
   WorkspaceDto,
@@ -26,6 +27,7 @@ interface ModelRow {
   base_url: string;
   api_key: string;
   model: string;
+  context_window: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -70,6 +72,7 @@ function toModelDto(row: ModelRow): ModelDto {
     name: row.name,
     baseUrl: row.base_url,
     model: row.model,
+    contextWindow: row.context_window,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -82,6 +85,45 @@ function toModelConfig(row: ModelRow): EngineModelConfig {
     baseUrl: row.base_url,
     apiKey: row.api_key,
     model: row.model,
+    contextWindow: row.context_window,
+  };
+}
+
+interface HttpLogRow {
+  id: string;
+  kind: string;
+  run_id: string | null;
+  thread_id: string | null;
+  method: string;
+  url: string;
+  request_headers: Record<string, string>;
+  request_body: string | null;
+  response_status: number | null;
+  response_headers: Record<string, string> | null;
+  response_body: string | null;
+  duration_ms: number | null;
+  truncated: boolean;
+  error: string | null;
+  created_at: Date;
+}
+
+function toHttpLogDto(row: HttpLogRow): HttpLogDto {
+  return {
+    id: Number(row.id),
+    kind: row.kind,
+    runId: row.run_id,
+    threadId: row.thread_id,
+    method: row.method,
+    url: row.url,
+    requestHeaders: row.request_headers,
+    requestBody: row.request_body,
+    responseStatus: row.response_status,
+    responseHeaders: row.response_headers,
+    responseBody: row.response_body,
+    durationMs: row.duration_ms,
+    truncated: row.truncated,
+    error: row.error,
+    createdAt: iso(row.created_at),
   };
 }
 
@@ -160,17 +202,27 @@ export class AdminStore {
     baseUrl: string;
     apiKey: string;
     model: string;
+    contextWindow: number;
   }): Promise<void> {
     await this.pool.query(
-      `INSERT INTO admin_models (id, user_id, name, base_url, api_key, model)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO admin_models (id, user_id, name, base_url, api_key, model, context_window)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (id) DO UPDATE
        SET name = EXCLUDED.name,
            base_url = EXCLUDED.base_url,
            api_key = EXCLUDED.api_key,
            model = EXCLUDED.model,
+           context_window = EXCLUDED.context_window,
            updated_at = now()`,
-      [input.id, input.userId, input.name, input.baseUrl, input.apiKey, input.model],
+      [
+        input.id,
+        input.userId,
+        input.name,
+        input.baseUrl,
+        input.apiKey,
+        input.model,
+        input.contextWindow,
+      ],
     );
   }
 
@@ -300,5 +352,32 @@ export class AdminStore {
       [conversationId, userId, updates.title ?? null, updates.modelId ?? null],
     );
     return this.getConversation(userId, conversationId);
+  }
+
+  /* ----------------------------- http logs -------------------------- */
+
+  /**
+   * Reads the switchable HTTP request log for conversations owned by `userId`.
+   * `infra_http_logs` is shared infrastructure, so ownership is enforced by
+   * joining the conversation index instead of trusting run/thread ids.
+   */
+  async listHttpLogs(
+    userId: string,
+    options: { runId?: string; limit?: number } = {},
+  ): Promise<HttpLogDto[]> {
+    const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+    const result = await this.pool.query<HttpLogRow>(
+      `SELECT l.id, l.kind, l.run_id, l.thread_id, l.method, l.url,
+              l.request_headers, l.request_body, l.response_status, l.response_headers,
+              l.response_body, l.duration_ms, l.truncated, l.error, l.created_at
+       FROM infra_http_logs l
+       JOIN admin_conversations c ON c.id = l.thread_id
+       WHERE c.user_id = $1
+         AND ($2::text IS NULL OR l.run_id = $2)
+       ORDER BY l.id DESC
+       LIMIT $3`,
+      [userId, options.runId ?? null, limit],
+    );
+    return result.rows.map(toHttpLogDto);
   }
 }

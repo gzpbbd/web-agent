@@ -12,12 +12,19 @@ import {
   normalizeUsage,
   type RawUsage,
 } from "./usage.ts";
+import { redactHeaders, truncateBody, type HttpLogRecorder } from "../logging/http-log.ts";
 
 export interface OpenAICompatibleOptions {
   baseUrl: string;
   apiKey: string;
   model: string;
   timeoutMs: number;
+  /** When set, captures one request/response pair into infra_http_logs. */
+  httpLog?: {
+    recorder: HttpLogRecorder;
+    runId: string;
+    threadId: string;
+  };
 }
 
 interface OpenAIDeltaToolCall {
@@ -60,6 +67,7 @@ function toOpenAIMessage(message: ModelMessage): Record<string, unknown> {
 
 async function* readLines(
   body: ReadableStream<Uint8Array>,
+  onText?: (text: string) => void,
 ): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -68,7 +76,9 @@ async function* readLines(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      const text = decoder.decode(value, { stream: true });
+      buffer += text;
+      if (text) onText?.(text);
       let newline: number;
       while ((newline = buffer.indexOf("\n")) >= 0) {
         let line = buffer.slice(0, newline);
@@ -77,7 +87,9 @@ async function* readLines(
         yield line;
       }
     }
-    buffer += decoder.decode();
+    const tail = decoder.decode();
+    buffer += tail;
+    if (tail) onText?.(tail);
     if (buffer.trim()) yield buffer.replace(/\r$/, "");
   } finally {
     reader.releaseLock();
@@ -114,26 +126,60 @@ export class OpenAICompatibleProvider implements ModelProvider {
       payload.tool_choice = "auto";
     }
 
+    const url = `${this.options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const requestHeaders: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "text/event-stream",
+      ...(this.options.apiKey ? { authorization: `Bearer ${this.options.apiKey}` } : {}),
+    };
+    const requestBody = JSON.stringify(payload);
+    const httpLog = this.options.httpLog;
+    const startedAt = Date.now();
+    let responseStatus: number | null = null;
+    let responseHeaders: Record<string, string> | null = null;
+    let responseText = "";
+    let responseTruncated = false;
+    let logError: string | null = null;
+
+    const appendResponseText = (chunk: string): void => {
+      if (!httpLog) return;
+      const room = httpLog.recorder.bodyLimit - responseText.length;
+      if (room > 0) responseText += chunk.slice(0, room);
+      if (chunk.length > room) responseTruncated = true;
+    };
+    const recordHttpLog = (): void => {
+      if (!httpLog) return;
+      const body = truncateBody(requestBody, httpLog.recorder.bodyLimit);
+      httpLog.recorder.record({
+        kind: "llm",
+        runId: httpLog.runId,
+        threadId: httpLog.threadId,
+        method: "POST",
+        url,
+        requestHeaders: redactHeaders(requestHeaders),
+        requestBody: body.text,
+        responseStatus,
+        responseHeaders,
+        responseBody: responseText.length > 0 ? responseText : null,
+        durationMs: Date.now() - startedAt,
+        truncated: body.truncated || responseTruncated,
+        error: logError,
+      });
+    };
+
     const timeout = AbortSignal.timeout(this.options.timeoutMs);
     const signal = AbortSignal.any([request.signal, timeout]);
     let response: Response;
     try {
-      response = await fetch(
-        `${this.options.baseUrl.replace(/\/+$/, "")}/chat/completions`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "text/event-stream",
-            ...(this.options.apiKey
-              ? { authorization: `Bearer ${this.options.apiKey}` }
-              : {}),
-          },
-          body: JSON.stringify(payload),
-          signal,
-        },
-      );
+      response = await fetch(url, {
+        method: "POST",
+        headers: requestHeaders,
+        body: requestBody,
+        signal,
+      });
     } catch (error) {
+      logError = error instanceof Error ? error.message : String(error);
+      recordHttpLog();
       if (request.signal.aborted) throw new DOMException("Aborted", "AbortError");
       if (timeout.aborted) {
         throw new Error(`模型请求超时（${this.options.timeoutMs}ms）`);
@@ -141,13 +187,23 @@ export class OpenAICompatibleProvider implements ModelProvider {
       throw error;
     }
 
+    responseStatus = response.status;
+    if (httpLog) {
+      responseHeaders = redactHeaders(Object.fromEntries(response.headers.entries()));
+    }
+
     if (!response.ok) {
       const body = await response.text().catch(() => "");
+      appendResponseText(body);
+      logError = `模型服务返回 ${response.status}`;
+      recordHttpLog();
       throw new Error(
         `模型服务返回 ${response.status}: ${body.replace(/\s+/g, " ").slice(0, 300)}`,
       );
     }
     if (!response.body) {
+      logError = "模型服务没有返回流式响应体";
+      recordHttpLog();
       throw new Error("模型服务没有返回流式响应体");
     }
 
@@ -160,7 +216,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     let finishReason: string | undefined;
 
     try {
-      for await (const line of readLines(response.body)) {
+      for await (const line of readLines(response.body, httpLog ? appendResponseText : undefined)) {
         const trimmed = line.trim();
         if (!trimmed.startsWith("data:")) continue;
         const data = trimmed.slice(5).trim();
@@ -199,11 +255,14 @@ export class OpenAICompatibleProvider implements ModelProvider {
         }
       }
     } catch (error) {
+      logError = error instanceof Error ? error.message : String(error);
       if (request.signal.aborted) throw new DOMException("Aborted", "AbortError");
       if (timeout.aborted) {
         throw new Error(`模型请求超时（${this.options.timeoutMs}ms）`);
       }
       throw error;
+    } finally {
+      recordHttpLog();
     }
 
     for (const call of [...accumulated.entries()]

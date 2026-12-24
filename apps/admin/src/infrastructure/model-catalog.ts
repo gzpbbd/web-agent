@@ -12,6 +12,7 @@ const DEFAULT_CATALOG_FILE = path.join(ROOT, "config", "providers.json");
 const catalogModelSchema = z.object({
   id: z.string().trim().min(1),
   name: z.string().trim().min(1),
+  contextWindow: z.coerce.number().int().positive().optional(),
 });
 
 const catalogProviderSchema = z.object({
@@ -33,6 +34,7 @@ const catalogSchema = z.object({
 export interface CatalogModel {
   id: string;
   name: string;
+  contextWindow?: number;
 }
 
 export interface CatalogProvider {

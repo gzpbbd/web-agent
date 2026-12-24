@@ -6,6 +6,8 @@ import { ToolRegistry } from "./domain/tools.ts";
 import { createModelProvider } from "./infrastructure/models/index.ts";
 import { EngineStore } from "./infrastructure/persistence/store.ts";
 import { buildBuiltinTools } from "./infrastructure/tools/builtin.ts";
+import { buildMemoryTools } from "./infrastructure/tools/memory.ts";
+import { HttpLogRecorder } from "./infrastructure/logging/http-log.ts";
 import { buildEngineServer } from "./http/server.ts";
 
 const env = loadEngineEnv();
@@ -16,26 +18,53 @@ const pool = createPool(env.databaseUrl, {
 
 await migrate(pool, { logger: (line) => console.log(`[engine][db] ${line}`) });
 
-const tools = new ToolRegistry(buildBuiltinTools());
 const store = new EngineStore(pool);
+const httpLog = new HttpLogRecorder({
+  pool,
+  enabled: env.httpLogEnabled,
+  maxBodyChars: env.httpLogMaxBodyChars,
+});
+const tools = new ToolRegistry([...buildBuiltinTools(), ...buildMemoryTools(store)]);
 const worker = new RunWorker({
   store,
   tools,
-  providerFactory: (config) => createModelProvider(config, env.modelTimeoutMs),
+  providerFactory: (config, context) =>
+    createModelProvider(config, env.modelTimeoutMs, { ...context, httpLog }),
   maxSteps: env.agentMaxSteps,
   pollMs: env.workerPollMs,
   concurrency: env.workerConcurrency,
+  compaction: {
+    thresholdRatio: env.compactThresholdRatio,
+    reserveTokens: env.compactReserveTokens,
+    retainMessages: env.compactRetainMessages,
+    triggerTokens: env.compactTriggerTokens,
+  },
+  memory: {
+    promptLimit: env.memoryPromptLimit,
+    promptMaxChars: env.memoryPromptMaxChars,
+  },
 });
 const threadService = new ThreadService(store, worker);
 const app = await buildEngineServer({ env, store, threadService });
 
 worker.start();
 await app.listen({ host: env.host, port: env.port });
+
+if (env.httpLogEnabled) {
+  const prune = () =>
+    httpLog.prune(env.httpLogRetentionDays).catch((error) => {
+      console.error("[engine] http log prune failed:", error);
+    });
+  void prune();
+  const pruneTimer = setInterval(() => void prune(), 6 * 60 * 60 * 1000);
+  pruneTimer.unref?.();
+}
+
 console.log(
   `[engine] listening on http://${env.host}:${env.port} · tools=${tools
     .list()
     .map((tool) => tool.name)
-    .join(", ")} · maxSteps=${env.agentMaxSteps}`,
+    .join(", ")} · maxSteps=${env.agentMaxSteps} · httpLog=${env.httpLogEnabled ? "on" : "off"}`,
 );
 
 let shuttingDown = false;
@@ -44,6 +73,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   console.log(`[engine] ${signal} received, shutting down...`);
   await worker.stop().catch(() => undefined);
+  await httpLog.close().catch(() => undefined);
   await app.close().catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);

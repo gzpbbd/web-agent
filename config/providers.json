@@ -6,7 +6,7 @@
       "baseUrl": "https://api.deepseek.com",
       "apiKeyEnv": "DEEPSEEK_API_KEY",
       "models": [
-        { "id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash" }
+        { "id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash", "contextWindow": 128000 }
       ]
     },
     {
@@ -15,7 +15,7 @@
       "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
       "apiKeyEnv": "GLM_API_KEY",
       "models": [
-        { "id": "glm-5.2", "name": "GLM-5.2" }
+        { "id": "glm-5.2", "name": "GLM-5.2", "contextWindow": 1000000 }
       ]
     }
   ]

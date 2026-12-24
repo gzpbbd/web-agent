@@ -98,3 +98,9 @@
 | 事件存储 | 合并 delta，单表 | 事件量级再涨 10 倍，或需要长期审计 |
 | 模型配置 | provider catalog + 手写 OpenAI 适配器 | 需要多协议、OAuth、自动模型发现 |
 | 终态 key | 置空 | 需要按历史 key 复现请求（不建议） |
+
+## 8. v2 相关文档
+
+- [[features/context-compaction.md|上下文压缩]]：自动摘要旧历史、检查点与 `context.compacted` 事件
+- [[features/memory.md|长期记忆]]：`save_memory` / `search_memories` 工具与系统提示注入
+- [[features/http-request-logs.md|HTTP 请求日志]]：可开关、脱敏、异步批量的请求/响应落库

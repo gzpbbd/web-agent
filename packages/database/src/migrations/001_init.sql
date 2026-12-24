@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS admin_models (
     base_url    text NOT NULL,
     api_key     text NOT NULL,
     model       text NOT NULL,
+    context_window integer NOT NULL DEFAULT 128000,
     created_at  timestamptz NOT NULL DEFAULT now(),
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
@@ -68,6 +69,9 @@ CREATE TABLE IF NOT EXISTS engine_threads (
     workspace_id    text NOT NULL,
     workspace_name  text NOT NULL,
     workspace_path  text NOT NULL,
+    -- 上下文压缩：旧消息的摘要，以及已经被摘要覆盖到的最大 message.ordinal。
+    compaction_summary          text,
+    compacted_through_ordinal   bigint NOT NULL DEFAULT 0,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -123,3 +127,53 @@ CREATE TABLE IF NOT EXISTS engine_events (
 
 CREATE INDEX IF NOT EXISTS engine_events_run_id_idx
     ON engine_events (run_id, id);
+
+-- 长期记忆：按工作区保存的事实/偏好，模型通过 save_memory / search_memories 工具读写，
+-- 每次运行前按最近使用时间注入系统提示。
+CREATE TABLE IF NOT EXISTS engine_memories (
+    id             text PRIMARY KEY,
+    workspace_id   text NOT NULL,
+    content        text NOT NULL,
+    source_run_id  text REFERENCES engine_runs(id) ON DELETE SET NULL,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    last_used_at   timestamptz
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS engine_memories_workspace_content_idx
+    ON engine_memories (workspace_id, content);
+
+CREATE INDEX IF NOT EXISTS engine_memories_workspace_updated_idx
+    ON engine_memories (workspace_id, updated_at DESC);
+
+-- ----------------------------- 基础设施 infra_* -------------------------------
+
+-- 可开关的 HTTP 请求日志。默认只记录 LLM 调用（kind = 'llm'），
+-- 表结构保持通用，后续可扩展到其它 HTTP 请求。run_id / thread_id 不设外键，
+-- 这样运行记录被删除后日志仍可按保留策略保留。
+CREATE TABLE IF NOT EXISTS infra_http_logs (
+    id                bigserial PRIMARY KEY,
+    kind              text NOT NULL DEFAULT 'llm',
+    run_id            text,
+    thread_id         text,
+    method            text NOT NULL,
+    url               text NOT NULL,
+    request_headers   jsonb NOT NULL DEFAULT '{}'::jsonb,
+    request_body      text,
+    response_status   integer,
+    response_headers  jsonb,
+    response_body     text,
+    duration_ms       integer,
+    truncated         boolean NOT NULL DEFAULT false,
+    error             text,
+    created_at        timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS infra_http_logs_run_idx
+    ON infra_http_logs (run_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS infra_http_logs_thread_idx
+    ON infra_http_logs (thread_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS infra_http_logs_created_idx
+    ON infra_http_logs (created_at);

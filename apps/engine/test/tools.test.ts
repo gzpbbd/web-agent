@@ -13,6 +13,7 @@ function context(overrides: Partial<ToolContext> = {}): ToolContext {
   return {
     runId: "run_test",
     threadId: "thread_test",
+    workspaceId: "ws_test",
     workspacePath: workspace,
     signal: new AbortController().signal,
     ...overrides,

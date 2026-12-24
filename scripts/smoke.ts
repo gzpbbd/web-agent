@@ -11,6 +11,8 @@ import path from "node:path";
 import type {
   BootstrapDto,
   ConversationDto,
+  HttpLogDto,
+  HttpLogsResponse,
   RunEvent,
   SendMessageResponse,
   ThreadMessagesDto,
@@ -155,6 +157,23 @@ function toolEvents(frames: SseFrame[]): Array<Extract<RunEvent, { type: "tool.f
   );
 }
 
+async function waitForHttpLogs(
+  client: AdminClient,
+  runId: string,
+  timeoutMs = 3000,
+): Promise<HttpLogDto[]> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { logs } = await client.json<HttpLogsResponse>(
+      "GET",
+      `/api/http-logs?runId=${encodeURIComponent(runId)}`,
+    );
+    if (logs.length > 0) return logs;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return [];
+}
+
 function printRunDiagnostics(frames: SseFrame[]): void {
   const types = new Map<string, number>();
   for (const frame of frames) types.set(frame.event.type, (types.get(frame.event.type) ?? 0) + 1);
@@ -195,10 +214,12 @@ async function main(): Promise<void> {
   assert.ok(aliceModel, "Alice should have a deepseek-flash model config");
   assert.match(aliceModel.name, /DeepSeek/i);
   assert.match(aliceModel.name, /Flash/i);
+  assert.ok(aliceModel.contextWindow >= 32_000, "model should expose its context window");
   assert.equal("apiKey" in aliceModel, false, "model API must never leak apiKey");
   const glmModel = boot.models.find((model) => model.model === "glm-5.2");
   assert.ok(glmModel, "Alice should have a glm-5.2 model config");
   assert.match(glmModel.name, /GLM/i);
+  assert.ok(glmModel.contextWindow >= 32_000, "GLM model should expose its context window");
   assert.equal("apiKey" in glmModel, false, "model API must never leak apiKey");
   const rawBoot = await (await alice.request("GET", "/api/bootstrap")).text();
   assert.equal(rawBoot.includes("apiKey"), false, "bootstrap JSON must not contain apiKey");
@@ -333,6 +354,31 @@ async function main(): Promise<void> {
     assert.equal(history1.activeRun, null);
     ok("messages, usage and tool trace persisted", `steps=${assistant1.meta?.steps}`);
 
+    if (process.env.EXPECT_HTTP_LOG === "1") {
+      const logs = await waitForHttpLogs(alice, sent1.runId);
+      assert.ok(logs.length >= 1, "HTTP log should be stored for the run");
+      const log = logs[0]!;
+      assert.equal(log.kind, "llm");
+      assert.equal(log.method, "POST");
+      assert.match(log.url, /\/chat\/completions$/);
+      assert.match(log.requestBody ?? "", /"stream":true/);
+      assert.equal(log.responseStatus, 200);
+      assert.match(log.responseBody ?? "", /data:/);
+      const authorizationKey = Object.keys(log.requestHeaders).find(
+        (key) => key.toLowerCase() === "authorization",
+      );
+      assert.ok(authorizationKey, "request headers should include authorization");
+      assert.equal(log.requestHeaders[authorizationKey!], "[redacted]");
+      const bobLogs = await bob.json<HttpLogsResponse>(
+        "GET",
+        `/api/http-logs?runId=${encodeURIComponent(sent1.runId)}`,
+      );
+      assert.equal(bobLogs.logs.length, 0, "Bob must not read Alice's HTTP logs");
+      ok("HTTP request log stored (redacted Authorization, user-scoped API)");
+    } else {
+      console.log("  SKIP HTTP log assertions (set EXPECT_HTTP_LOG=1 with HTTP_LOG_ENABLED=true)");
+    }
+
     const firstFrame = frames1[0]!;
     const replay = await collectRun(alice, conversation.id, sent1.runId, {
       lastEventId: firstFrame.id,
@@ -401,6 +447,14 @@ async function main(): Promise<void> {
       `${finished2.map((event) => event.name).join(" → ")}`,
     );
 
+    if (process.env.EXPECT_COMPACTION === "1") {
+      assert.ok(
+        frames2.some((frame) => frame.event.type === "context.compacted"),
+        "run 2 should emit context.compacted when compaction is forced",
+      );
+      ok("context compaction emitted a checkpoint event");
+    }
+
     /* -------- real GLM run: provider catalog + OpenAI-compatible endpoint -- */
     console.log("  … calling real GLM model (glm-5.2)");
     const glmConversation = await alice.json<{ conversation: ConversationDto }>(
@@ -425,6 +479,61 @@ async function main(): Promise<void> {
     const glmAnswer = textOf(glmFrames).trim();
     assert.ok(glmAnswer.length > 0, "GLM run should stream a non-empty answer");
     ok("REAL GLM provider: glm-5.2 via OpenAI-compatible endpoint", glmAnswer.slice(0, 40));
+
+    /* -------- long-term memory: save_memory → new conversation recall -------- */
+    console.log("  … calling real DeepSeek model (memory: save_memory)");
+    const memoryConversation = await alice.json<{ conversation: ConversationDto }>(
+      "POST",
+      "/api/conversations",
+      { workspaceId: workspace.id, modelId: aliceModel.id },
+      201,
+    );
+    const memorySent = await alice.json<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${memoryConversation.conversation.id}/runs`,
+      {
+        content: "请调用 save_memory 工具记住：我最喜欢的饮料是乌龙茶。保存成功后只回复“已记住”。",
+        modelId: aliceModel.id,
+      },
+    );
+    const memoryFrames = await collectRun(
+      alice,
+      memoryConversation.conversation.id,
+      memorySent.runId,
+    );
+    assertIds(memoryFrames);
+    assert.equal(memoryFrames.at(-1)!.event.type, "run.completed", "memory save run should complete");
+    assert.ok(
+      toolEvents(memoryFrames).some((event) => event.name === "save_memory" && event.ok),
+      "save_memory should be called and succeed",
+    );
+    ok("REAL memory: save_memory tool stored a workspace memory");
+
+    console.log("  … calling real DeepSeek model (memory: recall in a new conversation)");
+    const recallConversation = await alice.json<{ conversation: ConversationDto }>(
+      "POST",
+      "/api/conversations",
+      { workspaceId: workspace.id, modelId: aliceModel.id },
+      201,
+    );
+    const recallSent = await alice.json<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${recallConversation.conversation.id}/runs`,
+      { content: "我最喜欢的饮料是什么？直接回答，不要调用工具。", modelId: aliceModel.id },
+    );
+    const recallFrames = await collectRun(
+      alice,
+      recallConversation.conversation.id,
+      recallSent.runId,
+    );
+    assertIds(recallFrames);
+    assert.equal(recallFrames.at(-1)!.event.type, "run.completed", "memory recall run should complete");
+    const recallAnswer = textOf(recallFrames);
+    assert.ok(
+      recallAnswer.includes("乌龙茶"),
+      `memory should be injected into the new conversation, got: ${recallAnswer.slice(0, 80)}`,
+    );
+    ok("REAL memory: new conversation recalled the saved memory", recallAnswer.slice(0, 40));
 
     /* --------------------------- user isolation ------------------------ */
     const stolen = await bob.request("GET", `/api/conversations/${conversation.id}/messages`);

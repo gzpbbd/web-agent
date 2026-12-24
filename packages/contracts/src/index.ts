@@ -54,6 +54,7 @@ export const modelConfigSchema = z.object({
   baseUrl: z.string().url(),
   apiKey: z.string().min(1),
   model: z.string().min(1),
+  contextWindow: z.coerce.number().int().positive().default(128_000),
 });
 
 export const createRunSchema = z.object({
@@ -90,6 +91,7 @@ export interface ModelDto {
   name: string;
   baseUrl: string;
   model: string;
+  contextWindow: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -139,6 +141,8 @@ export type MessageRole = "user" | "assistant";
 
 export interface MessageDto {
   id: string;
+  /** Global insertion order; used by context compaction to skip summarized history. */
+  ordinal: number;
   role: MessageRole;
   content: string;
   runId: string | null;
@@ -182,6 +186,14 @@ export interface RunDto {
 
 export type RunEvent =
   | { type: "run.started"; runId: string; model: string }
+  | {
+      type: "context.compacted";
+      runId: string;
+      fromOrdinal: number;
+      toOrdinal: number;
+      summaryChars: number;
+      beforeTokens: number;
+    }
   | { type: "message.delta"; runId: string; delta: string }
   | {
       type: "tool.started";
@@ -228,6 +240,28 @@ export interface SendMessageResponse {
   runId: string;
   status: RunStatus;
   conversation: ConversationDto;
+}
+
+export interface HttpLogDto {
+  id: number;
+  kind: string;
+  runId: string | null;
+  threadId: string | null;
+  method: string;
+  url: string;
+  requestHeaders: Record<string, string>;
+  requestBody: string | null;
+  responseStatus: number | null;
+  responseHeaders: Record<string, string> | null;
+  responseBody: string | null;
+  durationMs: number | null;
+  truncated: boolean;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface HttpLogsResponse {
+  logs: HttpLogDto[];
 }
 
 export interface HealthDto {

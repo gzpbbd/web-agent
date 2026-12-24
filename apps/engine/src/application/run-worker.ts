@@ -1,6 +1,11 @@
 import type { AssistantMeta, EngineModelConfig, TokenUsage } from "@web-agent/contracts";
 import { AgentLoop, RunCancelledError } from "../domain/agent-loop.ts";
 import type { ModelMessage, ModelProvider } from "../domain/model.ts";
+import {
+  appendToolEvidence,
+  buildCompactionMessages,
+  planCompaction,
+} from "../domain/compaction.ts";
 import { buildSystemPrompt } from "../domain/system-prompt.ts";
 import type { ToolRegistry } from "../domain/tools.ts";
 import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
@@ -9,10 +14,23 @@ import { DeltaBatcher } from "./delta-batcher.ts";
 export interface RunWorkerOptions {
   store: EngineStore;
   tools: ToolRegistry;
-  providerFactory: (config: EngineModelConfig) => ModelProvider;
+  providerFactory: (
+    config: EngineModelConfig,
+    context: { runId: string; threadId: string },
+  ) => ModelProvider;
   maxSteps: number;
   pollMs: number;
   concurrency: number;
+  compaction: {
+    thresholdRatio: number;
+    reserveTokens: number;
+    retainMessages: number;
+    triggerTokens: number;
+  };
+  memory: {
+    promptLimit: number;
+    promptMaxChars: number;
+  };
 }
 
 const emptyUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -126,27 +144,13 @@ export class RunWorker {
 
       // The model config is a snapshot stored on the run: each message can use
       // a different user-config model while the engine stays stateless.
-      provider = providerFactory(fresh.modelConfig);
+      provider = providerFactory(fresh.modelConfig, { runId: run.id, threadId: thread.id });
 
       await store.appendEvent(run.id, { type: "run.started", model: modelName });
 
-      const history = await store.listMessages(thread.id);
-      const messages: ModelMessage[] = [
-        {
-          role: "system",
-          content: buildSystemPrompt({
-            workspacePath: thread.workspacePath,
-            platform: process.platform,
-          }),
-        },
-        ...history.map((message) => ({
-          role: message.role,
-          content: message.content,
-        })),
-      ];
-
       // Cross-instance cancellation: the HTTP route writes "cancelled" to the
       // database; any worker notices on its next poll and aborts the stream.
+      // Start it before compaction so a long summarization call is cancellable.
       watcher = setInterval(() => {
         void store
           .getRun(run.id)
@@ -159,10 +163,103 @@ export class RunWorker {
       }, 250);
       watcher.unref?.();
 
+      const history = await store.listMessages(thread.id);
+      const memories = await store
+        .listMemoriesForPrompt(
+          thread.workspaceId,
+          this.options.memory.promptLimit,
+          this.options.memory.promptMaxChars,
+        )
+        .catch((error) => {
+          console.error("[worker] load memories failed:", error);
+          return [] as string[];
+        });
+
+      let summary = thread.compactionSummary;
+      let throughOrdinal = thread.compactedThroughOrdinal;
+      const contextWindow = fresh.modelConfig.contextWindow ?? 128_000;
+      const thresholdTokens =
+        this.options.compaction.triggerTokens > 0
+          ? this.options.compaction.triggerTokens
+          : Math.max(
+              1,
+              Math.floor(contextWindow * this.options.compaction.thresholdRatio) -
+                this.options.compaction.reserveTokens,
+            );
+      const plan = planCompaction(
+        history.map((message) => ({
+          ordinal: message.ordinal,
+          role: message.role,
+          content:
+            message.role === "assistant"
+              ? appendToolEvidence(message.content, message.meta?.tools)
+              : message.content,
+        })),
+        {
+          thresholdTokens,
+          retainMessages: this.options.compaction.retainMessages,
+          compactedThroughOrdinal: throughOrdinal,
+        },
+      );
+      if (plan) {
+        try {
+          let compacted = "";
+          const compactionStream = provider.stream({
+            messages: buildCompactionMessages({
+              systemPrompt: buildSystemPrompt({
+                workspacePath: thread.workspacePath,
+                platform: process.platform,
+              }),
+              previousSummary: summary,
+              toCompact: plan.toCompact,
+            }),
+            tools: [],
+            signal: controller.signal,
+          });
+          for await (const part of compactionStream) {
+            if (part.type === "text_delta") compacted += part.delta;
+          }
+          if (compacted.trim()) {
+            summary = compacted.trim();
+            throughOrdinal = plan.throughOrdinal;
+            await store.updateThreadCompaction(thread.id, summary, throughOrdinal);
+            await store.appendEvent(run.id, {
+              type: "context.compacted",
+              fromOrdinal: plan.toCompact[0]!.ordinal,
+              toOrdinal: plan.throughOrdinal,
+              summaryChars: summary.length,
+              beforeTokens: plan.beforeTokens,
+            });
+          }
+        } catch (error) {
+          if (controller.signal.aborted) throw error;
+          console.error(`[worker] compaction failed for run ${run.id}:`, error);
+        }
+      }
+
+      const messages: ModelMessage[] = [
+        {
+          role: "system",
+          content: buildSystemPrompt({
+            workspacePath: thread.workspacePath,
+            platform: process.platform,
+            conversationSummary: summary,
+            memories,
+          }),
+        },
+        ...history
+          .filter((message) => message.ordinal > throughOrdinal)
+          .map((message) => ({
+            role: message.role,
+            content: message.content,
+          })),
+      ];
+
       const loop = new AgentLoop({ provider, tools, maxSteps });
       const result = await loop.run({
         runId: run.id,
         threadId: thread.id,
+        workspaceId: thread.workspaceId,
         workspacePath: thread.workspacePath,
         messages,
         signal: controller.signal,

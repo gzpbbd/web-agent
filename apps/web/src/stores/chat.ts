@@ -299,6 +299,7 @@ async function finalizeRun(
       if (draft && draft.text.trim()) {
         state.messages.push({
           id: `local_assistant_${Date.now()}`,
+          ordinal: 0,
           role: "assistant",
           content: draft.text,
           runId: event.runId,
@@ -652,6 +653,7 @@ export async function sendMessage(rawText: string): Promise<boolean> {
   const optimisticId = `local_user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   state.messages.push({
     id: optimisticId,
+    ordinal: 0,
     role: "user",
     content,
     runId: null,

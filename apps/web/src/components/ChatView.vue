@@ -38,6 +38,7 @@ const displayMessages = computed<MessageDto[]>(() => {
   if (streaming) {
     list.push({
       id: "__streaming__",
+      ordinal: 0,
       role: "assistant",
       content: streaming.text,
       runId: streaming.runId,

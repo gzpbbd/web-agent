@@ -33,6 +33,8 @@ export type AgentLoopEvent =
 export interface AgentLoopInput {
   runId: string;
   threadId: string;
+  /** Workspace snapshot id, forwarded to tools that need workspace-scoped state. */
+  workspaceId: string;
   /** Directory that file / shell tools are allowed to work in. */
   workspacePath: string;
   /** Full prompt: system message + persisted conversation history. */
@@ -165,6 +167,7 @@ export class AgentLoop {
           : await tools.execute(call.name, args, {
               runId: input.runId,
               threadId: input.threadId,
+              workspaceId: input.workspaceId,
               workspacePath: input.workspacePath,
               signal: input.signal,
             });
