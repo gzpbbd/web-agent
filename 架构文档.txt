@@ -10,7 +10,7 @@
     PostgreSQL，引擎端、管理端的表，用不同的前缀
 
 
-实现的功能：
+实现的功能（可能不全）：
     简单的 agent react loop 执行
     实现指定工作目录
     执行支持 mcp、skill、插件
@@ -20,6 +20,7 @@
     实现上下文压缩
 
 
+最终目标：达到 codex、claude code、deepseek harness 这类工具的Agent执行效果，能完成复杂任务的处理，准确性、稳定性、性能都能达到足够的标准
 
 第一版：
     搭建 管理端、agent 引擎端项目，实现 agent react loop 核心执行流程，提供简单的几个tool（文件系统的读写与搜索、执行shell命令）
@@ -39,3 +40,4 @@
 
 
 第三版：
+    实现设备切换、支持多设备连接多agent节点
