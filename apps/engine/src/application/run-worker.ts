@@ -8,12 +8,17 @@ import {
 } from "../domain/compaction.ts";
 import { buildSystemPrompt } from "../domain/system-prompt.ts";
 import type { ToolRegistry } from "../domain/tools.ts";
+import type { AgentDeviceTarget } from "../domain/system-prompt.ts";
+import { DeviceToolRouter, type DeviceInvokePort } from "./device-router.ts";
 import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
+import { localDeviceId } from "../infrastructure/persistence/store.ts";
 import { DeltaBatcher } from "./delta-batcher.ts";
 
 export interface RunWorkerOptions {
   store: EngineStore;
   tools: ToolRegistry;
+  /** Reaches Runner devices through the message bus. */
+  deviceClient: DeviceInvokePort;
   providerFactory: (
     config: EngineModelConfig,
     context: { runId: string; threadId: string },
@@ -117,7 +122,7 @@ export class RunWorker {
   }
 
   private async execute(run: RunRecord): Promise<void> {
-    const { store, tools, maxSteps, providerFactory } = this.options;
+    const { store, tools, deviceClient, maxSteps, providerFactory } = this.options;
     const controller = new AbortController();
     this.active.set(run.id, controller);
 
@@ -164,6 +169,22 @@ export class RunWorker {
       watcher.unref?.();
 
       const history = await store.listMessages(thread.id);
+      // Devices mounted in this thread decide where each tool call runs.
+      const mounted = await store.listThreadDevices(thread.id);
+      const primaryDevice = mounted.find((device) => device.isPrimary) ?? mounted[0];
+      const deviceTargets: AgentDeviceTarget[] = mounted.map((device) => ({
+        id: device.deviceId,
+        name: device.deviceName,
+        platform: device.devicePlatform,
+        workspacePath: device.workspacePath,
+      }));
+      const router = new DeviceToolRouter({
+        local: tools,
+        devices: deviceTargets,
+        primaryDeviceId: primaryDevice?.deviceId ?? localDeviceId(""),
+        localDeviceIds: new Set(mounted.filter((d) => d.deviceLocal).map((d) => d.deviceId)),
+        remote: deviceClient,
+      });
       const memories = await store
         .listMemoriesForPrompt(
           thread.workspaceId,
@@ -243,6 +264,8 @@ export class RunWorker {
           content: buildSystemPrompt({
             workspacePath: thread.workspacePath,
             platform: process.platform,
+            devices: deviceTargets,
+            primaryDeviceId: primaryDevice?.deviceId,
             conversationSummary: summary,
             memories,
           }),
@@ -255,12 +278,14 @@ export class RunWorker {
           })),
       ];
 
-      const loop = new AgentLoop({ provider, tools, maxSteps });
+      const loop = new AgentLoop({ provider, tools: router, maxSteps });
       const result = await loop.run({
         runId: run.id,
         threadId: thread.id,
         workspaceId: thread.workspaceId,
         workspacePath: thread.workspacePath,
+        devices: deviceTargets,
+        primaryDeviceId: primaryDevice?.deviceId,
         messages,
         signal: controller.signal,
         emit: async (event) => {

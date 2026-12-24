@@ -6,6 +6,7 @@ import BrandMark from "./BrandMark.vue";
 import MarkdownContent from "./MarkdownContent.vue";
 import ToolTraceList, { type DisplayTool } from "./ToolTraceList.vue";
 import { copyText } from "../lib/markdown";
+import { deviceLabel } from "../stores/chat";
 
 const props = defineProps<{
   message: MessageDto;
@@ -22,7 +23,11 @@ const isAssistant = computed(() => props.message.role === "assistant");
 const tools = computed<DisplayTool[]>(() => {
   if (props.live && props.liveTools) return props.liveTools;
   const traces: ToolTrace[] = props.message.meta?.tools ?? [];
-  return traces.map((trace) => ({ ...trace, running: false }));
+  return traces.map((trace) => ({
+    ...trace,
+    running: false,
+    deviceName: deviceLabel(trace.deviceId),
+  }));
 });
 
 const showThinking = computed(

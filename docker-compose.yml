@@ -18,5 +18,34 @@ services:
       timeout: 3s
       retries: 20
 
+  # 设备网关与引擎之间的跨节点消息总线：设备路由表 + 调用请求/响应中转。
+  redis:
+    image: redis:7-alpine
+    container_name: webagent-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # 把一个 Linux 容器注册为设备（Runner 装在容器里）。默认不启动：
+  #   $env:RUNNER_TOKEN="dvt_..."; docker compose --profile device up -d runner
+  runner:
+    build:
+      context: .
+      dockerfile: apps/runner/Dockerfile
+    image: web-agent-runner
+    container_name: webagent-runner
+    profiles: ["device"]
+    environment:
+      WEBAGENT_RUNNER_SERVER: ${RUNNER_SERVER:-ws://host.docker.internal:4200/runner}
+      WEBAGENT_RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      WEBAGENT_RUNNER_NAME: ${RUNNER_NAME:-docker-linux}
+    volumes:
+      - webagent_runner_data:/data
+
 volumes:
   webagent_pgdata:
+  webagent_runner_data:

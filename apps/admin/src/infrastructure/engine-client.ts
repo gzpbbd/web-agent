@@ -1,9 +1,14 @@
 import type {
   CreateRunInput,
   CreateThreadInput,
+  DeviceCreatedDto,
+  DeviceDto,
+  MountDeviceInput,
   RunDto,
+  ThreadDeviceDto,
   ThreadMessagesDto,
 } from "@web-agent/contracts";
+import { localDeviceId } from "@web-agent/contracts";
 import { EngineApiError, EngineUnavailableError } from "../domain/errors.ts";
 
 /**
@@ -69,6 +74,49 @@ export class EngineClient {
       method: "POST",
       body: JSON.stringify(input),
     });
+  }
+
+  /* ------------------------------ devices --------------------------- */
+
+  async listDevices(userId: string): Promise<DeviceDto[]> {
+    const data = await this.json<{ devices: DeviceDto[] }>(
+      `/v1/devices?userId=${encodeURIComponent(userId)}`,
+    );
+    return data.devices;
+  }
+
+  async createDevice(userId: string, name: string): Promise<DeviceCreatedDto> {
+    return this.json<DeviceCreatedDto>("/v1/devices", {
+      method: "POST",
+      body: JSON.stringify({ userId, name }),
+    });
+  }
+
+  async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto> {
+    const data = await this.json<{ device: DeviceDto }>(
+      `/v1/devices/${encodeURIComponent(deviceId)}?userId=${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    );
+    return data.device;
+  }
+
+  async mountDevice(threadId: string, input: MountDeviceInput): Promise<void> {
+    await this.json(`/v1/threads/${encodeURIComponent(threadId)}/devices`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async threadDevices(threadId: string): Promise<ThreadDeviceDto[]> {
+    const data = await this.json<{ devices: ThreadDeviceDto[] }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/devices`,
+    );
+    return data.devices;
+  }
+
+  /** Local devices need no Runner; admin can describe them without the engine. */
+  localDevice(userId: string): { id: string; name: string } {
+    return { id: localDeviceId(userId), name: "本机（引擎所在电脑）" };
   }
 
   async deleteThread(threadId: string): Promise<void> {

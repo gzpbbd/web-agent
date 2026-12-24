@@ -2,10 +2,12 @@ import { computed, reactive } from "vue";
 import type {
   BootstrapDto,
   ConversationDto,
+  DeviceDto,
   MessageDto,
   ModelDto,
   RunEvent,
   ToolTrace,
+  ThreadDeviceDto,
   UserDto,
   WorkspaceDto,
 } from "@web-agent/contracts";
@@ -25,6 +27,8 @@ export interface LiveTool {
   ok?: boolean;
   resultPreview?: string;
   durationMs?: number;
+  /** 执行这次调用的设备（本机设备也会带上），用于卡片标注。 */
+  deviceId?: string;
 }
 
 export interface StreamingState {
@@ -47,6 +51,9 @@ interface ChatState {
   user: UserDto | null;
   models: ModelDto[];
   workspaces: WorkspaceDto[];
+  devices: DeviceDto[];
+  /** 当前会话已挂载的设备（含在线状态）；新会话为空，头部改用所选工作区的设备。 */
+  threadDevices: ThreadDeviceDto[];
   conversations: ConversationDto[];
   currentId: string | null;
   messages: MessageDto[];
@@ -61,6 +68,11 @@ interface ChatState {
   sidebarOpen: boolean;
   workspaceDialogOpen: boolean;
   workspaceError: string | null;
+  deviceDialogOpen: boolean;
+  deviceBusy: boolean;
+  deviceError: string | null;
+  /** 刚创建、Runner 还没连上的设备：对话框里继续显示启动命令。 */
+  pendingDevice: { device: DeviceDto; token: string } | null;
   notice: Notice | null;
   focusTick: number;
 }
@@ -72,6 +84,8 @@ export const state = reactive<ChatState>({
   user: null,
   models: [],
   workspaces: [],
+  devices: [],
+  threadDevices: [],
   conversations: [],
   currentId: null,
   messages: [],
@@ -86,6 +100,10 @@ export const state = reactive<ChatState>({
   sidebarOpen: false,
   workspaceDialogOpen: false,
   workspaceError: null,
+  deviceDialogOpen: false,
+  deviceBusy: false,
+  deviceError: null,
+  pendingDevice: null,
   notice: null,
   focusTick: 0,
 });
@@ -103,6 +121,143 @@ export const selectedModel = computed<ModelDto | null>(
 );
 
 export const isBusy = computed(() => state.streaming !== null);
+
+/* ------------------------------------------------------------------ */
+/*  Devices                                                            */
+/* ------------------------------------------------------------------ */
+
+export const localDevice = computed<DeviceDto | null>(
+  () => state.devices.find((device) => device.kind === "local") ?? null,
+);
+
+export const onlineDeviceCount = computed(
+  () => state.devices.filter((device) => device.online).length,
+);
+
+export function deviceById(deviceId: string | null | undefined): DeviceDto | null {
+  if (!deviceId) return null;
+  return state.devices.find((device) => device.id === deviceId) ?? null;
+}
+
+/** 设备显示名；未知设备退回 id。 */
+export function deviceLabel(deviceId: string | null | undefined): string | undefined {
+  if (!deviceId) return undefined;
+  return deviceById(deviceId)?.name ?? deviceId;
+}
+
+/** 还没挂到当前会话里的设备所对应的工作区，供「挂载设备」下拉使用。 */
+export const mountableWorkspaces = computed<WorkspaceDto[]>(() =>
+  state.workspaces.filter(
+    (workspace) => !state.threadDevices.some((device) => device.deviceId === workspace.deviceId),
+  ),
+);
+
+export function openDeviceDialog(): void {
+  state.deviceDialogOpen = true;
+  state.deviceError = null;
+}
+
+export function closeDeviceDialog(): void {
+  if (state.deviceBusy) return;
+  state.deviceDialogOpen = false;
+  state.deviceError = null;
+  state.pendingDevice = null;
+}
+
+export async function refreshDevices(): Promise<void> {
+  try {
+    const { devices } = await api.listDevices();
+    state.devices = devices;
+    if (state.currentId) {
+      const { devices: mounted } = await api.threadDevices(state.currentId);
+      state.threadDevices = mounted;
+    }
+  } catch {
+    // 状态刷新失败不打扰用户，下一轮心跳再试。
+  }
+}
+
+let devicePollTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 新设备注册后轮询直到 Runner 上线，期间对话框一直显示启动命令。 */
+function pollDeviceOnline(deviceId: string, deviceName: string): void {
+  if (devicePollTimer) clearInterval(devicePollTimer);
+  let attempts = 0;
+  devicePollTimer = setInterval(() => {
+    attempts += 1;
+    void refreshDevices().then(() => {
+      if (deviceById(deviceId)?.online) {
+        notify(`设备「${deviceName}」已上线`, "success");
+        state.pendingDevice = null;
+        if (devicePollTimer) clearInterval(devicePollTimer);
+        devicePollTimer = null;
+      }
+    });
+    if (attempts > 60 && devicePollTimer) {
+      clearInterval(devicePollTimer);
+      devicePollTimer = null;
+    }
+  }, 2000);
+}
+
+export async function createDevice(nameInput: string): Promise<boolean> {
+  const name = nameInput.trim();
+  if (!name || state.deviceBusy) return false;
+  state.deviceBusy = true;
+  state.deviceError = null;
+  try {
+    const created = await api.createDevice(name);
+    state.devices.push(created.device);
+    state.pendingDevice = created;
+    pollDeviceOnline(created.device.id, created.device.name);
+    return true;
+  } catch (error) {
+    state.deviceError = errorMessage(error);
+    return false;
+  } finally {
+    state.deviceBusy = false;
+  }
+}
+
+export async function revokeDevice(deviceId: string): Promise<void> {
+  const device = deviceById(deviceId);
+  if (!device || device.kind === "local") return;
+  try {
+    await api.revokeDevice(deviceId);
+    state.devices = state.devices.filter((item) => item.id !== deviceId);
+    state.threadDevices = state.threadDevices.filter((item) => item.deviceId !== deviceId);
+    if (state.pendingDevice?.device.id === deviceId) state.pendingDevice = null;
+    notify(`设备「${device.name}」已删除`, "success");
+  } catch (error) {
+    notify(`删除设备失败：${errorMessage(error)}`, "error");
+  }
+}
+
+/** 把某个工作区所在的设备挂到当前会话，Agent 之后可以在它上面执行工具。 */
+export async function enrollDevice(workspaceId: string): Promise<boolean> {
+  if (!state.currentId) return false;
+  try {
+    await api.enrollDevice(state.currentId, workspaceId);
+    const { devices } = await api.threadDevices(state.currentId);
+    state.threadDevices = devices;
+    const mounted = devices.find((device) => device.workspaceId === workspaceId);
+    notify(`已挂载设备「${mounted?.deviceName ?? "设备"}」`, "success");
+    return true;
+  } catch (error) {
+    notify(`挂载设备失败：${errorMessage(error)}`, "error");
+    return false;
+  }
+}
+
+async function loadThreadDevices(conversationId: string, generation: number): Promise<void> {
+  try {
+    const { devices } = await api.threadDevices(conversationId);
+    if (generation !== selectGeneration || state.currentId !== conversationId) return;
+    state.threadDevices = devices;
+  } catch {
+    // 管理端没有这个接口时，头部只显示工作区所在设备。
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /*  Module-level stream bookkeeping                                    */
@@ -239,6 +394,7 @@ function handleRunEvent(event: RunEvent, generation: number): void {
           name: event.name,
           arguments: event.arguments,
           status: "running",
+          deviceId: event.deviceId,
         });
       }
       break;
@@ -250,6 +406,7 @@ function handleRunEvent(event: RunEvent, generation: number): void {
         existing.ok = event.ok;
         existing.resultPreview = event.resultPreview;
         existing.durationMs = event.durationMs;
+        if (event.deviceId) existing.deviceId = event.deviceId;
       } else {
         streaming.tools.push({
           callId: event.callId,
@@ -259,6 +416,7 @@ function handleRunEvent(event: RunEvent, generation: number): void {
           ok: event.ok,
           resultPreview: event.resultPreview,
           durationMs: event.durationMs,
+          deviceId: event.deviceId,
         });
       }
       break;
@@ -370,6 +528,7 @@ export async function selectConversation(
     if (generation !== selectGeneration || state.currentId !== id) return;
     state.messages = data.messages;
     state.messagesLoading = false;
+    void loadThreadDevices(id, generation);
     if (data.activeRun) {
       state.streaming = {
         runId: data.activeRun.id,
@@ -402,11 +561,14 @@ async function applyBootstrap(data: BootstrapDto): Promise<void> {
   state.user = data.user;
   state.models = data.models;
   state.workspaces = data.workspaces;
+  state.devices = data.devices;
   state.conversations = [...data.conversations];
   state.engineOnline = data.engineOnline;
   state.serviceReachable = true;
   state.workspaceDialogOpen = false;
   state.workspaceError = null;
+  state.deviceDialogOpen = false;
+  state.deviceError = null;
   setApiUserId(data.user.id);
   safeLocalSet("wa.userId", data.user.id);
 
@@ -486,6 +648,7 @@ export function startNewChat(
   state.runError = null;
   state.sidebarOpen = false;
   state.workspaceDialogOpen = false;
+  state.threadDevices = [];
   syncConversationUrl(null, options.url ?? "push");
 
   if (workspaceId && state.workspaces.some((workspace) => workspace.id === workspaceId)) {
@@ -536,10 +699,10 @@ export function closeWorkspaceDialog(): void {
   state.workspaceError = null;
 }
 
-export async function createWorkspace(pathInput: string): Promise<boolean> {
+export async function createWorkspace(pathInput: string, deviceId?: string): Promise<boolean> {
   state.workspaceError = null;
   try {
-    const { workspace } = await api.createWorkspace({ path: pathInput });
+    const { workspace } = await api.createWorkspace({ path: pathInput, deviceId });
     state.workspaces.push(workspace);
     state.workspaces.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     state.workspaceDialogOpen = false;
@@ -594,6 +757,7 @@ export async function refreshHealth(): Promise<void> {
     const health = await api.health();
     state.serviceReachable = true;
     state.engineOnline = health.engine === "up";
+    await refreshDevices();
   } catch {
     state.serviceReachable = false;
     state.engineOnline = false;

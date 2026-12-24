@@ -1,23 +1,36 @@
+import { randomUUID } from "node:crypto";
 import type {
+  DeviceCreatedDto,
+  DeviceDto,
   EngineModelConfig,
+  ThreadDeviceDto,
   ThreadMessagesDto,
   WorkspaceSnapshot,
 } from "@web-agent/contracts";
+import { issueDeviceToken } from "@web-agent/contracts";
 import type {
+  DeviceRecord,
   EngineStore,
   RunRecord,
   ThreadRecord,
 } from "../infrastructure/persistence/store.ts";
 import type { RunWorker } from "./run-worker.ts";
+import type { DeviceInvokePort } from "./device-router.ts";
+
+export interface DeviceServices {
+  client: DeviceInvokePort;
+  tokenSecret: string;
+}
 
 /**
- * Use-cases around one conversation thread. HTTP routes stay thin and this
- * class is where engine orchestration lives.
+ * Use-cases around one conversation thread and the devices it may use.
+ * HTTP routes stay thin and this class is where engine orchestration lives.
  */
 export class ThreadService {
   constructor(
     private readonly store: EngineStore,
     private readonly worker: RunWorker,
+    private readonly devices: DeviceServices,
   ) {}
 
   createThread(id: string, workspace: WorkspaceSnapshot): Promise<ThreadRecord> {
@@ -44,5 +57,109 @@ export class ThreadService {
       this.worker.abortActive(runId);
     }
     return outcome.run;
+  }
+
+  /* ------------------------------ devices --------------------------- */
+
+  private async toDeviceDto(device: DeviceRecord): Promise<DeviceDto> {
+    return {
+      id: device.id,
+      name: device.name,
+      kind: device.kind,
+      platform: device.platform,
+      defaultPath: device.defaultPath,
+      online:
+        device.kind === "local"
+          ? true
+          : await this.devices.client.isOnline(device.id).catch(() => false),
+      lastSeenAt: device.lastSeenAt,
+      createdAt: device.createdAt,
+    };
+  }
+
+  async listDevices(userId: string): Promise<DeviceDto[]> {
+    const devices = await this.store.listDevices(userId);
+    return Promise.all(devices.map((device) => this.toDeviceDto(device)));
+  }
+
+  /** Registers a Runner device and returns its one-time credential. */
+  async createDevice(userId: string, name: string): Promise<DeviceCreatedDto> {
+    const device = await this.store.createDevice({
+      id: `dev_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+      userId,
+      name,
+      kind: "runner",
+    });
+    return {
+      device: await this.toDeviceDto(device),
+      token: issueDeviceToken(device.id, this.devices.tokenSecret),
+    };
+  }
+
+  async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto | null> {
+    const device = await this.store.revokeDevice(deviceId, userId);
+    return device ? this.toDeviceDto(device) : null;
+  }
+
+  /** Devices mounted into a thread, with live online status for the header badges. */
+  async listThreadDevices(threadId: string): Promise<ThreadDeviceDto[]> {
+    const thread = await this.store.getThread(threadId);
+    if (!thread) throw new ThreadNotFoundError();
+    const mounted = await this.store.listThreadDevices(threadId);
+    return Promise.all(
+      mounted.map(async (device) => ({
+        deviceId: device.deviceId,
+        deviceName: device.deviceName,
+        platform: device.devicePlatform,
+        online: device.deviceLocal
+          ? true
+          : await this.devices.client.isOnline(device.deviceId).catch(() => false),
+        workspaceId: device.workspaceId,
+        workspaceName: device.workspaceName,
+        workspacePath: device.workspacePath,
+        isPrimary: device.isPrimary,
+      })),
+    );
+  }
+
+  /**
+   * Mounts one more device into a thread. The workspace must belong to the
+   * same user as the device; each device appears at most once per thread.
+   */
+  async mountDevice(
+    threadId: string,
+    userId: string,
+    workspace: WorkspaceSnapshot,
+  ): Promise<{ threadId: string; deviceId: string }> {
+    const thread = await this.store.getThread(threadId);
+    if (!thread) throw new ThreadNotFoundError();
+    const device = await this.store.getDevice(workspace.deviceId);
+    if (!device || device.userId !== userId) throw new DeviceNotAccessibleError();
+    await this.store.addThreadDevice({
+      threadId,
+      deviceId: device.id,
+      deviceName: device.name,
+      devicePlatform: device.platform,
+      deviceLocal: device.kind === "local",
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      workspacePath: workspace.path,
+      isPrimary: false,
+    });
+    return { threadId, deviceId: device.id };
+  }
+}
+
+export class ThreadNotFoundError extends Error {
+  constructor() {
+    super("会话不存在");
+    this.name = "ThreadNotFoundError";
+  }
+}
+
+export class DeviceNotAccessibleError extends Error {
+  constructor() {
+    super("设备不存在或无权访问");
+    this.name = "DeviceNotAccessibleError";
   }
 }

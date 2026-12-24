@@ -1,6 +1,18 @@
+/** One device the agent may route tool calls to in this conversation. */
+export interface AgentDeviceTarget {
+  id: string;
+  name: string;
+  platform: string | null;
+  /** Working directory on that device. */
+  workspacePath: string;
+}
+
 export interface SystemPromptInput {
   workspacePath: string;
   platform: NodeJS.Platform;
+  /** Devices mounted into the conversation; the primary one is the default target. */
+  devices?: readonly AgentDeviceTarget[];
+  primaryDeviceId?: string;
   /** Compressed summary of the earlier conversation, when history was compacted. */
   conversationSummary?: string | null;
   /** Long-term memories saved for this workspace. */
@@ -14,6 +26,18 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     "",
     `当前工作区目录：${input.workspacePath}`,
     `当前平台：${input.platform}`,
+    ...(input.devices && input.devices.length > 0
+      ? [
+          "",
+          "可操作的设备（调用 read_file / write_file / search_files / run_shell 时，用 device 参数传设备名或设备 id 选择目标；省略时使用主设备）：",
+          ...input.devices.map(
+            (device) =>
+              `- ${device.id === input.primaryDeviceId ? "[主设备] " : ""}${device.name}（id=${device.id}${
+                device.platform ? `，${device.platform}` : ""
+              }，目录 ${device.workspacePath}）`,
+          ),
+        ]
+      : []),
     "",
     "工作规则：",
     "- 先理解用户请求；需要查看文件、目录或命令结果时调用工具，不要凭空猜测。",

@@ -5,14 +5,30 @@ export interface ToolContext {
   threadId: string;
   /** Workspace snapshot id; long-term memory is scoped to it. */
   workspaceId: string;
-  /** The workspace directory this conversation is bound to. */
+  /** The directory on the target device this call runs in. */
   workspacePath: string;
+  /** Device the call was routed to (set by the device router). */
+  deviceId?: string;
+  deviceName?: string;
   signal: AbortSignal;
 }
 
 export interface ToolExecutionResult {
   ok: boolean;
   content: string;
+  /** Where the call actually ran, when it left this process. */
+  deviceId?: string;
+}
+
+/** Anything that can run a tool call: the local registry or the device router. */
+export interface ToolExecutor {
+  execute(
+    name: string,
+    args: Record<string, unknown>,
+    ctx: ToolContext,
+  ): Promise<ToolExecutionResult>;
+  /** Tool catalogue exposed to the model. */
+  specs(): ModelToolSpec[];
 }
 
 export interface ToolDefinition {

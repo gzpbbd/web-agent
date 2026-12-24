@@ -4,7 +4,8 @@ import type {
   ModelProvider,
   ModelUsage,
 } from "./model.ts";
-import type { ToolRegistry } from "./tools.ts";
+import type { AgentDeviceTarget } from "./system-prompt.ts";
+import type { ToolExecutor } from "./tools.ts";
 
 export class RunCancelledError extends Error {
   constructor() {
@@ -20,6 +21,7 @@ export type AgentLoopEvent =
       callId: string;
       name: string;
       arguments: unknown;
+      deviceId?: string;
     }
   | {
       type: "tool.finished";
@@ -28,6 +30,7 @@ export type AgentLoopEvent =
       ok: boolean;
       resultPreview: string;
       durationMs: number;
+      deviceId?: string;
     };
 
 export interface AgentLoopInput {
@@ -37,6 +40,10 @@ export interface AgentLoopInput {
   workspaceId: string;
   /** Directory that file / shell tools are allowed to work in. */
   workspacePath: string;
+  /** Devices mounted in this thread; the tool executor decides where each call runs. */
+  devices?: readonly AgentDeviceTarget[];
+  /** Default target when a tool call omits `device`. */
+  primaryDeviceId?: string;
   /** Full prompt: system message + persisted conversation history. */
   messages: ModelMessage[];
   signal: AbortSignal;
@@ -53,7 +60,7 @@ export interface AgentLoopResult {
 
 export interface AgentLoopDeps {
   provider: ModelProvider;
-  tools: ToolRegistry;
+  tools: ToolExecutor;
   maxSteps: number;
 }
 
@@ -81,6 +88,8 @@ export class AgentLoop {
     const usage: ModelUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     const traces: ToolTrace[] = [];
     let steps = 0;
+    const primaryDevice =
+      input.devices?.find((device) => device.id === input.primaryDeviceId) ?? input.devices?.[0];
 
     while (steps < maxSteps) {
       steps += 1;
@@ -159,6 +168,7 @@ export class AgentLoop {
           callId: call.id,
           name: call.name,
           arguments: argsError ? call.arguments : args,
+          deviceId: primaryDevice?.id,
         });
 
         const startedAt = performance.now();
@@ -169,6 +179,8 @@ export class AgentLoop {
               threadId: input.threadId,
               workspaceId: input.workspaceId,
               workspacePath: input.workspacePath,
+              deviceId: primaryDevice?.id,
+              deviceName: primaryDevice?.name,
               signal: input.signal,
             });
         const durationMs = Math.round(performance.now() - startedAt);
@@ -180,6 +192,7 @@ export class AgentLoop {
           ok: result.ok,
           resultPreview,
           durationMs,
+          deviceId: result.deviceId ?? primaryDevice?.id,
         });
 
         await input.emit({
@@ -189,6 +202,7 @@ export class AgentLoop {
           ok: result.ok,
           resultPreview,
           durationMs,
+          deviceId: result.deviceId ?? primaryDevice?.id,
         });
 
         conversation.push({

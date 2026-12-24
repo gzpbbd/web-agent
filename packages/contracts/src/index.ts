@@ -13,7 +13,20 @@ export const createWorkspaceSchema = z.object({
     .trim()
     .min(1, "请输入工作区路径")
     .max(500, "目录路径过长"),
+  // 省略时默认为本机设备（引擎所在电脑）。指定时路径位于该设备上。
+  deviceId: z.string().min(1).optional(),
 });
+
+export const enrollDeviceSchema = z.object({
+  workspaceId: z.string().min(1),
+});
+
+export const createDeviceSchema = z.object({
+  userId: z.string().min(1),
+  name: z.string().trim().min(1, "请输入设备名称").max(40, "设备名称过长"),
+});
+
+export const userIdQuerySchema = z.object({ userId: z.string().min(1) });
 
 export const updateWorkspaceSchema = z.object({
   name: z
@@ -41,6 +54,12 @@ export const workspaceSnapshotSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   path: z.string().min(1),
+  deviceId: z.string().min(1),
+});
+
+export const mountDeviceSchema = z.object({
+  userId: z.string().min(1),
+  workspace: workspaceSnapshotSchema,
 });
 
 export const createThreadSchema = z.object({
@@ -67,6 +86,9 @@ export const createRunSchema = z.object({
 });
 
 export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
+export type EnrollDeviceInput = z.infer<typeof enrollDeviceSchema>;
+export type CreateDeviceInput = z.infer<typeof createDeviceSchema>;
+export type MountDeviceInput = z.infer<typeof mountDeviceSchema>;
 export type UpdateWorkspaceInput = z.infer<typeof updateWorkspaceSchema>;
 export type CreateConversationInput = z.infer<typeof createConversationSchema>;
 export type SendMessageInput = z.infer<typeof sendMessageSchema>;
@@ -100,8 +122,42 @@ export interface WorkspaceDto {
   id: string;
   name: string;
   path: string;
+  /** 工作区所在的设备。 */
+  deviceId: string;
+  deviceName?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 一台可被 Agent 操作的机器：用户电脑或服务器。 */
+export interface DeviceDto {
+  id: string;
+  name: string;
+  /** 'local' = 引擎所在电脑本身；'runner' = 通过 Runner 接入的设备。 */
+  kind: "local" | "runner";
+  platform: string | null;
+  defaultPath: string | null;
+  online: boolean;
+  lastSeenAt: string | null;
+  createdAt: string;
+}
+
+export interface DeviceCreatedDto {
+  device: DeviceDto;
+  /** 只在创建时返回一次，用于启动 Runner。 */
+  token: string;
+}
+
+/** 会话里已挂载的一台设备及其工作目录。 */
+export interface ThreadDeviceDto {
+  deviceId: string;
+  deviceName: string;
+  platform: string | null;
+  online: boolean;
+  workspaceId: string;
+  workspaceName: string;
+  workspacePath: string;
+  isPrimary: boolean;
 }
 
 export interface ConversationDto {
@@ -128,6 +184,8 @@ export interface ToolTrace {
   ok: boolean;
   resultPreview?: string;
   durationMs?: number;
+  /** 本次调用实际发往的设备；内存类工具没有设备。 */
+  deviceId?: string;
 }
 
 export interface AssistantMeta {
@@ -201,6 +259,7 @@ export type RunEvent =
       callId: string;
       name: string;
       arguments: unknown;
+      deviceId?: string;
     }
   | {
       type: "tool.finished";
@@ -210,6 +269,7 @@ export type RunEvent =
       ok: boolean;
       resultPreview: string;
       durationMs: number;
+      deviceId?: string;
     }
   | { type: "run.completed"; runId: string; messageId: string; usage: TokenUsage | null }
   | { type: "run.failed"; runId: string; error: string }
@@ -231,6 +291,8 @@ export interface BootstrapDto {
   user: UserDto;
   users: UserDto[];
   models: ModelDto[];
+  /** 当前用户可用的设备（含隐式的本机设备）。 */
+  devices: DeviceDto[];
   workspaces: WorkspaceDto[];
   conversations: ConversationDto[];
   engineOnline: boolean;
@@ -275,3 +337,66 @@ export interface ErrorBody {
     message: string;
   };
 }
+
+/* ------------------------------------------------------------------ */
+/*  Device bus：引擎 ↔ 网关 ↔ Runner 的跨节点消息（经 Redis 中转）        */
+/* ------------------------------------------------------------------ */
+
+/** 引擎 → 网关：请在指定设备上执行一个工具。 */
+export interface DeviceInvokeRequest {
+  type: "invoke";
+  requestId: string;
+  deviceId: string;
+  tool: string;
+  args: Record<string, unknown>;
+  /** 该设备上本次调用的工作目录（会话里这台设备对应的工作区路径）。 */
+  cwd: string;
+  timeoutMs: number;
+  runId: string;
+  threadId: string;
+  /** 结果回传到哪个频道（引擎实例自己的收件箱）。 */
+  replyTo: string;
+}
+
+/** 引擎 → 网关：取消尚未完成的调用。 */
+export interface DeviceCancelRequest {
+  type: "cancel";
+  requestId: string;
+}
+
+/** 网关 → Runner 的执行指令（不含路由信息）。 */
+export interface RunnerInvokeMessage {
+  type: "invoke";
+  requestId: string;
+  tool: string;
+  args: Record<string, unknown>;
+  cwd: string;
+  timeoutMs: number;
+  runId: string;
+  threadId: string;
+}
+
+export type DeviceBusRequest = DeviceInvokeRequest | DeviceCancelRequest;
+
+/** Runner 执行结果，经网关原样回传给引擎。 */
+export interface DeviceInvokeResult {
+  requestId: string;
+  ok: boolean;
+  content: string;
+  durationMs: number;
+}
+
+export const DEVICE_BUS = {
+  /** Redis key：deviceId → 持有该设备连接的网关实例 id（带 TTL，由网关心跳续期）。 */
+  routeKey: (deviceId: string) => `device:route:${deviceId}`,
+  /** Redis channel：某个网关实例的收件箱。 */
+  gatewayInbox: (gatewayId: string) => `gw:inbox:${gatewayId}`,
+  /** Redis channel：某个引擎实例的收件箱。 */
+  engineInbox: (engineId: string) => `engine:inbox:${engineId}`,
+} as const;
+
+/** Id of the implicit "engine host" device every user gets. */
+export function localDeviceId(userId: string): string {
+  return `dev_local:${userId}`;
+}
+export * from "./device-token.ts";

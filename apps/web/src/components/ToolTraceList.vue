@@ -9,6 +9,8 @@ export interface DisplayTool {
   resultPreview?: string;
   durationMs?: number;
   running?: boolean;
+  /** 执行这次调用的设备名。 */
+  deviceName?: string;
 }
 
 defineProps<{ tools: DisplayTool[] }>();
@@ -49,6 +51,7 @@ function formatArguments(value: unknown): string {
           }}<template v-if="tool.durationMs !== undefined">
             · {{ tool.durationMs }} ms</template
           >
+          <template v-if="tool.deviceName"> · 在「{{ tool.deviceName }}」</template>
         </span>
         <ChevronDown :size="13" class="tool-chevron" />
       </summary>

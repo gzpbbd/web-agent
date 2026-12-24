@@ -3,9 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tools": "./src/infrastructure/tools/builtin.ts"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
+    "smoke:devices": "tsx scripts/smoke-devices.ts",
     "test": "tsx --test test/agent-loop.test.ts test/tools.test.ts test/openai-provider.test.ts test/delta-batcher.test.ts test/compaction.test.ts test/http-log.test.ts test/memory-tools.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
@@ -13,6 +18,7 @@
     "@web-agent/contracts": "workspace:*",
     "@web-agent/database": "workspace:*",
     "fastify": "^5.2.1",
+    "ioredis": "^5.4.1",
     "zod": "^3.24.1"
   }
 }

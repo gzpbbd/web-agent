@@ -15,6 +15,11 @@ const envSchema = z.object({
   DATABASE_URL: z
     .string()
     .default("postgresql://webagent:webagent@127.0.0.1:5432/webagent"),
+  // 引擎 ↔ 网关 之间的设备调用总线
+  REDIS_URL: z.string().default("redis://127.0.0.1:6379"),
+  // 签发 / 校验 Runner 设备凭证的共享密钥（网关必须使用同一个值）
+  DEVICE_TOKEN_SECRET: z.string().min(1).default("dev-device-secret"),
+  REMOTE_TOOL_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
   ENGINE_INTERNAL_TOKEN: z.string().min(1).default("dev-internal-token"),
   MODEL_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
   AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(20).default(10),
@@ -38,6 +43,9 @@ export interface EngineEnv {
   host: string;
   port: number;
   databaseUrl: string;
+  redisUrl: string;
+  deviceTokenSecret: string;
+  remoteToolTimeoutMs: number;
   internalToken: string;
   modelTimeoutMs: number;
   agentMaxSteps: number;
@@ -60,6 +68,9 @@ export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
     host: parsed.ENGINE_HOST,
     port: parsed.ENGINE_PORT,
     databaseUrl: parsed.DATABASE_URL,
+    redisUrl: parsed.REDIS_URL,
+    deviceTokenSecret: parsed.DEVICE_TOKEN_SECRET,
+    remoteToolTimeoutMs: parsed.REMOTE_TOOL_TIMEOUT_MS,
     internalToken: parsed.ENGINE_INTERNAL_TOKEN,
     modelTimeoutMs: parsed.MODEL_TIMEOUT_MS,
     agentMaxSteps: parsed.AGENT_MAX_STEPS,

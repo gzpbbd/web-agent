@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createPool, migrate } from "@web-agent/database";
 import { loadEngineEnv } from "./env.ts";
 import { RunWorker } from "./application/run-worker.ts";
@@ -8,6 +9,8 @@ import { EngineStore } from "./infrastructure/persistence/store.ts";
 import { buildBuiltinTools } from "./infrastructure/tools/builtin.ts";
 import { buildMemoryTools } from "./infrastructure/tools/memory.ts";
 import { HttpLogRecorder } from "./infrastructure/logging/http-log.ts";
+import { createRedisPair, closeRedisPair } from "./infrastructure/redis.ts";
+import { RedisDeviceClient } from "./infrastructure/devices/redis-device-client.ts";
 import { buildEngineServer } from "./http/server.ts";
 
 const env = loadEngineEnv();
@@ -19,6 +22,13 @@ const pool = createPool(env.databaseUrl, {
 await migrate(pool, { logger: (line) => console.log(`[engine][db] ${line}`) });
 
 const store = new EngineStore(pool);
+const redis = createRedisPair(env.redisUrl, "web-agent-engine");
+const deviceClient = new RedisDeviceClient(
+  redis,
+  `eng_${randomUUID().slice(0, 8)}`,
+  env.remoteToolTimeoutMs,
+);
+deviceClient.start();
 const httpLog = new HttpLogRecorder({
   pool,
   enabled: env.httpLogEnabled,
@@ -28,6 +38,7 @@ const tools = new ToolRegistry([...buildBuiltinTools(), ...buildMemoryTools(stor
 const worker = new RunWorker({
   store,
   tools,
+  deviceClient,
   providerFactory: (config, context) =>
     createModelProvider(config, env.modelTimeoutMs, { ...context, httpLog }),
   maxSteps: env.agentMaxSteps,
@@ -44,7 +55,10 @@ const worker = new RunWorker({
     promptMaxChars: env.memoryPromptMaxChars,
   },
 });
-const threadService = new ThreadService(store, worker);
+const threadService = new ThreadService(store, worker, {
+  client: deviceClient,
+  tokenSecret: env.deviceTokenSecret,
+});
 const app = await buildEngineServer({ env, store, threadService });
 
 worker.start();
@@ -74,6 +88,8 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`[engine] ${signal} received, shutting down...`);
   await worker.stop().catch(() => undefined);
   await httpLog.close().catch(() => undefined);
+  await deviceClient.stop().catch(() => undefined);
+  await closeRedisPair(redis).catch(() => undefined);
   await app.close().catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);

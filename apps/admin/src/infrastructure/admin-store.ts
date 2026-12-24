@@ -37,6 +37,7 @@ interface WorkspaceRow {
   user_id: string;
   name: string;
   path: string;
+  device_id: string;
   created_at: Date;
   updated_at: Date;
 }
@@ -132,6 +133,7 @@ function toWorkspaceDto(row: WorkspaceRow): WorkspaceDto {
     id: row.id,
     name: row.name,
     path: row.path,
+    deviceId: row.device_id,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -266,12 +268,13 @@ export class AdminStore {
     userId: string;
     name: string;
     path: string;
+    deviceId: string;
   }): Promise<WorkspaceDto> {
     const result = await this.pool.query<WorkspaceRow>(
-      `INSERT INTO admin_workspaces (id, user_id, name, path)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO admin_workspaces (id, user_id, name, path, device_id)
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
-      [input.id, input.userId, input.name, input.path],
+      [input.id, input.userId, input.name, input.path, input.deviceId],
     );
     return toWorkspaceDto(result.rows[0]!);
   }

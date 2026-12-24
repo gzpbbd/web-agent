@@ -4,12 +4,19 @@ import {
   TERMINAL_EVENT_TYPES,
   createRunSchema,
   createThreadSchema,
+  createDeviceSchema,
+  mountDeviceSchema,
+  userIdQuerySchema,
   type RunDto,
 } from "@web-agent/contracts";
 import type { ThreadService } from "../application/thread-service.ts";
 import type { EngineEnv } from "../env.ts";
 import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
-import { ThreadBusyError, ThreadNotFoundError } from "../infrastructure/persistence/store.ts";
+import { ThreadBusyError } from "../infrastructure/persistence/store.ts";
+import {
+  DeviceNotAccessibleError,
+  ThreadNotFoundError,
+} from "../application/thread-service.ts";
 import { HttpError, errorBody, parseInput } from "./errors.ts";
 
 export interface EngineHttpDeps {
@@ -94,6 +101,46 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     }
   });
 
+  /* ----------------------------- devices ---------------------------- */
+
+  app.get("/v1/devices", async (request) => {
+    const { userId } = parseInput(userIdQuerySchema, request.query);
+    return { devices: await threadService.listDevices(userId) };
+  });
+
+  app.post("/v1/devices", async (request, reply) => {
+    const parsed = parseInput(createDeviceSchema, request.body);
+    return reply.code(201).send(await threadService.createDevice(parsed.userId, parsed.name));
+  });
+
+  app.delete("/v1/devices/:deviceId", async (request) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const { userId } = parseInput(userIdQuerySchema, request.query);
+    const device = await threadService.revokeDevice(userId, deviceId);
+    if (!device) throw new HttpError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
+    return { device };
+  });
+
+  app.post("/v1/threads/:threadId/devices", async (request, reply) => {
+    const { threadId } = request.params as { threadId: string };
+    const parsed = parseInput(mountDeviceSchema, request.body);
+    try {
+      const mounted = await threadService.mountDevice(threadId, parsed.userId, parsed.workspace);
+      return reply.code(201).send(mounted);
+    } catch (error) {
+      if (error instanceof ThreadNotFoundError) {
+        throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+      }
+      if (error instanceof DeviceNotAccessibleError) {
+        throw new HttpError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
+      }
+      if (errorCode(error) === "23505") {
+        throw new HttpError(409, "DEVICE_ALREADY_MOUNTED", "该设备已挂载到此会话");
+      }
+      throw error;
+    }
+  });
+
   /* ----------------------------- threads ---------------------------- */
 
   app.post("/v1/threads", async (request, reply) => {
@@ -116,6 +163,18 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     const result = await threadService.threadMessages(threadId);
     if (!result) throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
     return result;
+  });
+
+  app.get("/v1/threads/:threadId/devices", async (request) => {
+    const { threadId } = request.params as { threadId: string };
+    try {
+      return { devices: await threadService.listThreadDevices(threadId) };
+    } catch (error) {
+      if (error instanceof ThreadNotFoundError) {
+        throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+      }
+      throw error;
+    }
   });
 
   app.delete("/v1/threads/:threadId", async (request) => {

@@ -1,8 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { ChevronDown, Folder, FolderPlus, Pencil, Plus, Search, X } from "lucide-vue-next";
+import {
+  ChevronDown,
+  Folder,
+  FolderPlus,
+  Monitor,
+  Pencil,
+  Plus,
+  Search,
+  X,
+} from "lucide-vue-next";
 import BrandMark from "./BrandMark.vue";
 import {
+  deviceLabel,
+  localDevice,
+  onlineDeviceCount,
+  openDeviceDialog,
   openWorkspaceDialog,
   renameWorkspace,
   selectConversation as select,
@@ -139,6 +152,12 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
       <span>新会话</span>
     </button>
 
+    <button class="device-entry" type="button" @click="openDeviceDialog">
+      <Monitor :size="14" :stroke-width="1.9" />
+      <span>设备</span>
+      <span class="device-entry-count">{{ onlineDeviceCount }}/{{ state.devices.length }} 在线</span>
+    </button>
+
     <div class="workspace-head">
       <span class="section-label">工作区</span>
       <div class="workspace-head-actions">
@@ -248,7 +267,9 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
           class="workspace-path"
           :title="group.workspace.path"
         >
-          {{ group.workspace.path }}
+          <template v-if="group.workspace.deviceId !== localDevice?.id"
+            >{{ deviceLabel(group.workspace.deviceId) }} · </template
+          >{{ group.workspace.path }}
         </div>
 
         <div
@@ -715,6 +736,37 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.device-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 4px 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  transition:
+    background 0.14s var(--ease),
+    border-color 0.14s var(--ease);
+}
+
+.device-entry:hover {
+  border-color: var(--line-strong);
+  background: var(--bg);
+}
+
+.device-entry-count {
+  margin-left: auto;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
 }
 
 .sidebar-foot {

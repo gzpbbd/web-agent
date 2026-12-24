@@ -1,25 +1,33 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { LoaderCircle, RotateCcw, X } from "lucide-vue-next";
 import AppSidebar from "./components/AppSidebar.vue";
 import BrandMark from "./components/BrandMark.vue";
 import ChatHeader from "./components/ChatHeader.vue";
 import ChatView from "./components/ChatView.vue";
+import DeviceDialog from "./components/DeviceDialog.vue";
 import {
   bootstrap,
   clearNotice,
+  closeDeviceDialog,
   closeSidebar,
   closeWorkspaceDialog,
   createWorkspace,
   currentConversation,
   installUrlRouting,
+  localDevice,
   refreshHealth,
   state,
 } from "./stores/chat";
 
 const workspacePath = ref("");
+const workspaceDeviceId = ref<string | null>(null);
 const workspaceBusy = ref(false);
 const workspacePathInput = ref<HTMLInputElement | null>(null);
+const remoteDevice = computed(() => {
+  const device = state.devices.find((item) => item.id === workspaceDeviceId.value);
+  return device && device.kind !== "local" ? device : null;
+});
 let healthTimer: ReturnType<typeof setInterval> | null = null;
 let stopUrlRouting: (() => void) | null = null;
 
@@ -32,7 +40,7 @@ async function submitWorkspace(): Promise<void> {
   }
   if (workspaceBusy.value) return;
   workspaceBusy.value = true;
-  const ok = await createWorkspace(pathInput);
+  const ok = await createWorkspace(pathInput, workspaceDeviceId.value ?? undefined);
   workspaceBusy.value = false;
   if (ok) {
     workspacePath.value = "";
@@ -46,7 +54,8 @@ function closeDialog(): void {
 
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key !== "Escape") return;
-  if (state.workspaceDialogOpen) closeDialog();
+  if (state.deviceDialogOpen) closeDeviceDialog();
+  else if (state.workspaceDialogOpen) closeDialog();
   else if (state.sidebarOpen) closeSidebar();
 }
 
@@ -56,6 +65,7 @@ watch(
     if (!open) return;
     workspacePath.value = "";
     workspaceBusy.value = false;
+    workspaceDeviceId.value = localDevice.value?.id ?? state.devices[0]?.id ?? null;
     await nextTick();
     workspacePathInput.value?.focus();
   },
@@ -90,6 +100,7 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <template v-if="!state.bootError">
       <AppSidebar />
+      <DeviceDialog />
 
       <Transition name="fade">
         <button
@@ -158,9 +169,18 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <p class="modal-copy">
-            输入本机上一个已存在文件夹的绝对路径。工作区名称默认取文件夹名，创建后可以在左侧栏重命名。
+            工作区是某台设备上的一个目录。工作区名称默认取文件夹名，创建后可以在左侧栏重命名。
           </p>
           <form @submit.prevent="submitWorkspace">
+            <label class="field">
+              <span class="field-label">设备</span>
+              <select v-model="workspaceDeviceId" class="field-select" aria-label="选择设备">
+                <option v-for="device in state.devices" :key="device.id" :value="device.id">
+                  {{ device.name }}{{ device.kind === "local" ? "" : device.online ? "" : "（离线）" }}
+                </option>
+              </select>
+              <span class="field-hint">Agent 的文件工具与 shell 都在这台设备上运行。</span>
+            </label>
             <label class="field">
               <span class="field-label">工作区路径</span>
               <input
@@ -168,11 +188,17 @@ onBeforeUnmount(() => {
                 v-model="workspacePath"
                 type="text"
                 maxlength="500"
-                placeholder="例如：D:\code\agent-project\tmp"
+                :placeholder="remoteDevice ? '例如：/data 或 /home/user/project' : '例如：D:\\code\\agent-project\\tmp'"
                 autocomplete="off"
                 spellcheck="false"
               />
-              <span class="field-hint">路径必须已存在；Agent 的文件工具与 shell 会在这个目录中运行。</span>
+              <span class="field-hint">
+                {{
+                  remoteDevice
+                    ? "填写该设备上的目录；路径是否存在会在设备上由 Runner 检查，离线设备要等 Runner 上线后才能执行工具。"
+                    : "路径必须已存在；Agent 的文件工具与 shell 会在这个目录中运行。"
+                }}
+              </span>
             </label>
             <p v-if="state.workspaceError" class="modal-error" role="alert">
               {{ state.workspaceError }}
@@ -431,6 +457,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.field select,
 .field input {
   width: 100%;
   padding: 9px 11px;
@@ -445,6 +472,7 @@ onBeforeUnmount(() => {
     box-shadow 0.15s var(--ease);
 }
 
+.field select:focus,
 .field input:focus {
   border-color: #a9b9e8;
   box-shadow: 0 0 0 4px rgba(49, 94, 231, 0.08);

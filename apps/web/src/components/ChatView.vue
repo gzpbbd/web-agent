@@ -6,6 +6,7 @@ import Composer from "./Composer.vue";
 import MessageItem from "./MessageItem.vue";
 import type { DisplayTool } from "./ToolTraceList.vue";
 import {
+  deviceLabel,
   refreshHealth,
   selectedModel,
   state,
@@ -28,6 +29,7 @@ function toDisplayTools(tools: LiveTool[]): DisplayTool[] {
       resultPreview: trace?.resultPreview,
       durationMs: trace?.durationMs,
       running: tool.status === "running",
+      deviceName: deviceLabel(tool.deviceId),
     };
   });
 }

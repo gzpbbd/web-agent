@@ -65,6 +65,8 @@
 | --- | --- | --- |
 | `apps/admin` | 用户 / 模型 / 工作区 / 会话索引；seed；调用引擎并透传 SSE | `application/chat-service.ts`、`infrastructure/admin-store.ts`、`http/server.ts` |
 | `apps/engine` | ReAct 循环、OpenAI 适配器、工具注册表与四个工具、运行队列、事件流 | `domain/agent-loop.ts`、`application/run-worker.ts`、`infrastructure/tools/builtin.ts` |
+| `apps/gateway` | 设备网关：持有 Runner 的 WebSocket，经 Redis 在任意引擎节点与任意设备之间中转工具调用 | `src/index.ts`、`src/runner-connections.ts` |
+| `apps/runner` | 装在用户电脑 / 服务器上的执行器：出站连网关，复用引擎的四个工具在本地目录执行 | `src/index.ts` |
 | `apps/web` | Vue 3 + TypeScript 对话工作台 | `stores/chat.ts`、`components/Composer.vue`、`components/AppSidebar.vue` |
 | `packages/contracts` | DTO、Zod 请求校验、SSE 事件联合类型 | `src/index.ts` |
 | `packages/database` | 连接池、SQL 迁移、advisory lock 迁移运行器 | `src/migrations/001_init.sql` |
@@ -87,14 +89,40 @@
 
 > 引擎进程只保留当前 run 的 `AbortController`，可恢复数据都在 PostgreSQL。多引擎实例可同时领取不同 run；进程崩溃时 queued run 会保留，running run 的租约恢复尚未实现。
 
+### 多设备：Runner 与设备网关
+
+一个会话可以挂多台设备，Agent 自己决定每次工具调用发往哪台：
+
+```
+浏览器 ─▶ admin ─▶ engine ×N（无状态）──Redis──▶ gateway ×N ──WebSocket──▶ Runner（用户电脑 / 服务器）
+                        │                                        每台设备一个 Runner，出站连接，穿透 NAT
+                        └──▶ PostgreSQL（会话 / 设备 / 运行 / 事件）
+```
+
+- **概念**：`Device` = 一台机器；`Workspace` = 某台设备上的一个目录（`device_id + path`）；会话通过 `engine_thread_devices` 挂多台设备，**每台设备在一个会话里只对应一个工作目录**，`is_primary` 的是默认目标。
+- **本机设备**：每个用户自动拥有 `dev_local:<userId>`（引擎所在电脑），工具在引擎进程内直接执行，不需要 Runner，现有用法不变。
+- **注册设备的用户流程**：侧栏「设备」→ 添加设备（起个名字）→ 对话框给出两条命令（凭证只显示这一次）→ 在目标机器上运行其中一条 → Runner 出站连到网关 → 对话框自动变成「已上线」→ 新建工作区时就能选这台设备。
+  - 电脑 / 服务器（已装 Node.js 与本仓库）：`pnpm --filter @web-agent/runner start -- --server ws://<gateway>:4200/runner --token dvt_...`
+  - Linux 容器：`docker build -t web-agent-runner -f apps/runner/Dockerfile .`（拉不到 Docker Hub 时加 `--build-arg NODE_IMAGE=node:22-slim`），然后
+    `docker run -d -e WEBAGENT_RUNNER_TOKEN=dvt_... -v webagent_runner_data:/data web-agent-runner`；容器里的 `/data` 就是这台设备的工作目录。
+  - Runner 复用引擎的 `read_file / write_file / search_files / run_shell`，在引擎下发的 `cwd` 里执行，不存任何数据。
+- **跨节点调用**：网关把 `device:route:<id> → 网关实例` 写进 Redis（带 TTL 心跳续期）；引擎查路由后把请求 PUBLISH 到该网关的收件箱，网关转给 Runner，结果回到引擎实例的收件箱。因此引擎节点与设备连接可以各自独立扩展，同一用户的设备也不必落在同一节点。
+- **Agent 怎么选设备**：系统提示列出设备（名称、id、平台、目录）；四个设备工具多了一个可选参数 `device`（名称或 id），省略时用主设备。未知设备、设备离线、调用超时都以**工具错误**返回，模型可以换设备或询问用户，整个 run 不会因此失败。
+- **所有权**：管理端校验会话、工作区、设备属于同一用户；网关校验 token（HMAC）并拒绝已吊销设备；`DELETE /api/devices/:id` 吊销。
+- **前端**：侧栏「设备」入口显示在线数；会话头部每个已挂载设备一个徽标（主设备标「主」，离线变黄）；头部「挂载设备」把另一台设备的工作区挂进当前会话；工具卡片标注「在「<设备名>」」。
+
+端到端检查（不调用模型，需 postgres / redis / gateway / engine 运行）：`pnpm --filter @web-agent/engine smoke:devices`。
+
 ### 数据库表
 
 | 前缀 | 表 | 说明 |
 | --- | --- | --- |
 | `admin_` | `admin_users` | 两个种子账号：Alice、Bob |
 | `admin_` | `admin_models` | 按 `config/providers.json` 种子写入的模型（每用户一份，含 key、`context_window`） |
-| `admin_` | `admin_workspaces` | 工作区名称 + 本机目录路径 |
+| `admin_` | `admin_workspaces` | 工作区 = 某台设备上的一个目录（`device_id` + `path`） |
 | `admin_` | `admin_conversations` | 会话索引：owner、workspace、model、title、更新时间 |
+| `engine_` | `engine_devices` | 设备：用户电脑 / 服务器；`kind=local` 为引擎本机，`runner` 经网关接入；吊销与最近在线时间 |
+| `engine_` | `engine_thread_devices` | 会话挂载的设备：每台设备在一个会话里对应一个工作区，`is_primary` 为默认目标 |
 | `engine_` | `engine_threads` | 线程与工作区路径快照；`compaction_summary` / `compacted_through_ordinal` 记录压缩检查点 |
 | `engine_` | `engine_runs` | 运行状态、usage、模型配置快照（终态脱敏 apiKey） |
 | `engine_` | `engine_messages` | user / assistant 消息、`ordinal`、usage、工具轨迹 meta |
@@ -107,19 +135,19 @@
 
 ## 快速开始
 
-环境要求：Node.js ≥ 24、pnpm 10、Docker Desktop（或本地 PostgreSQL 16）、至少一个 provider 的 API key（DeepSeek 或智谱 GLM）。
+环境要求：Node.js ≥ 24、pnpm 10、Docker Desktop（PostgreSQL 16 + Redis 7）、至少一个 provider 的 API key（DeepSeek 或智谱 GLM）。
 
 ```powershell
 cd D:\code\agent-project\web-agent
 
 pnpm install
-pnpm db:up                         # 启动 webagent-postgres（Docker Desktop 需先运行）
+pnpm db:up                         # 启动 webagent-postgres + webagent-redis（Docker Desktop 需先运行）
 Copy-Item .env.example .env        # 首次；然后填入 DEEPSEEK_API_KEY / GLM_API_KEY（至少一个）
 
-pnpm dev                           # 迁移 + 并行启动 engine / admin / web
+pnpm dev                           # 迁移 + 并行启动 engine / gateway / admin / web
 ```
 
-打开 **http://127.0.0.1:5173**。默认端口：web `5173`、admin `4300`、engine `4100`、Postgres `5432`。
+打开 **http://127.0.0.1:5173**。默认端口：web `5173`、admin `4300`、engine `4100`、gateway `4200`、Postgres `5432`、Redis `6379`。
 
 首次使用的顺序：
 
@@ -139,6 +167,10 @@ pnpm dev                           # 迁移 + 并行启动 engine / admin / web
 | `DATABASE_URL` | `postgresql://webagent:webagent@127.0.0.1:5432/webagent` | 管理端与引擎共用，表前缀隔离 |
 | `ADMIN_PORT` / `ENGINE_PORT` | `4300` / `4100` | 本地监听端口（只绑 `127.0.0.1`） |
 | `ENGINE_INTERNAL_TOKEN` | `dev-internal-token` | 管理端 → 引擎的内部凭证；生产必须替换 |
+| `REDIS_URL` | `redis://127.0.0.1:6379` | 引擎 ↔ 网关的设备调用总线（路由表 + 请求 / 响应中转） |
+| `DEVICE_TOKEN_SECRET` | `dev-device-secret` | Runner 设备凭证的签发 / 校验密钥，引擎与网关必须一致；生产必须替换 |
+| `REMOTE_TOOL_TIMEOUT_MS` | `60000` | 单次远程工具调用的最长等待时间 |
+| `GATEWAY_PORT` | `4200` | 设备网关 WebSocket 端口（`/runner`） |
 | `DEEPSEEK_API_KEY` | 按需 | `config/providers.json` 里 deepseek 的 `apiKeyEnv`；只写入 `.env` 与 `admin_models` |
 | `GLM_API_KEY` | 按需 | `config/providers.json` 里 glm 的 `apiKeyEnv`（智谱 Coding Plan） |
 | `AGENT_MAX_STEPS` | `10` | ReAct 循环最大步数 |
@@ -247,7 +279,7 @@ web-agent/
 2. 工具权限审批（危险操作确认）
 3. 做梦机制、记忆自动抽取（Codex 式两阶段）与记忆管理 UI
 4. MCP / Skill / 插件
-5. 设备接入端与远程工具执行
+5. 多设备的前端：设备管理页（添加设备 / 复制 Runner 命令 / 在线状态）、会话顶栏设备徽标、工具卡片标注设备；Runner 打包与安装脚本
 6. 多实例运行租约、生产部署
 7. 页面内模型管理（增删 provider / key，当前先通过 config + .env 配置）
 8. HTTP 请求日志的前端查看面板、手动 `/compact` 命令

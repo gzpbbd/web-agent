@@ -2,7 +2,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import Fastify from "fastify";
 import {
   createConversationSchema,
+  createDeviceSchema,
   createWorkspaceSchema,
+  enrollDeviceSchema,
   sendMessageSchema,
   updateWorkspaceSchema,
   type ErrorBody,
@@ -149,7 +151,7 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   app.post("/api/workspaces", async (request, reply) => {
     const user = await currentUser(chats, request);
     const input = parseInput(createWorkspaceSchema, request.body);
-    const workspace = await chats.createWorkspace(user.id, input.path);
+    const workspace = await chats.createWorkspace(user.id, input);
     return reply.code(201).send({ workspace });
   });
 
@@ -158,6 +160,39 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     const { workspaceId } = request.params as { workspaceId: string };
     const input = parseInput(updateWorkspaceSchema, request.body);
     return { workspace: await chats.renameWorkspace(user.id, workspaceId, input.name) };
+  });
+
+  /* ------------------------------ devices --------------------------- */
+
+  app.get("/api/devices", async (request) => {
+    const user = await currentUser(chats, request);
+    return { devices: await chats.listDevices(user.id) };
+  });
+
+  app.post("/api/devices", async (request, reply) => {
+    const user = await currentUser(chats, request);
+    const input = parseInput(createDeviceSchema, { ...(request.body as object), userId: user.id });
+    return reply.code(201).send(await chats.createDevice(user.id, input.name));
+  });
+
+  app.delete("/api/devices/:deviceId", async (request) => {
+    const user = await currentUser(chats, request);
+    const { deviceId } = request.params as { deviceId: string };
+    return { device: await chats.revokeDevice(user.id, deviceId) };
+  });
+
+  /** 把某个工作区所在的设备挂到会话里，Agent 之后可以在该设备上执行工具。 */
+  app.get("/api/conversations/:conversationId/devices", async (request) => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    return { devices: await chats.listThreadDevices(user.id, conversationId) };
+  });
+
+  app.post("/api/conversations/:conversationId/devices", async (request, reply) => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    const input = parseInput(enrollDeviceSchema, request.body);
+    return reply.code(201).send(await chats.enrollDevice(user.id, conversationId, input.workspaceId));
   });
 
   app.post("/api/conversations", async (request, reply) => {

@@ -61,6 +61,32 @@ export interface ThreadRecord {
   updatedAt: string;
 }
 
+export interface DeviceRecord {
+  id: string;
+  userId: string;
+  name: string;
+  kind: "local" | "runner";
+  platform: string | null;
+  defaultPath: string | null;
+  revokedAt: string | null;
+  lastSeenAt: string | null;
+  createdAt: string;
+}
+
+/** One device mounted into a thread, with the directory tools run in there. */
+export interface ThreadDeviceRecord {
+  threadId: string;
+  deviceId: string;
+  deviceName: string;
+  devicePlatform: string | null;
+  /** true = engine host itself (executed in-process); false = via Runner. */
+  deviceLocal: boolean;
+  workspaceId: string;
+  workspaceName: string;
+  workspacePath: string;
+  isPrimary: boolean;
+}
+
 export interface RunRecord {
   id: string;
   threadId: string;
@@ -82,6 +108,30 @@ interface ThreadRow {
   compacted_through_ordinal: string | number;
   created_at: Date;
   updated_at: Date;
+}
+
+interface DeviceRow {
+  id: string;
+  user_id: string;
+  name: string;
+  kind: "local" | "runner";
+  platform: string | null;
+  default_path: string | null;
+  revoked_at: Date | null;
+  last_seen_at: Date | null;
+  created_at: Date;
+}
+
+interface ThreadDeviceRow {
+  thread_id: string;
+  device_id: string;
+  device_name: string;
+  device_platform: string | null;
+  device_kind: "local" | "runner";
+  workspace_id: string;
+  workspace_name: string;
+  workspace_path: string;
+  is_primary: boolean;
 }
 
 interface RunRow {
@@ -145,6 +195,37 @@ function toThreadRecord(row: ThreadRow): ThreadRecord {
     compactedThroughOrdinal: Number(row.compacted_through_ordinal ?? 0),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+  };
+}
+
+export { localDeviceId } from "@web-agent/contracts";
+import { localDeviceId } from "@web-agent/contracts";
+
+function toDeviceRecord(row: DeviceRow): DeviceRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    kind: row.kind,
+    platform: row.platform,
+    defaultPath: row.default_path,
+    revokedAt: isoOrNull(row.revoked_at),
+    lastSeenAt: isoOrNull(row.last_seen_at),
+    createdAt: iso(row.created_at),
+  };
+}
+
+function toThreadDeviceRecord(row: ThreadDeviceRow): ThreadDeviceRecord {
+  return {
+    threadId: row.thread_id,
+    deviceId: row.device_id,
+    deviceName: row.device_name,
+    devicePlatform: row.device_platform,
+    deviceLocal: row.device_kind === "local",
+    workspaceId: row.workspace_id,
+    workspaceName: row.workspace_name,
+    workspacePath: row.workspace_path,
+    isPrimary: row.is_primary,
   };
 }
 
@@ -237,13 +318,29 @@ export class EngineStore {
   /* ------------------------------ threads --------------------------- */
 
   async createThread(id: string, workspace: WorkspaceSnapshot): Promise<ThreadRecord> {
-    const result = await this.pool.query<ThreadRow>(
-      `INSERT INTO engine_threads (id, workspace_id, workspace_name, workspace_path)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
-      [id, workspace.id, workspace.name, workspace.path],
-    );
-    return toThreadRecord(result.rows[0]!);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await client.query<ThreadRow>(
+        `INSERT INTO engine_threads (id, workspace_id, workspace_name, workspace_path)
+         VALUES ($1, $2, $3, $4)
+         RETURNING *`,
+        [id, workspace.id, workspace.name, workspace.path],
+      );
+      // The primary workspace is also the first mounted device of the thread.
+      await client.query(
+        `INSERT INTO engine_thread_devices (thread_id, device_id, workspace_id, workspace_name, workspace_path, is_primary)
+         VALUES ($1, $2, $3, $4, $5, true)`,
+        [id, workspace.deviceId, workspace.id, workspace.name, workspace.path],
+      );
+      await client.query("COMMIT");
+      return toThreadRecord(result.rows[0]!);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async getThread(id: string): Promise<ThreadRecord | null> {
@@ -257,6 +354,91 @@ export class EngineStore {
   async deleteThread(id: string): Promise<boolean> {
     const result = await this.pool.query("DELETE FROM engine_threads WHERE id = $1", [id]);
     return (result.rowCount ?? 0) > 0;
+  }
+
+  async listThreadDevices(threadId: string): Promise<ThreadDeviceRecord[]> {
+    const result = await this.pool.query<ThreadDeviceRow>(
+      `SELECT td.*, d.name AS device_name, d.platform AS device_platform, d.kind AS device_kind
+       FROM engine_thread_devices td
+       LEFT JOIN engine_devices d ON d.id = td.device_id
+       WHERE td.thread_id = $1
+       ORDER BY td.is_primary DESC, td.added_at ASC`,
+      [threadId],
+    );
+    return result.rows.map(toThreadDeviceRecord);
+  }
+
+  async addThreadDevice(input: ThreadDeviceRecord): Promise<ThreadDeviceRecord> {
+    const result = await this.pool.query<ThreadDeviceRow>(
+      `INSERT INTO engine_thread_devices (thread_id, device_id, workspace_id, workspace_name, workspace_path, is_primary)
+       VALUES ($1, $2, $3, $4, $5, false)
+       RETURNING *`,
+      [input.threadId, input.deviceId, input.workspaceId, input.workspaceName, input.workspacePath],
+    );
+    return toThreadDeviceRecord(result.rows[0]!);
+  }
+
+  /* ------------------------------ devices --------------------------- */
+
+  /** Each user gets an implicit "this machine" device; no Runner needed. */
+  async ensureLocalDevice(userId: string): Promise<DeviceRecord> {
+    const id = localDeviceId(userId);
+    await this.pool.query(
+      `INSERT INTO engine_devices (id, user_id, name, kind, platform)
+       VALUES ($1, $2, '本机（引擎所在电脑）', 'local', $3)
+       ON CONFLICT (id) DO NOTHING`,
+      [id, userId, process.platform],
+    );
+    const result = await this.pool.query<DeviceRow>(
+      "SELECT * FROM engine_devices WHERE id = $1",
+      [id],
+    );
+    return toDeviceRecord(result.rows[0]!);
+  }
+
+  async createDevice(input: {
+    id: string;
+    userId: string;
+    name: string;
+    kind: "local" | "runner";
+  }): Promise<DeviceRecord> {
+    const result = await this.pool.query<DeviceRow>(
+      `INSERT INTO engine_devices (id, user_id, name, kind)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [input.id, input.userId, input.name, input.kind],
+    );
+    return toDeviceRecord(result.rows[0]!);
+  }
+
+  async listDevices(userId: string): Promise<DeviceRecord[]> {
+    await this.ensureLocalDevice(userId);
+    const result = await this.pool.query<DeviceRow>(
+      `SELECT * FROM engine_devices
+       WHERE user_id = $1 AND revoked_at IS NULL
+       ORDER BY kind = 'local' DESC, created_at ASC`,
+      [userId],
+    );
+    return result.rows.map(toDeviceRecord);
+  }
+
+  async getDevice(id: string): Promise<DeviceRecord | null> {
+    const result = await this.pool.query<DeviceRow>(
+      "SELECT * FROM engine_devices WHERE id = $1 AND revoked_at IS NULL",
+      [id],
+    );
+    return result.rows[0] ? toDeviceRecord(result.rows[0]) : null;
+  }
+
+  /** Revoking the built-in local device is not allowed. */
+  async revokeDevice(id: string, userId: string): Promise<DeviceRecord | null> {
+    const result = await this.pool.query<DeviceRow>(
+      `UPDATE engine_devices SET revoked_at = now()
+       WHERE id = $1 AND user_id = $2 AND kind = 'runner' AND revoked_at IS NULL
+       RETURNING *`,
+      [id, userId],
+    );
+    return result.rows[0] ? toDeviceRecord(result.rows[0]) : null;
   }
 
   /* ----------------------------- messages --------------------------- */

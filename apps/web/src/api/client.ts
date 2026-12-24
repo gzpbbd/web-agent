@@ -1,11 +1,14 @@
 import type {
   BootstrapDto,
   ConversationDto,
+  DeviceCreatedDto,
+  DeviceDto,
   ErrorBody,
   HealthDto,
   RunEvent,
   SendMessageResponse,
   ThreadMessagesDto,
+  ThreadDeviceDto,
   WorkspaceDto,
 } from "@web-agent/contracts";
 
@@ -75,8 +78,31 @@ export const api = {
 
   bootstrap: () => request<BootstrapDto>("GET", "/api/bootstrap"),
 
-  createWorkspace: (input: { path: string }) =>
+  createWorkspace: (input: { path: string; deviceId?: string }) =>
     request<{ workspace: WorkspaceDto }>("POST", "/api/workspaces", input),
+
+  /* ------------------------------ devices --------------------------- */
+
+  listDevices: () => request<{ devices: DeviceDto[] }>("GET", "/api/devices"),
+
+  createDevice: (name: string) =>
+    request<DeviceCreatedDto>("POST", "/api/devices", { name }),
+
+  revokeDevice: (deviceId: string) =>
+    request<{ device: DeviceDto }>("DELETE", `/api/devices/${encodeURIComponent(deviceId)}`),
+
+  threadDevices: (conversationId: string) =>
+    request<{ devices: ThreadDeviceDto[] }>(
+      "GET",
+      `/api/conversations/${encodeURIComponent(conversationId)}/devices`,
+    ),
+
+  enrollDevice: (conversationId: string, workspaceId: string) =>
+    request<{ deviceId: string }>(
+      "POST",
+      `/api/conversations/${encodeURIComponent(conversationId)}/devices`,
+      { workspaceId },
+    ),
 
   renameWorkspace: (workspaceId: string, name: string) =>
     request<{ workspace: WorkspaceDto }>(

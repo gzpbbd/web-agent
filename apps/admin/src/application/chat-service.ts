@@ -4,7 +4,11 @@ import path from "node:path";
 import type {
   BootstrapDto,
   ConversationDto,
+  CreateWorkspaceInput,
+  DeviceCreatedDto,
+  DeviceDto,
   EngineModelConfig,
+  ThreadDeviceDto,
   HttpLogDto,
   ModelDto,
   RunDto,
@@ -14,6 +18,7 @@ import type {
   WorkspaceDto,
 } from "@web-agent/contracts";
 import { AppError, EngineApiError } from "../domain/errors.ts";
+import { localDeviceId } from "@web-agent/contracts";
 import { NEW_CONVERSATION_TITLE, deriveConversationTitle } from "../domain/defaults.ts";
 import type { EngineClient } from "../infrastructure/engine-client.ts";
 import type { AdminStore, ConversationRecord } from "../infrastructure/admin-store.ts";
@@ -58,11 +63,17 @@ export class ChatService {
       this.store.listConversations(user.id),
       this.engine.health(),
     ]);
+    const devices = online ? await this.engine.listDevices(user.id).catch(() => []) : [];
+    const deviceNames = new Map(devices.map((device) => [device.id, device.name]));
     return {
       user,
       users,
       models: models.map(toPublicModel),
-      workspaces,
+      devices,
+      workspaces: workspaces.map((workspace) => ({
+        ...workspace,
+        deviceName: deviceNames.get(workspace.deviceId),
+      })),
       conversations: conversations.map(toPublicConversation),
       engineOnline: online,
     };
@@ -74,25 +85,39 @@ export class ChatService {
    * 第一版创建工作区只收路径：必须是本机已存在的文件夹（不自动创建目录）。
    * 名称默认取文件夹名，后续可在侧栏里改。
    */
-  async createWorkspace(userId: string, pathInput: string): Promise<WorkspaceDto> {
+  async createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto> {
     await this.requireUser(userId);
-    if (!path.isAbsolute(pathInput)) {
-      throw new AppError(400, "WORKSPACE_PATH_INVALID", "请输入本机文件夹的绝对路径");
+    const deviceId = input.deviceId ?? localDeviceId(userId);
+    const isLocalDevice = deviceId === localDeviceId(userId);
+    let target = input.path.trim();
+    if (isLocalDevice) {
+      // 只有本机目录能在这里检查；远程设备的路径要在那台设备上才存在。
+      if (!path.isAbsolute(target)) {
+        throw new AppError(400, "WORKSPACE_PATH_INVALID", "请输入本机文件夹的绝对路径");
+      }
+      target = path.resolve(target);
+      let stat;
+      try {
+        stat = await fs.stat(target);
+      } catch {
+        throw new AppError(400, "WORKSPACE_PATH_NOT_FOUND", "目录不存在，请检查路径");
+      }
+      if (!stat.isDirectory()) {
+        throw new AppError(400, "WORKSPACE_PATH_INVALID", "这个路径不是文件夹");
+      }
+    } else if (!target) {
+      throw new AppError(400, "WORKSPACE_PATH_INVALID", "请输入设备上的目录路径");
     }
-    const target = path.resolve(pathInput);
-    let stat;
-    try {
-      stat = await fs.stat(target);
-    } catch {
-      throw new AppError(400, "WORKSPACE_PATH_NOT_FOUND", "目录不存在，请检查路径");
-    }
-    if (!stat.isDirectory()) {
-      throw new AppError(400, "WORKSPACE_PATH_INVALID", "这个路径不是文件夹");
+    if (!isLocalDevice) {
+      const devices = await this.engine.listDevices(userId);
+      if (!devices.some((device) => device.id === deviceId)) {
+        throw new AppError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
+      }
     }
 
     const id = `ws_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const name = path.basename(target) || target;
-    return this.store.createWorkspace({ id, userId, name, path: target });
+    return this.store.createWorkspace({ id, userId, name, path: target, deviceId });
   }
 
   async renameWorkspace(
@@ -121,7 +146,12 @@ export class ChatService {
     const id = randomUUID();
     await this.engine.createThread({
       id,
-      workspace: { id: workspace.id, name: workspace.name, path: workspace.path },
+      workspace: {
+        id: workspace.id,
+        name: workspace.name,
+        path: workspace.path,
+        deviceId: workspace.deviceId,
+      },
     });
     try {
       const created = await this.store.createConversation({
@@ -136,6 +166,49 @@ export class ChatService {
       await this.engine.deleteThread(id).catch(() => undefined);
       throw error;
     }
+  }
+
+  /* ------------------------------ devices --------------------------- */
+
+  async listDevices(userId: string): Promise<DeviceDto[]> {
+    await this.requireUser(userId);
+    return this.engine.listDevices(userId);
+  }
+
+  async createDevice(userId: string, name: string): Promise<DeviceCreatedDto> {
+    await this.requireUser(userId);
+    return this.engine.createDevice(userId, name);
+  }
+
+  async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto> {
+    await this.requireUser(userId);
+    return this.engine.revokeDevice(userId, deviceId);
+  }
+
+  /** Mounts one more device (through one of its workspaces) into a conversation. */
+  async listThreadDevices(userId: string, conversationId: string): Promise<ThreadDeviceDto[]> {
+    await this.requireConversation(userId, conversationId);
+    return this.engine.threadDevices(conversationId);
+  }
+
+  async enrollDevice(
+    userId: string,
+    conversationId: string,
+    workspaceId: string,
+  ): Promise<{ conversationId: string; workspaceId: string }> {
+    await this.requireConversation(userId, conversationId);
+    const workspace = await this.store.getWorkspace(userId, workspaceId);
+    if (!workspace) throw new AppError(404, "WORKSPACE_NOT_FOUND", "工作区不存在或无权访问");
+    await this.engine.mountDevice(conversationId, {
+      userId,
+      workspace: {
+        id: workspace.id,
+        name: workspace.name,
+        path: workspace.path,
+        deviceId: workspace.deviceId,
+      },
+    });
+    return { conversationId, workspaceId };
   }
 
   async getMessages(userId: string, conversationId: string): Promise<ThreadMessagesDto> {

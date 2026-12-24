@@ -365,3 +365,8 @@ export function buildBuiltinTools(): ToolDefinition[] {
 
 /** Exposed for unit tests. */
 export const toolHelpers = { resolveInsideWorkspace };
+
+/** Tools whose execution happens on a device and therefore accept `device`. */
+export const DEVICE_TOOL_NAMES: ReadonlySet<string> = new Set(
+  buildBuiltinTools().map((tool) => tool.name),
+);
