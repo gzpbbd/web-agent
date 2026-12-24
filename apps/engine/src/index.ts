@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { createPool, migrate } from "@web-agent/database";
 import { loadEngineEnv } from "./env.ts";
 import { RunWorker } from "./application/run-worker.ts";
+import { CompactionService } from "./application/compaction-service.ts";
 import { ThreadService } from "./application/thread-service.ts";
 import { ToolRegistry } from "./domain/tools.ts";
 import { createModelProvider } from "./infrastructure/models/index.ts";
 import { EngineStore } from "./infrastructure/persistence/store.ts";
 import { buildBuiltinTools } from "./infrastructure/tools/builtin.ts";
 import { buildMemoryTools } from "./infrastructure/tools/memory.ts";
+import { buildToolOutputTools } from "./infrastructure/tools/tool-outputs.ts";
 import { HttpLogRecorder } from "./infrastructure/logging/http-log.ts";
 import { createRedisPair, closeRedisPair } from "./infrastructure/redis.ts";
 import { RedisDeviceClient } from "./infrastructure/devices/redis-device-client.ts";
@@ -34,7 +36,19 @@ const httpLog = new HttpLogRecorder({
   enabled: env.httpLogEnabled,
   maxBodyChars: env.httpLogMaxBodyChars,
 });
-const tools = new ToolRegistry([...buildBuiltinTools(), ...buildMemoryTools(store)]);
+const tools = new ToolRegistry([
+  ...buildBuiltinTools(),
+  ...buildMemoryTools(store),
+  ...buildToolOutputTools(store),
+]);
+const compaction = new CompactionService({
+  store,
+  thresholdRatio: env.compactThresholdRatio,
+  reserveTokens: env.compactReserveTokens,
+  retainMessages: env.compactRetainMessages,
+  triggerTokens: env.compactTriggerTokens,
+  maxFailures: env.compactMaxFailures,
+});
 const worker = new RunWorker({
   store,
   tools,
@@ -44,16 +58,21 @@ const worker = new RunWorker({
   maxSteps: env.agentMaxSteps,
   pollMs: env.workerPollMs,
   concurrency: env.workerConcurrency,
-  compaction: {
-    thresholdRatio: env.compactThresholdRatio,
-    reserveTokens: env.compactReserveTokens,
-    retainMessages: env.compactRetainMessages,
-    triggerTokens: env.compactTriggerTokens,
-  },
+  compaction,
   memory: {
     promptLimit: env.memoryPromptLimit,
     promptMaxChars: env.memoryPromptMaxChars,
   },
+  retry: {
+    maxAttempts: env.modelMaxAttempts,
+    baseDelayMs: env.modelRetryBaseMs,
+    maxDelayMs: env.modelRetryMaxMs,
+    jitterRatio: env.modelRetryJitter,
+  },
+  toolOutputSpillChars: env.toolOutputSpillChars,
+  leaseSeconds: env.runLeaseSeconds,
+  heartbeatMs: env.runHeartbeatMs,
+  reapIntervalMs: env.runReapIntervalMs,
 });
 const threadService = new ThreadService(store, worker, {
   client: deviceClient,

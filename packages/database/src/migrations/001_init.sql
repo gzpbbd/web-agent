@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS engine_threads (
     -- 上下文压缩：旧消息的摘要，以及已经被摘要覆盖到的最大 message.ordinal。
     compaction_summary          text,
     compacted_through_ordinal   bigint NOT NULL DEFAULT 0,
+    -- 连续摘要失败次数；达到上限后暂停自动压缩（熔断）。
+    compaction_failures         integer NOT NULL DEFAULT 0,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -88,11 +90,17 @@ CREATE TABLE IF NOT EXISTS engine_runs (
     model_config  jsonb NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
     started_at    timestamptz,
+    heartbeat_at  timestamptz,
+    lease_expires_at timestamptz,
     finished_at   timestamptz
 );
 
 CREATE INDEX IF NOT EXISTS engine_runs_status_created_idx
     ON engine_runs (status, created_at);
+
+-- 僵尸 run 回收：只扫描 running 且租约已过期的行。
+CREATE INDEX IF NOT EXISTS engine_runs_lease_idx
+    ON engine_runs (lease_expires_at) WHERE status = 'running';
 
 -- 一个会话同一时间最多只有一个排队/执行中的 run，由数据库兜底并发保护
 CREATE UNIQUE INDEX IF NOT EXISTS engine_runs_one_active_per_thread
@@ -102,9 +110,13 @@ CREATE TABLE IF NOT EXISTS engine_messages (
     id          text PRIMARY KEY,
     thread_id   text NOT NULL REFERENCES engine_threads(id) ON DELETE CASCADE,
     ordinal     bigserial NOT NULL,
-    role        text NOT NULL CHECK (role IN ('user', 'assistant')),
+    role        text NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
     content     text NOT NULL DEFAULT '',
     run_id      text REFERENCES engine_runs(id) ON DELETE SET NULL,
+    -- 步骤级消息：assistant 的 tool_calls / tool 结果的 call id 与工具名。
+    tool_calls  jsonb,
+    tool_call_id text,
+    name        text,
     usage       jsonb,
     meta        jsonb,
     created_at  timestamptz NOT NULL DEFAULT now()
@@ -145,6 +157,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS engine_memories_workspace_content_idx
 
 CREATE INDEX IF NOT EXISTS engine_memories_workspace_updated_idx
     ON engine_memories (workspace_id, updated_at DESC);
+
+-- 超大工具输出落盘：完整原文存这里，模型只看到头尾 + read_tool_output(id)。
+CREATE TABLE IF NOT EXISTS engine_tool_outputs (
+    id          text PRIMARY KEY,
+    run_id      text,
+    thread_id   text NOT NULL,
+    tool_name   text NOT NULL,
+    content     text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS engine_tool_outputs_thread_idx
+    ON engine_tool_outputs (thread_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS engine_tool_outputs_run_idx
+    ON engine_tool_outputs (run_id);
 
 -- ----------------------------- 基础设施 infra_* -------------------------------
 

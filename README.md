@@ -33,6 +33,16 @@
 - **可开关的 HTTP 请求日志**：`HTTP_LOG_ENABLED=true` 时记录发给 LLM 的 URL、脱敏请求头、请求体、响应状态/响应体、耗时到 `infra_http_logs`；有界队列 + 批量异步写入，不阻塞模型调用；`GET /api/http-logs?runId=` 按会话归属查询。详情见 [docs/features/http-request-logs.md](docs/features/http-request-logs.md)。
 - **Wiki 文档体系**：`docs/index.md` 是总索引，文档间用 `[[相对路径|标题]]` 链接，`pnpm docs:check` 校验链接与登记。
 
+## v4 实现了什么
+
+- **Run 租约与僵尸回收**：`engine_runs.heartbeat_at` / `lease_expires_at`，worker 每 10s 续租；过期的 running run 由 reaper 标 `failed` 并追加 `run.failed`，避免 worker 崩溃后会话永久卡死。
+- **模型 step 边界重试**：结构化 `ModelRequestError`（429/5xx/超时/传输/空响应/上下文超限），指数退避 + jitter + `Retry-After`；半截输出不重试；重试事件 `model.retry` 可观测。
+- **步骤级工具消息落库**：`engine_messages` 支持 `tool` 角色与 `tool_calls`，assistant 步骤与工具结果即时入库，下一轮模型能看到上一轮的工具调用与结果；UI 默认过滤中间步骤。
+- **maxSteps 优雅停止**：到上限不再 throw，保留部分回答 + `meta.stopReason="max_steps"`，run 正常完成。
+- **工具执行管线**：通用超时（`Promise.race` 兜底）、结构化错误码、`realpath` 符号链接守卫、只读工具并行、超大输出落盘（`engine_tool_outputs` + `read_tool_output`）、重复调用提醒（3/5/8）。
+- **压缩补强**：`CONTEXT_WINDOW_EXCEEDED` 强制压缩重试一次、摘要失败 3 次熔断、工具结果剪枝；system prompt 与摘要/记忆分离以稳定 prefix cache。
+- 详情见 [docs/features/stability.md](docs/features/stability.md)。
+
 ### v1 明确不在范围内
 
 设备接入端（已从当前版本移除）、权限审批、做梦机制、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
@@ -86,8 +96,12 @@
 11. **压缩**：每次 run 前按 token 估算检查压力；超过阈值就把较早的已回答历史交给同一模型摘要，写入 `engine_threads`，后续用摘要 + 未覆盖消息构造上下文，并追加 `context.compacted` 事件。
 12. **记忆**：每次 run 前把当前工作区的长期记忆注入 system prompt；模型可调用 `save_memory` / `search_memories` 读写 `engine_memories`。
 13. **请求日志**：`HTTP_LOG_ENABLED=true` 时，OpenAI 适配器捕获请求/响应，经脱敏与截断后由 `HttpLogRecorder` 异步批量写入 `infra_http_logs`。
+14. **租约**：worker 领取 run 时写入租约并每 10s 心跳；过期 running run 由 reaper 标 failed。
+15. **重试**：模型步骤失败按错误类型在 step 边界重试（默认最多 5 次），`model.retry` 事件只用于观测。
+16. **步骤持久化**：assistant 的 tool_calls 与每个工具结果即时写入 `engine_messages`，下一轮历史包含它们。
+17. **溢出恢复**：上下文超限先强制压缩再重跑一次；仍失败才失败。
 
-> 引擎进程只保留当前 run 的 `AbortController`，可恢复数据都在 PostgreSQL。多引擎实例可同时领取不同 run；进程崩溃时 queued run 会保留，running run 的租约恢复尚未实现。
+> 引擎进程只保留当前 run 的 `AbortController`，可恢复数据都在 PostgreSQL。多引擎实例可同时领取不同 run；queued run 会保留，running run 由租约回收。
 
 ### 多设备：Runner 与设备网关
 
@@ -123,11 +137,12 @@
 | `admin_` | `admin_conversations` | 会话索引：owner、workspace、model、title、更新时间 |
 | `engine_` | `engine_devices` | 设备：用户电脑 / 服务器；`kind=local` 为引擎本机，`runner` 经网关接入；吊销与最近在线时间 |
 | `engine_` | `engine_thread_devices` | 会话挂载的设备：每台设备在一个会话里对应一个工作区，`is_primary` 为默认目标 |
-| `engine_` | `engine_threads` | 线程与工作区路径快照；`compaction_summary` / `compacted_through_ordinal` 记录压缩检查点 |
-| `engine_` | `engine_runs` | 运行状态、usage、模型配置快照（终态脱敏 apiKey） |
-| `engine_` | `engine_messages` | user / assistant 消息、`ordinal`、usage、工具轨迹 meta |
+| `engine_` | `engine_threads` | 线程与工作区路径快照；压缩检查点 + `compaction_failures` 熔断计数 |
+| `engine_` | `engine_runs` | 运行状态、usage、模型配置快照（终态脱敏 apiKey）、`heartbeat_at` / `lease_expires_at` 租约 |
+| `engine_` | `engine_messages` | user / assistant / tool 消息、`ordinal`、`tool_calls`、`tool_call_id`、usage、工具轨迹 meta |
 | `engine_` | `engine_events` | 流式事件（bigserial id 即 SSE 游标） |
 | `engine_` | `engine_memories` | 长期记忆（按工作区，去重、带 `last_used_at`） |
+| `engine_` | `engine_tool_outputs` | 超大工具输出完整原文（模型只看头尾 + `read_tool_output(id)`） |
 | `infra_` | `infra_http_logs` | 可开关的 HTTP 请求日志（脱敏、截断、`kind` 预留扩展） |
 | `infra_` | `infra_schema_migrations` | 迁移记录 |
 
@@ -180,7 +195,15 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 | `COMPACT_RESERVE_TOKENS` | `8192` | 压缩阈值预留的余量 token |
 | `COMPACT_RETAIN_MESSAGES` | `6` | 压缩时保留的最近已回答消息条数 |
 | `COMPACT_TRIGGER_TOKENS` | `0` | >0 时用绝对阈值覆盖比例公式（调试/测试） |
+| `COMPACT_MAX_FAILURES` | `3` | 连续摘要失败熔断阈值 |
 | `MEMORY_PROMPT_LIMIT` / `MEMORY_PROMPT_MAX_CHARS` | `12` / `4000` | 注入 system prompt 的记忆条数 / 字符上限 |
+| `RUN_LEASE_SECONDS` | `60` | run 租约时长 |
+| `RUN_HEARTBEAT_MS` | `10000` | run 心跳间隔 |
+| `RUN_REAP_INTERVAL_MS` | `30000` | 僵尸 run 回收间隔 |
+| `MODEL_MAX_ATTEMPTS` | `5` | 模型步骤最大尝试次数（含首次） |
+| `MODEL_RETRY_BASE_MS` / `MODEL_RETRY_MAX_MS` | `500` / `10000` | 重试退避基数 / 上限 |
+| `MODEL_RETRY_JITTER` | `0.1` | 重试抖动比例 |
+| `TOOL_OUTPUT_SPILL_CHARS` | `8192` | 工具输出落盘阈值 |
 | `HTTP_LOG_ENABLED` | `false` | HTTP 请求日志总开关 |
 | `HTTP_LOG_MAX_BODY_CHARS` | `65536` | 请求体/响应体各自截断上限 |
 | `HTTP_LOG_RETENTION_DAYS` | `7` | 日志保留天数（启动时 + 每 6 小时清理） |
@@ -197,6 +220,7 @@ provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `
 | `run_shell` | `command`, `timeout_ms?` | 在当前工作区 cwd 下用系统 shell 执行（Windows 为 cmd.exe），返回退出码与输出 |
 | `save_memory` | `content` | v2：保存一条工作区长期记忆（≤500 字，按工作区去重） |
 | `search_memories` | `query?`, `limit?` | v2：关键词检索工作区长期记忆，返回最近使用的条目 |
+| `read_tool_output` | `id`, `offset?`, `limit?` | v4：读取因过长而落盘的工具输出（按会话归属校验） |
 
 - 文件工具会拒绝解析后跳出工作区目录的路径（`../` 等）。
 - **v1 没有权限审批**（按需求暂不做），因此 `write_file` / `run_shell` 会直接执行；`run_shell` 只在指定的工作区目录下运行，但不是安全沙箱，请只指向你信任的目录。
@@ -204,6 +228,7 @@ provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `
 - 每个模型配置的快照存在本次 run 上，所以同一会话下一轮可以切换模型，无需改代码；run 终态后快照里的 apiKey 会被置空。
 - 记忆按工作区隔离，不要保存密码/令牌等敏感凭据。
 - 开启 `HTTP_LOG_ENABLED` 后，`infra_http_logs` 会保存提示词与响应原文（请求头已脱敏），请按敏感数据管理。
+- v4 文件工具会 `realpath` 校验符号链接；`run_shell` 仍不是安全沙箱，只指向信任目录。
 
 ## 验证
 
@@ -220,8 +245,8 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
 最近一次验证结果：
 
 - `pnpm typecheck`：5 个包全部通过
-- `pnpm docs:check`：5 个文档全部登记、Wiki 链接可解析
-- `pnpm test`：**39/39**（引擎 36：ReAct 5、工具 6、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3；前端路由 3）
+- `pnpm docs:check`：6 个文档全部登记、Wiki 链接可解析
+- `pnpm test`：**50/50**（引擎 47：ReAct 5、工具 6、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1；前端路由 3）
 - `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
   - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
   - DeepSeek run 2：`search_files → run_shell`，并触发 `context.compacted` 检查点事件
@@ -232,6 +257,9 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
   - SSE `Last-Event-ID` 重放、EventSource 无自定义 header 时用 `?userId=` 鉴权、用户隔离、apiKey 不出现在响应中
   - 流式事件合并生效：每个 run 只落 1–2 条 `message.delta`（合并前是每个 token 一条）
   - 终态 run 的 `model_config.apiKey` 已置空，`baseUrl` / `model` 保留（psql 验证）
+  - 步骤级消息落库：`engine_messages` 出现 assistant `tool_calls` + `tool` 结果，UI 仍只显示 user / 最终回答（psql 验证）
+  - 超大输出落盘：10006 字符完整保存到 `engine_tool_outputs`，模型侧收到 5214 字符（头+尾+id），`read_tool_output` 成功读回（psql + API 验证）
+  - 僵尸 run 回收：插入租约过期的 running run，reaper 自动标 `failed` 并追加 `run.failed` 事件（psql 验证）
 - `pnpm test:ui`：**11/11**，真实浏览器操作：纯输入框首页、输入框里按路径创建工作区、真实模型 `write_file → read_file`、侧栏行内改名（Esc/Enter）、输入框切换工作区/模型、`/c/:id` 刷新保留会话、新会话回到 `/`、后退恢复会话、切换 Bob 验证隔离与 SSE、移动端首页
 
 测试输出与截图：`.local-artifacts/ui/`。smoke 与 UI 测试都会在系统临时目录创建测试工作区。
@@ -253,13 +281,14 @@ web-agent/
 │  │  └─ env.ts · index.ts
 │  ├─ engine/src/
 │  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts · compaction.ts
-│  │  ├─ application/   run-worker.ts · thread-service.ts · delta-batcher.ts
+│  │  ├─ application/   run-worker.ts · compaction-service.ts · thread-service.ts · delta-batcher.ts
 │  │  ├─ infrastructure/ models/openai.ts · persistence/store.ts · tools/builtin.ts ·
-│  │  │                 tools/memory.ts · logging/http-log.ts
+│  │  │                 tools/memory.ts · tools/tool-outputs.ts · logging/http-log.ts
 │  │  ├─ http/          server.ts
 │  │  ├─ env.ts · index.ts
-│  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher ·
-│  │                    compaction · http-log · memory-tools
+│  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher · compaction ·
+│  │                    http-log · memory-tools · retry · tool-parallel · tool-timeout ·
+│  │                    tool-output-spill · realpath
 │  └─ web/src/
 │     ├─ api/client.ts · stores/chat.ts · lib/routing.ts
 │     ├─ test/          routing.test.ts
@@ -271,6 +300,7 @@ web-agent/
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
 ├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）· docs-check.mjs
 └─ docs/                 index.md（Wiki 索引）· design-decisions.md · features/*.md · screenshots/
+                         features/stability.md（v4 稳定性）
 ```
 
 ## 下一步
@@ -283,3 +313,4 @@ web-agent/
 6. 多实例运行租约、生产部署
 7. 页面内模型管理（增删 provider / key，当前先通过 config + .env 配置）
 8. HTTP 请求日志的前端查看面板、手动 `/compact` 命令
+9. 确定性评测集（录制回放 + 故障注入指标），以及面向外部用户时的审批/沙箱

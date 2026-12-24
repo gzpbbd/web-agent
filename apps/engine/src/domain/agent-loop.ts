@@ -1,11 +1,13 @@
 import type { ToolTrace } from "@web-agent/contracts";
+import { ModelRequestError } from "./model.ts";
 import type {
   ModelMessage,
   ModelProvider,
+  ModelToolCall,
   ModelUsage,
 } from "./model.ts";
 import type { AgentDeviceTarget } from "./system-prompt.ts";
-import type { ToolExecutor } from "./tools.ts";
+import type { ToolExecutionResult, ToolExecutor } from "./tools.ts";
 
 export class RunCancelledError extends Error {
   constructor() {
@@ -31,7 +33,39 @@ export type AgentLoopEvent =
       resultPreview: string;
       durationMs: number;
       deviceId?: string;
+    }
+  | {
+      type: "model.retry";
+      attempt: number;
+      delayMs: number;
+      code: string;
+      message: string;
     };
+
+/**
+ * Persistence port for step-level messages. The loop stays domain-pure; the
+ * worker adapts this to `engine_messages` so a crash cannot lose completed
+ * tool calls/results.
+ */
+export interface AgentLoopPersistence {
+  /** Persist an intermediate assistant step that requested tools. */
+  saveAssistantStep(input: { toolCalls: ModelToolCall[] }): Promise<string>;
+  /** Persist one tool result linked to its tool_call id. */
+  saveToolResult(input: {
+    toolCallId: string;
+    name: string;
+    content: string;
+  }): Promise<void>;
+  /** Store an oversized tool output and return the id the model can read back. */
+  spillToolOutput(input: { toolName: string; content: string }): Promise<{ id: string } | null>;
+}
+
+export interface AgentLoopRetryOptions {
+  maxAttempts: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  jitterRatio: number;
+}
 
 export interface AgentLoopInput {
   runId: string;
@@ -48,6 +82,7 @@ export interface AgentLoopInput {
   messages: ModelMessage[];
   signal: AbortSignal;
   emit: (event: AgentLoopEvent) => Promise<void>;
+  persistence?: AgentLoopPersistence;
 }
 
 export interface AgentLoopResult {
@@ -56,13 +91,29 @@ export interface AgentLoopResult {
   usage: ModelUsage;
   tools: ToolTrace[];
   steps: number;
+  /** Set when the loop stopped because it reached the step budget. */
+  stopReason?: "max_steps";
 }
 
 export interface AgentLoopDeps {
   provider: ModelProvider;
   tools: ToolExecutor;
   maxSteps: number;
+  retry?: Partial<AgentLoopRetryOptions>;
+  /** Tool results longer than this are spilled and replaced by head + tail. */
+  toolOutputSpillChars?: number;
 }
+
+const DEFAULT_RETRY: AgentLoopRetryOptions = {
+  maxAttempts: 5,
+  baseDelayMs: 500,
+  maxDelayMs: 10_000,
+  jitterRatio: 0.1,
+};
+const DEFAULT_SPILL_CHARS = 8192;
+const SPILL_HEAD_CHARS = 4096;
+const SPILL_TAIL_CHARS = 1024;
+const REPEAT_REMINDERS = new Set([3, 5, 8]);
 
 function addUsage(target: ModelUsage, addition: ModelUsage): void {
   target.promptTokens += addition.promptTokens;
@@ -70,23 +121,82 @@ function addUsage(target: ModelUsage, addition: ModelUsage): void {
   target.totalTokens += addition.totalTokens;
 }
 
+function copyUsage(usage: ModelUsage): ModelUsage {
+  return { ...usage };
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+    .join(",")}}`;
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new RunCancelledError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new RunCancelledError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function parseToolArguments(raw: string): {
+  args: Record<string, unknown>;
+  error: string | null;
+} {
+  if (!raw.trim()) return { args: {}, error: null };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { args: {}, error: "工具参数必须是 JSON 对象" };
+    }
+    return { args: parsed as Record<string, unknown>, error: null };
+  } catch {
+    return { args: {}, error: "工具参数不是合法的 JSON" };
+  }
+}
+
+function invalidToolArgumentsResult(message: string): ToolExecutionResult {
+  return {
+    ok: false,
+    content: message,
+    error: { code: "INVALID_ARGS", message },
+  };
+}
+
 /**
  * The reasoning-acting loop.
  *
- * It owns no state at all: history is passed in, persistence and event
- * emission happen through the injected `emit` callback, and the model is an
- * injected port. That keeps the domain layer framework-free and lets the
- * worker host it in any process.
+ * It owns no durable state: history is passed in, persistence and event
+ * emission happen through injected ports, and the model is an injected port.
+ * Retries happen at the step boundary: a failed attempt that produced no
+ * output is re-requested from scratch, so partial text never enters history.
  */
 export class AgentLoop {
   constructor(private readonly deps: AgentLoopDeps) {}
 
   async run(input: AgentLoopInput): Promise<AgentLoopResult> {
     const { provider, tools, maxSteps } = this.deps;
+    const retry: AgentLoopRetryOptions = { ...DEFAULT_RETRY, ...this.deps.retry };
+    const spillChars = this.deps.toolOutputSpillChars ?? DEFAULT_SPILL_CHARS;
     const conversation: ModelMessage[] = [...input.messages];
     let content = "";
     const usage: ModelUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     const traces: ToolTrace[] = [];
+    const repeatCounts = new Map<string, number>();
     let steps = 0;
     const primaryDevice =
       input.devices?.find((device) => device.id === input.primaryDeviceId) ?? input.devices?.[0];
@@ -96,41 +206,80 @@ export class AgentLoop {
       if (input.signal.aborted) throw new RunCancelledError();
 
       let stepText = "";
-      const pendingCalls: { id: string; name: string; arguments: string }[] = [];
-      const stream = provider.stream({
-        messages: conversation,
-        tools: tools.specs(),
-        signal: input.signal,
-      });
+      let pendingCalls: ModelToolCall[] = [];
+      let attempt = 0;
 
-      try {
-        for await (const part of stream) {
-          if (input.signal.aborted) throw new RunCancelledError();
-          switch (part.type) {
-            case "text_delta":
-              stepText += part.delta;
-              content += part.delta;
-              await input.emit({ type: "message.delta", delta: part.delta });
-              break;
-            case "tool_call":
-              pendingCalls.push({
-                id: part.id,
-                name: part.name,
-                arguments: part.arguments,
-              });
-              break;
-            case "usage":
-              addUsage(usage, part.usage);
-              break;
-            case "done":
-              break;
+      // Retry loop: one attempt = one full model request + stream read.
+      while (true) {
+        attempt += 1;
+        stepText = "";
+        pendingCalls = [];
+        const usageBeforeAttempt = copyUsage(usage);
+        const contentBeforeAttempt = content.length;
+        try {
+          const stream = provider.stream({
+            messages: conversation,
+            tools: tools.specs(),
+            signal: input.signal,
+          });
+
+          for await (const part of stream) {
+            if (input.signal.aborted) throw new RunCancelledError();
+            switch (part.type) {
+              case "text_delta":
+                stepText += part.delta;
+                content += part.delta;
+                await input.emit({ type: "message.delta", delta: part.delta });
+                break;
+              case "tool_call":
+                pendingCalls.push({
+                  id: part.id,
+                  name: part.name,
+                  arguments: part.arguments,
+                });
+                break;
+              case "usage":
+                addUsage(usage, part.usage);
+                break;
+              case "done":
+                break;
+            }
           }
+
+          if (stepText.length === 0 && pendingCalls.length === 0) {
+            throw new ModelRequestError("模型返回空响应", "EMPTY_RESPONSE");
+          }
+          break;
+        } catch (error) {
+          if (input.signal.aborted) throw new RunCancelledError();
+          if (!(error instanceof ModelRequestError)) throw error;
+          if (error.code === "CONTEXT_WINDOW_EXCEEDED") throw error;
+          if (!error.retryable || attempt >= retry.maxAttempts) throw error;
+          // Never retry an attempt that already produced visible output: the
+          // next attempt would duplicate text or tool calls.
+          if (stepText.length > 0 || pendingCalls.length > 0) throw error;
+
+          // Restore accumulators modified by the failed attempt.
+          content = content.slice(0, contentBeforeAttempt);
+          usage.promptTokens = usageBeforeAttempt.promptTokens;
+          usage.completionTokens = usageBeforeAttempt.completionTokens;
+          usage.totalTokens = usageBeforeAttempt.totalTokens;
+
+          const base = Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** (attempt - 1));
+          const jitter = base * retry.jitterRatio * (Math.random() * 2 - 1);
+          let delayMs = Math.max(0, Math.round(base + jitter));
+          if (error.retryAfterMs !== undefined) {
+            delayMs = Math.max(delayMs, Math.min(60_000, error.retryAfterMs));
+          }
+          await input.emit({
+            type: "model.retry",
+            attempt,
+            delayMs,
+            code: error.code,
+            message: error.message,
+          });
+          await sleepWithSignal(delayMs, input.signal);
         }
-      } catch (error) {
-        // Providers surface aborts as AbortError / DOMException. Normalize
-        // them to one domain error so callers only need one cancellation path.
-        if (input.signal.aborted) throw new RunCancelledError();
-        throw error;
       }
 
       if (input.signal.aborted) throw new RunCancelledError();
@@ -139,62 +288,146 @@ export class AgentLoop {
         return { content, usage, tools: traces, steps };
       }
 
+      // Persist the assistant step before executing tools so a crash leaves a
+      // complete tool_call/tool_result pairing (or a visibly incomplete one).
+      if (input.persistence) {
+        await input.persistence.saveAssistantStep({ toolCalls: pendingCalls });
+      }
       conversation.push({
         role: "assistant",
-        content: stepText,
+        content: "",
         toolCalls: pendingCalls,
       });
 
-      for (const call of pendingCalls) {
-        if (input.signal.aborted) throw new RunCancelledError();
+      const parsedCalls = pendingCalls.map((call) => ({
+        call,
+        ...parseToolArguments(call.arguments),
+      }));
+      const allReadOnly = pendingCalls.every(
+        (call) => tools.isReadOnly?.(call.name) === true,
+      );
+      const executions: Array<{
+        call: ModelToolCall;
+        result: ToolExecutionResult;
+        durationMs: number;
+      }> = [];
 
-        let args: Record<string, unknown> = {};
-        let argsError: string | null = null;
-        try {
-          const parsed: unknown = call.arguments.trim()
-            ? JSON.parse(call.arguments)
-            : {};
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            argsError = "工具参数必须是 JSON 对象";
-          } else {
-            args = parsed as Record<string, unknown>;
+      if (allReadOnly) {
+        const startedAt = new Map<string, number>();
+        for (const entry of parsedCalls) {
+          await input.emit({
+            type: "tool.started",
+            callId: entry.call.id,
+            name: entry.call.name,
+            arguments: entry.error ? entry.call.arguments : entry.args,
+            deviceId: primaryDevice?.id,
+          });
+          startedAt.set(entry.call.id, performance.now());
+        }
+        const results = await Promise.all(
+          parsedCalls.map((entry) =>
+            entry.error
+              ? Promise.resolve(invalidToolArgumentsResult(entry.error))
+              : tools.execute(
+              entry.call.name,
+              entry.args,
+              {
+                runId: input.runId,
+                threadId: input.threadId,
+                workspaceId: input.workspaceId,
+                workspacePath: input.workspacePath,
+                deviceId: primaryDevice?.id,
+                deviceName: primaryDevice?.name,
+                signal: input.signal,
+              },
+            ),
+          ),
+        );
+        for (const [index, entry] of parsedCalls.entries()) {
+          executions.push({
+            call: entry.call,
+            result: results[index]!,
+            durationMs: Math.round(performance.now() - (startedAt.get(entry.call.id) ?? performance.now())),
+          });
+        }
+      } else {
+        for (const entry of parsedCalls) {
+          await input.emit({
+            type: "tool.started",
+            callId: entry.call.id,
+            name: entry.call.name,
+            arguments: entry.error ? entry.call.arguments : entry.args,
+            deviceId: primaryDevice?.id,
+          });
+          const startedAt = performance.now();
+          const result = entry.error
+            ? invalidToolArgumentsResult(entry.error)
+            : await tools.execute(entry.call.name, entry.args, {
+                runId: input.runId,
+                threadId: input.threadId,
+                workspaceId: input.workspaceId,
+                workspacePath: input.workspacePath,
+                deviceId: primaryDevice?.id,
+                deviceName: primaryDevice?.name,
+                signal: input.signal,
+              });
+          executions.push({
+            call: entry.call,
+            result,
+            durationMs: Math.round(performance.now() - startedAt),
+          });
+        }
+      }
+
+      const parsedById = new Map(parsedCalls.map((entry) => [entry.call.id, entry]));
+      let repeatReminder: string | null = null;
+
+      for (const { call, result, durationMs } of executions) {
+        const entry = parsedById.get(call.id);
+        let toolContent = result.content;
+
+        const spillThreshold = Math.max(
+          spillChars,
+          SPILL_HEAD_CHARS + SPILL_TAIL_CHARS + 1,
+        );
+        if (input.persistence && toolContent.length > spillThreshold) {
+          try {
+            const spilled = await input.persistence.spillToolOutput({
+              toolName: call.name,
+              content: toolContent,
+            });
+            if (spilled) {
+              toolContent =
+                `${toolContent.slice(0, SPILL_HEAD_CHARS)}\n\n` +
+                `[... 输出过长，完整内容已保存。调用 read_tool_output(id="${spilled.id}") 查看全文 ...]\n\n` +
+                toolContent.slice(-SPILL_TAIL_CHARS);
+            }
+          } catch {
+            // Spill is best-effort: never replace readable content with a path
+            // that does not exist.
           }
-        } catch {
-          argsError = "工具参数不是合法的 JSON";
         }
 
-        await input.emit({
-          type: "tool.started",
-          callId: call.id,
-          name: call.name,
-          arguments: argsError ? call.arguments : args,
-          deviceId: primaryDevice?.id,
-        });
+        if (input.persistence) {
+          await input.persistence.saveToolResult({
+            toolCallId: call.id,
+            name: call.name,
+            content: toolContent,
+          });
+        }
 
-        const startedAt = performance.now();
-        const result = argsError
-          ? { ok: false, content: argsError }
-          : await tools.execute(call.name, args, {
-              runId: input.runId,
-              threadId: input.threadId,
-              workspaceId: input.workspaceId,
-              workspacePath: input.workspacePath,
-              deviceId: primaryDevice?.id,
-              deviceName: primaryDevice?.name,
-              signal: input.signal,
-            });
-        const durationMs = Math.round(performance.now() - startedAt);
         const resultPreview = result.content.slice(0, 500);
+        const args = entry?.error ? call.arguments : (entry?.args ?? {});
         traces.push({
           callId: call.id,
           name: call.name,
-          arguments: argsError ? call.arguments : args,
+          arguments: args,
           ok: result.ok,
           resultPreview,
           durationMs,
           deviceId: result.deviceId ?? primaryDevice?.id,
+          errorCode: result.error?.code,
         });
-
         await input.emit({
           type: "tool.finished",
           callId: call.id,
@@ -204,16 +437,30 @@ export class AgentLoop {
           durationMs,
           deviceId: result.deviceId ?? primaryDevice?.id,
         });
-
         conversation.push({
           role: "tool",
           toolCallId: call.id,
           name: call.name,
-          content: result.content,
+          content: toolContent,
         });
+
+        const signature = `${call.name}:${entry?.error ? call.arguments : stableStringify(entry?.args ?? {})}`;
+        const count = (repeatCounts.get(signature) ?? 0) + 1;
+        repeatCounts.set(signature, count);
+        if (REPEAT_REMINDERS.has(count)) {
+          repeatReminder =
+            `[系统提示] 你已经连续 ${count} 次用相同参数调用工具 ${call.name}。` +
+            "请检查上一次工具结果，换一种方法，或明确结束任务；不要继续重复相同调用。";
+        }
+      }
+
+      if (input.signal.aborted) throw new RunCancelledError();
+
+      if (repeatReminder) {
+        conversation.push({ role: "user", content: repeatReminder });
       }
     }
 
-    throw new Error(`已达到最大推理步数（${maxSteps}），本次运行已停止`);
+    return { content, usage, tools: traces, steps, stopReason: "max_steps" };
   }
 }

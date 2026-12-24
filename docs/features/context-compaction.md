@@ -2,6 +2,8 @@
 
 相关：[[design-decisions.md|设计取舍]] · [[features/memory.md|长期记忆]] · [[features/http-request-logs.md|HTTP 请求日志]]
 
+> v4 更新：压缩现在会处理 `tool` 消息与 `tool_calls`，只按 user 消息边界切分；新增溢出恢复（`CONTEXT_WINDOW_EXCEEDED` 强制压缩一次）、摘要失败熔断（默认 3 次）和工具结果剪枝。详见 [[features/stability.md|稳定性与准确率]]。
+
 ## 要解决的问题
 
 一个会话的 `engine_messages` 会无限增长，而模型上下文窗口有限。直接截断会丢掉

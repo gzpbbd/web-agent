@@ -57,6 +57,7 @@ export interface ThreadRecord {
   workspacePath: string;
   compactionSummary: string | null;
   compactedThroughOrdinal: number;
+  compactionFailures: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -106,6 +107,7 @@ interface ThreadRow {
   workspace_path: string;
   compaction_summary: string | null;
   compacted_through_ordinal: string | number;
+  compaction_failures: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -149,9 +151,12 @@ interface RunRow {
 interface MessageRow {
   id: string;
   ordinal: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   content: string;
   run_id: string | null;
+  tool_calls: Array<{ id: string; name: string; arguments: string }> | null;
+  tool_call_id: string | null;
+  name: string | null;
   usage: TokenUsage | null;
   meta: AssistantMeta | null;
   created_at: Date;
@@ -193,6 +198,7 @@ function toThreadRecord(row: ThreadRow): ThreadRecord {
     workspacePath: row.workspace_path,
     compactionSummary: row.compaction_summary ?? null,
     compactedThroughOrdinal: Number(row.compacted_through_ordinal ?? 0),
+    compactionFailures: Number(row.compaction_failures ?? 0),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -264,6 +270,9 @@ function toMessageDto(row: MessageRow): MessageDto {
     role: row.role,
     content: row.content,
     runId: row.run_id,
+    toolCalls: row.tool_calls ?? undefined,
+    toolCallId: row.tool_call_id ?? null,
+    name: row.name ?? null,
     createdAt: iso(row.created_at),
     usage: row.usage,
     meta: row.meta,
@@ -456,15 +465,92 @@ export class EngineStore {
     };
   }
 
-  async listMessages(threadId: string): Promise<MessageDto[]> {
+  async listMessages(
+    threadId: string,
+    options: { includeToolSteps?: boolean } = {},
+  ): Promise<MessageDto[]> {
+    const includeToolSteps = options.includeToolSteps ?? false;
     const result = await this.pool.query<MessageRow>(
-      `SELECT id, ordinal, role, content, run_id, usage, meta, created_at
+      `SELECT id, ordinal, role, content, run_id, tool_calls, tool_call_id, name,
+              usage, meta, created_at
        FROM engine_messages
        WHERE thread_id = $1
+         ${
+           includeToolSteps
+             ? ""
+             : "AND (role = 'user' OR (role = 'assistant' AND tool_calls IS NULL))"
+         }
        ORDER BY ordinal ASC`,
       [threadId],
     );
     return result.rows.map(toMessageDto);
+  }
+
+  /** Persists an intermediate assistant step that requested tool calls. */
+  async saveAssistantStep(input: {
+    threadId: string;
+    runId: string;
+    toolCalls: Array<{ id: string; name: string; arguments: string }>;
+  }): Promise<string> {
+    const id = randomUUID();
+    await this.pool.query(
+      `INSERT INTO engine_messages (id, thread_id, role, content, run_id, tool_calls)
+       VALUES ($1, $2, 'assistant', '', $3, $4::jsonb)`,
+      [id, input.threadId, input.runId, JSON.stringify(input.toolCalls)],
+    );
+    return id;
+  }
+
+  /** Persists one tool result, linked to its tool_call id. */
+  async saveToolResult(input: {
+    threadId: string;
+    runId: string;
+    toolCallId: string;
+    name: string;
+    content: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO engine_messages
+         (id, thread_id, role, content, run_id, tool_call_id, name)
+       VALUES ($1, $2, 'tool', $3, $4, $5, $6)`,
+      [randomUUID(), input.threadId, input.content, input.runId, input.toolCallId, input.name],
+    );
+  }
+
+  /** Stores a full oversized tool output and returns its id. */
+  async saveToolOutput(input: {
+    runId: string;
+    threadId: string;
+    toolName: string;
+    content: string;
+  }): Promise<string> {
+    const id = randomUUID();
+    await this.pool.query(
+      `INSERT INTO engine_tool_outputs (id, run_id, thread_id, tool_name, content)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [id, input.runId, input.threadId, input.toolName, input.content],
+    );
+    return id;
+  }
+
+  async readToolOutput(
+    id: string,
+    threadId: string,
+  ): Promise<{ toolName: string; content: string; createdAt: string } | null> {
+    const result = await this.pool.query<{
+      tool_name: string;
+      content: string;
+      created_at: Date;
+    }>(
+      `SELECT tool_name, content, created_at
+       FROM engine_tool_outputs
+       WHERE id = $1 AND thread_id = $2`,
+      [id, threadId],
+    );
+    const row = result.rows[0];
+    return row
+      ? { toolName: row.tool_name, content: row.content, createdAt: iso(row.created_at) }
+      : null;
   }
 
   /** Persists a compaction checkpoint: the summary and the last ordinal it covers. */
@@ -477,10 +563,82 @@ export class EngineStore {
       `UPDATE engine_threads
        SET compaction_summary = $2,
            compacted_through_ordinal = $3,
+           compaction_failures = 0,
            updated_at = now()
        WHERE id = $1`,
       [threadId, summary, throughOrdinal],
     );
+  }
+
+  /** Records one failed summarization attempt for the circuit breaker. */
+  async incrementThreadCompactionFailures(threadId: string): Promise<number> {
+    const result = await this.pool.query<{ compaction_failures: number }>(
+      `UPDATE engine_threads
+       SET compaction_failures = compaction_failures + 1,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING compaction_failures`,
+      [threadId],
+    );
+    return Number(result.rows[0]?.compaction_failures ?? 0);
+  }
+
+  /** Refreshes the run lease; returns false when the run is no longer running. */
+  async heartbeatRun(runId: string, leaseSeconds: number): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE engine_runs
+       SET heartbeat_at = now(),
+           lease_expires_at = now() + ($2::int * interval '1 second')
+       WHERE id = $1 AND status = 'running'`,
+      [runId, leaseSeconds],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * Marks running runs whose lease expired as failed and appends their
+   * terminal events. Safe to call concurrently: rows are locked with
+   * SKIP LOCKED, so multiple engine instances never reap the same run.
+   */
+  async reapExpiredRuns(error: string): Promise<number> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const stale = await client.query<{ id: string }>(
+        `SELECT id FROM engine_runs
+         WHERE status = 'running'
+           AND (lease_expires_at IS NULL OR lease_expires_at < now())
+         FOR UPDATE SKIP LOCKED`,
+      );
+      if (stale.rows.length === 0) {
+        await client.query("COMMIT");
+        return 0;
+      }
+      const ids = stale.rows.map((row) => row.id);
+      await client.query(
+        `UPDATE engine_runs
+         SET status = 'failed',
+             error = $2,
+             finished_at = now(),
+             model_config = ${REDACTED_MODEL_CONFIG}
+         WHERE id = ANY($1::text[])`,
+        [ids, error],
+      );
+      for (const id of ids) {
+        await client.query(
+          `INSERT INTO engine_events (run_id, type, data)
+           VALUES ($1, 'run.failed', $2::jsonb)`,
+          [id, JSON.stringify({ error })],
+        );
+      }
+      await client.query("COMMIT");
+      return ids.length;
+    } catch (error_) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error_;
+    } finally {
+      client.release();
+    }
   }
 
   private async insertAssistantMessage(
@@ -569,10 +727,13 @@ export class EngineStore {
   }
 
   /** Atomically claims the oldest queued run for this engine process. */
-  async claimNextRun(): Promise<RunRecord | null> {
+  async claimNextRun(leaseSeconds: number): Promise<RunRecord | null> {
     const result = await this.pool.query<RunRow>(
       `UPDATE engine_runs AS run
-       SET status = 'running', started_at = now()
+       SET status = 'running',
+           started_at = now(),
+           heartbeat_at = now(),
+           lease_expires_at = now() + ($1::int * interval '1 second')
        WHERE run.id = (
          SELECT id FROM engine_runs
          WHERE status = 'queued'
@@ -581,6 +742,7 @@ export class EngineStore {
          LIMIT 1
        )
        RETURNING run.*`,
+      [leaseSeconds],
     );
     return result.rows[0] ? toRunRecord(result.rows[0]) : null;
   }

@@ -155,13 +155,16 @@ test("invalid tool arguments fail the tool but keep the loop alive", async () =>
   assert.match(requests[1]?.messages.at(-1)?.content ?? "", /JSON/);
 });
 
-test("throws when the model keeps calling tools beyond maxSteps", async () => {
+test("stops gracefully when the model keeps calling tools beyond maxSteps", async () => {
   const call: ModelStreamPart[] = [
     { type: "tool_call", id: "call_loop", name: "echo", arguments: "{}" },
     { type: "done" },
   ];
   const { provider, requests } = scriptedProvider([call, call, call]);
-  await assert.rejects(run(makeLoop(provider, 3)), /最大推理步数/);
+  const { result } = await run(makeLoop(provider, 3));
+  assert.equal(result.stopReason, "max_steps");
+  assert.equal(result.steps, 3);
+  assert.equal(result.tools.length, 3);
   assert.equal(requests.length, 3);
 });
 

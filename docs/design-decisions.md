@@ -104,3 +104,4 @@
 - [[features/context-compaction.md|上下文压缩]]：自动摘要旧历史、检查点与 `context.compacted` 事件
 - [[features/memory.md|长期记忆]]：`save_memory` / `search_memories` 工具与系统提示注入
 - [[features/http-request-logs.md|HTTP 请求日志]]：可开关、脱敏、异步批量的请求/响应落库
+- [[features/stability.md|稳定性与准确率]]：v4 租约/回收、step 重试、步骤级消息、工具管线

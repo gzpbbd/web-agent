@@ -1,17 +1,26 @@
-import type { AssistantMeta, EngineModelConfig, TokenUsage } from "@web-agent/contracts";
-import { AgentLoop, RunCancelledError } from "../domain/agent-loop.ts";
-import type { ModelMessage, ModelProvider } from "../domain/model.ts";
+import type {
+  AssistantMeta,
+  EngineModelConfig,
+  MessageDto,
+  TokenUsage,
+} from "@web-agent/contracts";
 import {
-  appendToolEvidence,
-  buildCompactionMessages,
-  planCompaction,
-} from "../domain/compaction.ts";
-import { buildSystemPrompt } from "../domain/system-prompt.ts";
-import type { ToolRegistry } from "../domain/tools.ts";
+  AgentLoop,
+  RunCancelledError,
+  type AgentLoopEvent,
+  type AgentLoopPersistence,
+  type AgentLoopResult,
+  type AgentLoopRetryOptions,
+} from "../domain/agent-loop.ts";
+import { ModelRequestError } from "../domain/model.ts";
+import type { ModelMessage, ModelProvider } from "../domain/model.ts";
+import { buildContextMessage, buildSystemPrompt } from "../domain/system-prompt.ts";
 import type { AgentDeviceTarget } from "../domain/system-prompt.ts";
-import { DeviceToolRouter, type DeviceInvokePort } from "./device-router.ts";
-import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
+import type { ToolRegistry } from "../domain/tools.ts";
 import { localDeviceId } from "../infrastructure/persistence/store.ts";
+import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
+import { CompactionService } from "./compaction-service.ts";
+import { DeviceToolRouter, type DeviceInvokePort } from "./device-router.ts";
 import { DeltaBatcher } from "./delta-batcher.ts";
 
 export interface RunWorkerOptions {
@@ -26,19 +35,73 @@ export interface RunWorkerOptions {
   maxSteps: number;
   pollMs: number;
   concurrency: number;
-  compaction: {
-    thresholdRatio: number;
-    reserveTokens: number;
-    retainMessages: number;
-    triggerTokens: number;
-  };
+  compaction: CompactionService;
   memory: {
     promptLimit: number;
     promptMaxChars: number;
   };
+  retry: AgentLoopRetryOptions;
+  toolOutputSpillChars: number;
+  leaseSeconds: number;
+  heartbeatMs: number;
+  reapIntervalMs: number;
 }
 
 const emptyUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+const TOOL_RESULT_PRUNE_THRESHOLD = 8192;
+const TOOL_RESULT_HEAD = 4096;
+const TOOL_RESULT_TAIL = 1024;
+
+function pruneToolResult(content: string): string {
+  if (content.length <= TOOL_RESULT_PRUNE_THRESHOLD) return content;
+  return (
+    `${content.slice(0, TOOL_RESULT_HEAD)}\n\n` +
+    "[... 工具结果过长，中间已剪枝；完整内容可用 read_tool_output 或重新执行工具查看 ...]\n\n" +
+    content.slice(-TOOL_RESULT_TAIL)
+  );
+}
+
+function toModelMessage(message: MessageDto): ModelMessage | null {
+  if (message.role === "tool") {
+    if (!message.toolCallId) return null;
+    return {
+      role: "tool",
+      toolCallId: message.toolCallId,
+      name: message.name ?? undefined,
+      content: pruneToolResult(message.content),
+    };
+  }
+  if (message.role === "assistant" && message.toolCalls?.length) {
+    return { role: "assistant", content: message.content, toolCalls: message.toolCalls };
+  }
+  return { role: message.role, content: message.content };
+}
+
+/**
+ * Drops dangling tool calls / orphan tool results left by a crash between
+ * persisting an assistant step and its tool results. Without this the next
+ * model request would be rejected for an invalid tool_call/tool pairing.
+ */
+function sanitizeHistory(messages: ModelMessage[]): ModelMessage[] {
+  const resultIds = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "tool" && message.toolCallId) resultIds.add(message.toolCallId);
+  }
+  const keptCallIds = new Set<string>();
+  const normalized = messages.map((message) => {
+    if (message.role === "assistant" && message.toolCalls?.length) {
+      const kept = message.toolCalls.filter((call) => resultIds.has(call.id));
+      for (const call of kept) keptCallIds.add(call.id);
+      return kept.length > 0 ? { ...message, toolCalls: kept } : { ...message, toolCalls: undefined };
+    }
+    return message;
+  });
+  return normalized.filter(
+    (message) =>
+      message.role !== "tool" ||
+      (message.toolCallId !== undefined && keptCallIds.has(message.toolCallId)),
+  );
+}
 
 /**
  * DB-backed run executor.
@@ -46,18 +109,25 @@ const emptyUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalToke
  * Every engine process runs one or more loops; a run is claimed with
  * `FOR UPDATE SKIP LOCKED`, so adding engine instances adds throughput without
  * sticky sessions or shared memory. All observable state goes to PostgreSQL.
+ * Runs carry a lease: the worker heartbeats while executing and a reaper marks
+ * expired `running` runs as failed so a crashed worker cannot block a thread
+ * forever.
  */
 export class RunWorker {
   private running = false;
   private loops: Promise<void>[] = [];
   private readonly active = new Map<string, AbortController>();
   private readonly wakeResolvers = new Set<() => void>();
+  private reapTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly options: RunWorkerOptions) {}
 
   start(): void {
     if (this.running) return;
     this.running = true;
+    void this.reap();
+    this.reapTimer = setInterval(() => void this.reap(), this.options.reapIntervalMs);
+    this.reapTimer.unref?.();
     for (let i = 0; i < this.options.concurrency; i += 1) {
       this.loops.push(this.loop());
     }
@@ -66,6 +136,10 @@ export class RunWorker {
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    if (this.reapTimer) {
+      clearInterval(this.reapTimer);
+      this.reapTimer = null;
+    }
     for (const controller of this.active.values()) controller.abort();
     this.wake();
     await Promise.allSettled(this.loops);
@@ -80,6 +154,17 @@ export class RunWorker {
   /** Wake idle pollers so a newly queued run starts right away. */
   wake(): void {
     for (const resolve of [...this.wakeResolvers]) resolve();
+  }
+
+  private async reap(): Promise<void> {
+    try {
+      const count = await this.options.store.reapExpiredRuns(
+        "worker 失联（运行租约过期），本次运行已终止",
+      );
+      if (count > 0) console.error(`[worker] reaped ${count} expired run(s)`);
+    } catch (error) {
+      console.error("[worker] reap failed:", error);
+    }
   }
 
   private wait(ms: number): Promise<void> {
@@ -102,7 +187,7 @@ export class RunWorker {
     while (this.running) {
       let run: RunRecord | null = null;
       try {
-        run = await store.claimNextRun();
+        run = await store.claimNextRun(this.options.leaseSeconds);
       } catch (error) {
         console.error("[worker] claim failed:", error);
         if (this.running) await this.wait(pollMs);
@@ -122,7 +207,19 @@ export class RunWorker {
   }
 
   private async execute(run: RunRecord): Promise<void> {
-    const { store, tools, deviceClient, maxSteps, providerFactory } = this.options;
+    const {
+      store,
+      tools,
+      deviceClient,
+      maxSteps,
+      providerFactory,
+      compaction,
+      memory,
+      retry,
+      toolOutputSpillChars,
+      leaseSeconds,
+      heartbeatMs,
+    } = this.options;
     const controller = new AbortController();
     this.active.set(run.id, controller);
 
@@ -147,28 +244,39 @@ export class RunWorker {
       const fresh = await store.getRun(run.id);
       if (!fresh || fresh.status !== "running") return;
 
-      // The model config is a snapshot stored on the run: each message can use
-      // a different user-config model while the engine stays stateless.
       provider = providerFactory(fresh.modelConfig, { runId: run.id, threadId: thread.id });
 
       await store.appendEvent(run.id, { type: "run.started", model: modelName });
 
-      // Cross-instance cancellation: the HTTP route writes "cancelled" to the
-      // database; any worker notices on its next poll and aborts the stream.
-      // Start it before compaction so a long summarization call is cancellable.
+      // Cross-instance cancellation + lease heartbeat. Started before
+      // compaction so a long summarization call is cancellable too.
+      let lastHeartbeat = Date.now();
+      let polling = false;
       watcher = setInterval(() => {
-        void store
-          .getRun(run.id)
-          .then((current) => {
+        if (polling) return;
+        polling = true;
+        void (async () => {
+          try {
+            const current = await store.getRun(run.id);
             if (!this.running || current?.status === "cancelled") {
               controller.abort();
+              return;
             }
-          })
-          .catch(() => undefined);
+            if (Date.now() - lastHeartbeat >= heartbeatMs) {
+              lastHeartbeat = Date.now();
+              const alive = await store.heartbeatRun(run.id, leaseSeconds);
+              if (!alive) controller.abort();
+            }
+          } catch {
+            // Transient DB errors are retried on the next tick.
+          } finally {
+            polling = false;
+          }
+        })();
       }, 250);
       watcher.unref?.();
 
-      const history = await store.listMessages(thread.id);
+      const history = await store.listMessages(thread.id, { includeToolSteps: true });
       // Devices mounted in this thread decide where each tool call runs.
       const mounted = await store.listThreadDevices(thread.id);
       const primaryDevice = mounted.find((device) => device.isPrimary) ?? mounted[0];
@@ -182,113 +290,96 @@ export class RunWorker {
         local: tools,
         devices: deviceTargets,
         primaryDeviceId: primaryDevice?.deviceId ?? localDeviceId(""),
-        localDeviceIds: new Set(mounted.filter((d) => d.deviceLocal).map((d) => d.deviceId)),
+        localDeviceIds: new Set(
+          mounted.filter((device) => device.deviceLocal).map((device) => device.deviceId),
+        ),
         remote: deviceClient,
       });
       const memories = await store
-        .listMemoriesForPrompt(
-          thread.workspaceId,
-          this.options.memory.promptLimit,
-          this.options.memory.promptMaxChars,
-        )
+        .listMemoriesForPrompt(thread.workspaceId, memory.promptLimit, memory.promptMaxChars)
         .catch((error) => {
           console.error("[worker] load memories failed:", error);
           return [] as string[];
         });
 
-      let summary = thread.compactionSummary;
-      let throughOrdinal = thread.compactedThroughOrdinal;
-      const contextWindow = fresh.modelConfig.contextWindow ?? 128_000;
-      const thresholdTokens =
-        this.options.compaction.triggerTokens > 0
-          ? this.options.compaction.triggerTokens
-          : Math.max(
-              1,
-              Math.floor(contextWindow * this.options.compaction.thresholdRatio) -
-                this.options.compaction.reserveTokens,
-            );
-      const plan = planCompaction(
-        history.map((message) => ({
-          ordinal: message.ordinal,
-          role: message.role,
-          content:
-            message.role === "assistant"
-              ? appendToolEvidence(message.content, message.meta?.tools)
-              : message.content,
-        })),
-        {
-          thresholdTokens,
-          retainMessages: this.options.compaction.retainMessages,
-          compactedThroughOrdinal: throughOrdinal,
-        },
-      );
-      if (plan) {
-        try {
-          let compacted = "";
-          const compactionStream = provider.stream({
-            messages: buildCompactionMessages({
-              systemPrompt: buildSystemPrompt({
-                workspacePath: thread.workspacePath,
-                platform: process.platform,
-              }),
-              previousSummary: summary,
-              toCompact: plan.toCompact,
+      let outcome = await compaction.maybeCompact({
+        run: fresh,
+        thread,
+        history,
+        provider,
+        signal: controller.signal,
+      });
+
+      const buildMessages = (): ModelMessage[] => {
+        const contextMessage = buildContextMessage({
+          conversationSummary: outcome.summary,
+          memories,
+        });
+        const historyMessages = sanitizeHistory(
+          history
+            .filter((message) => message.ordinal > outcome.throughOrdinal)
+            .map(toModelMessage)
+            .filter((message): message is ModelMessage => message !== null),
+        );
+        return [
+          {
+            role: "system",
+            content: buildSystemPrompt({
+              workspacePath: thread.workspacePath,
+              platform: process.platform,
+              devices: deviceTargets,
+              primaryDeviceId: primaryDevice?.deviceId,
             }),
-            tools: [],
-            signal: controller.signal,
-          });
-          for await (const part of compactionStream) {
-            if (part.type === "text_delta") compacted += part.delta;
-          }
-          if (compacted.trim()) {
-            summary = compacted.trim();
-            throughOrdinal = plan.throughOrdinal;
-            await store.updateThreadCompaction(thread.id, summary, throughOrdinal);
-            await store.appendEvent(run.id, {
-              type: "context.compacted",
-              fromOrdinal: plan.toCompact[0]!.ordinal,
-              toOrdinal: plan.throughOrdinal,
-              summaryChars: summary.length,
-              beforeTokens: plan.beforeTokens,
-            });
-          }
-        } catch (error) {
-          if (controller.signal.aborted) throw error;
-          console.error(`[worker] compaction failed for run ${run.id}:`, error);
-        }
-      }
+          },
+          ...(contextMessage ? [contextMessage] : []),
+          ...historyMessages,
+        ];
+      };
 
-      const messages: ModelMessage[] = [
-        {
-          role: "system",
-          content: buildSystemPrompt({
-            workspacePath: thread.workspacePath,
-            platform: process.platform,
-            devices: deviceTargets,
-            primaryDeviceId: primaryDevice?.deviceId,
-            conversationSummary: summary,
-            memories,
+      const persistence: AgentLoopPersistence = {
+        saveAssistantStep: ({ toolCalls }) =>
+          store.saveAssistantStep({
+            threadId: thread.id,
+            runId: run.id,
+            toolCalls,
           }),
+        saveToolResult: ({ toolCallId, name, content }) =>
+          store.saveToolResult({
+            threadId: thread.id,
+            runId: run.id,
+            toolCallId,
+            name,
+            content,
+          }),
+        spillToolOutput: async ({ toolName, content }) => {
+          const id = await store.saveToolOutput({
+            runId: run.id,
+            threadId: thread.id,
+            toolName,
+            content,
+          });
+          return { id };
         },
-        ...history
-          .filter((message) => message.ordinal > throughOrdinal)
-          .map((message) => ({
-            role: message.role,
-            content: message.content,
-          })),
-      ];
+      };
 
-      const loop = new AgentLoop({ provider, tools: router, maxSteps });
-      const result = await loop.run({
+      const loop = new AgentLoop({
+        provider,
+        tools: router,
+        maxSteps,
+        retry,
+        toolOutputSpillChars,
+      });
+
+      const loopInput = {
         runId: run.id,
         threadId: thread.id,
         workspaceId: thread.workspaceId,
         workspacePath: thread.workspacePath,
         devices: deviceTargets,
         primaryDeviceId: primaryDevice?.deviceId,
-        messages,
         signal: controller.signal,
-        emit: async (event) => {
+        persistence,
+        emit: async (event: AgentLoopEvent) => {
           if (event.type === "message.delta") {
             partialText += event.delta;
             await deltas.push(event.delta);
@@ -297,21 +388,54 @@ export class RunWorker {
           await deltas.flush();
           await store.appendEvent(run.id, event);
         },
-      });
+      };
 
-      const usage: TokenUsage = result.usage;
+      let result: AgentLoopResult;
+      try {
+        result = await loop.run({ ...loopInput, messages: buildMessages() });
+      } catch (error) {
+        if (
+          error instanceof ModelRequestError &&
+          error.code === "CONTEXT_WINDOW_EXCEEDED" &&
+          partialText.length === 0
+        ) {
+          // The provider rejected the request before producing output. Force a
+          // compaction of all answered history and retry the run once.
+          outcome = await compaction.maybeCompact({
+            run: fresh,
+            thread,
+            history,
+            provider,
+            signal: controller.signal,
+            force: true,
+          });
+          if (outcome.compacted) {
+            result = await loop.run({ ...loopInput, messages: buildMessages() });
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
+        }
+      }
+
+      const stopReason = result.stopReason;
+      const finalContent =
+        result.content.trim() ||
+        (stopReason === "max_steps" ? "已达到最大推理步数，本次运行已停止。" : result.content);
       const meta: AssistantMeta = {
         model: modelName,
         steps: result.steps,
         tools: result.tools,
+        ...(stopReason ? { stopReason } : {}),
       };
 
       await deltas.flush();
       const completed = await store.finalizeCompletedRun(
         run.id,
         thread.id,
-        result.content,
-        usage,
+        finalContent,
+        result.usage,
         meta,
       );
       if (completed) return; // completed status + terminal event committed atomically
@@ -324,7 +448,7 @@ export class RunWorker {
             runId: run.id,
             threadId: thread.id,
             content: result.content,
-            usage,
+            usage: result.usage,
             meta,
           })
           .catch((error) => console.error("[worker] finalize cancelled run failed:", error));

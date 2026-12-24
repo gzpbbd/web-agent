@@ -13,6 +13,7 @@ export function buildMemoryTools(store: EngineStore): ToolDefinition[] {
   return [
     {
       name: "save_memory",
+      timeoutMs: 10_000,
       description:
         "保存一条需要长期记住的用户事实或偏好（跨会话生效）。只在用户明确说“记住…”或给出以后可复用的稳定信息时调用；不要保存一次性任务细节、密码、令牌等敏感凭据。",
       parameters: {
@@ -40,6 +41,8 @@ export function buildMemoryTools(store: EngineStore): ToolDefinition[] {
     },
     {
       name: "search_memories",
+      readOnly: true,
+      timeoutMs: 10_000,
       description:
         "检索这个工作区的长期记忆。需要回忆用户偏好、约定或历史决定时调用；query 为空则返回最近使用的记忆。",
       parameters: {

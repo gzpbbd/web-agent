@@ -3,11 +3,12 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import type { ToolContext } from "../src/domain/tools.ts";
+import { ToolRegistry, type ToolContext } from "../src/domain/tools.ts";
 import { buildBuiltinTools } from "../src/infrastructure/tools/builtin.ts";
 
 let workspace = "";
 const tools = new Map(buildBuiltinTools().map((tool) => [tool.name, tool]));
+const registry = new ToolRegistry(buildBuiltinTools());
 
 function context(overrides: Partial<ToolContext> = {}): ToolContext {
   return {
@@ -23,7 +24,7 @@ function context(overrides: Partial<ToolContext> = {}): ToolContext {
 async function execute(name: string, args: Record<string, unknown>, ctx = context()) {
   const tool = tools.get(name);
   assert.ok(tool, `tool ${name} should exist`);
-  return tool.execute(args, ctx);
+  return registry.execute(name, args, ctx);
 }
 
 before(async () => {

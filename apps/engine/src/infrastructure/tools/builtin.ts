@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { promises as fs, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type {
   ToolContext,
   ToolDefinition,
   ToolExecutionResult,
 } from "../../domain/tools.ts";
+import { ToolError } from "../../domain/tools.ts";
 
 const MAX_READ_CHARS = 30_000;
 const MAX_READ_FILE_BYTES = 2_000_000;
@@ -41,13 +42,24 @@ function clampInteger(
 
 /** Resolves a path and refuses anything outside the workspace root. */
 function resolveInsideWorkspace(workspacePath: string, relativePath: string): string {
-  const root = path.resolve(workspacePath);
+  const root = realpathSync.native(path.resolve(workspacePath));
   const target = path.resolve(root, relativePath);
-  const relative = path.relative(root, target);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error("路径必须位于当前工作区内");
+  // Resolve symlinks on the deepest existing ancestor, then re-append the
+  // not-yet-created tail. This blocks symlink escapes that a plain prefix
+  // check would miss.
+  let existing = target;
+  const tail: string[] = [];
+  while (!existsSync(existing)) {
+    tail.unshift(path.basename(existing));
+    existing = path.dirname(existing);
   }
-  return target;
+  const realExisting = realpathSync.native(existing);
+  const realTarget = tail.length === 0 ? realExisting : path.join(realExisting, ...tail);
+  const relative = path.relative(root, realTarget);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new ToolError("PATH_OUTSIDE_WORKSPACE", "路径必须位于当前工作区内");
+  }
+  return realTarget;
 }
 
 function toPosix(value: string): string {
@@ -87,6 +99,8 @@ async function* walkFiles(
 
 const readFile: ToolDefinition = {
   name: "read_file",
+  readOnly: true,
+  timeoutMs: 15_000,
   description:
     "读取当前工作区内的文本文件，返回带行号的内容。可以只读取一段行范围（start_line 从 1 开始）。",
   parameters: {
@@ -127,6 +141,7 @@ const readFile: ToolDefinition = {
       }
       return textResult(true, content);
     } catch (error) {
+      if (error instanceof ToolError) throw error;
       return textResult(false, `读取失败：${messageOf(error)}`);
     }
   },
@@ -138,6 +153,7 @@ const readFile: ToolDefinition = {
 
 const writeFile: ToolDefinition = {
   name: "write_file",
+  timeoutMs: 15_000,
   description:
     "在当前工作区内创建或覆盖一个文本文件（自动创建父目录）。append 为 true 时追加到文件末尾。",
   parameters: {
@@ -167,6 +183,7 @@ const writeFile: ToolDefinition = {
         `已${args.append === true ? "追加" : "写入"} ${toPosix(path.relative(path.resolve(ctx.workspacePath), absolute))}（${Buffer.byteLength(args.content, "utf8")} 字节）`,
       );
     } catch (error) {
+      if (error instanceof ToolError) throw error;
       return textResult(false, `写入失败：${messageOf(error)}`);
     }
   },
@@ -178,6 +195,8 @@ const writeFile: ToolDefinition = {
 
 const searchFiles: ToolDefinition = {
   name: "search_files",
+  readOnly: true,
+  timeoutMs: 30_000,
   description:
     "在当前工作区内搜索文件名和文本内容（不区分大小写的子串匹配），返回相对路径、行号和匹配行。",
   parameters: {
@@ -226,6 +245,7 @@ const searchFiles: ToolDefinition = {
       const suffix = results.length >= limit ? `\n[已达到上限 ${limit} 条]` : "";
       return textResult(true, results.join("\n") + suffix);
     } catch (error) {
+      if (error instanceof ToolError) throw error;
       return textResult(false, `搜索失败：${messageOf(error)}`);
     }
   },
@@ -332,6 +352,7 @@ function runShellCommand(
 
 const runShell: ToolDefinition = {
   name: "run_shell",
+  timeoutMs: 35_000,
   description:
     "在当前工作区目录下执行一条 shell 命令，返回退出码、stdout 与 stderr。Windows 上由 cmd.exe 执行；默认超时 30 秒。",
   parameters: {

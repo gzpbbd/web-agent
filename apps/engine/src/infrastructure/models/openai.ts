@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { ModelRequestError } from "../../domain/model.ts";
 import type {
   ModelMessage,
+  ModelErrorCode,
   ModelProvider,
   ModelStreamPart,
   ModelStreamRequest,
@@ -13,6 +15,31 @@ import {
   type RawUsage,
 } from "./usage.ts";
 import { redactHeaders, truncateBody, type HttpLogRecorder } from "../logging/http-log.ts";
+
+const CONTEXT_LENGTH_PATTERN =
+  /context[_ ]length|context window|maximum context|too many tokens|token limit|exceeds? (the )?context|input is too long/i;
+
+function retryAfterMs(headers: Headers): number | undefined {
+  const value = headers.get("retry-after");
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(value);
+  if (Number.isFinite(date)) return Math.max(0, date - Date.now());
+  return undefined;
+}
+
+function isContextLengthError(status: number, body: string): boolean {
+  if (status !== 400 && status !== 413 && status !== 422) return false;
+  return CONTEXT_LENGTH_PATTERN.test(body) || /context_length_exceeded/i.test(body);
+}
+
+function classifyHttpError(status: number, body: string): ModelErrorCode {
+  if (status === 429) return "RATE_LIMIT";
+  if (status >= 500) return "SERVER";
+  if (isContextLengthError(status, body)) return "CONTEXT_WINDOW_EXCEEDED";
+  return "HTTP";
+}
 
 export interface OpenAICompatibleOptions {
   baseUrl: string;
@@ -182,9 +209,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
       recordHttpLog();
       if (request.signal.aborted) throw new DOMException("Aborted", "AbortError");
       if (timeout.aborted) {
-        throw new Error(`模型请求超时（${this.options.timeoutMs}ms）`);
+        throw new ModelRequestError(
+          `模型请求超时（${this.options.timeoutMs}ms）`,
+          "TIMEOUT",
+        );
       }
-      throw error;
+      throw new ModelRequestError(`模型请求失败: ${logError}`, "TRANSPORT");
     }
 
     responseStatus = response.status;
@@ -197,14 +227,17 @@ export class OpenAICompatibleProvider implements ModelProvider {
       appendResponseText(body);
       logError = `模型服务返回 ${response.status}`;
       recordHttpLog();
-      throw new Error(
+      throw new ModelRequestError(
         `模型服务返回 ${response.status}: ${body.replace(/\s+/g, " ").slice(0, 300)}`,
+        classifyHttpError(response.status, body),
+        response.status,
+        retryAfterMs(response.headers),
       );
     }
     if (!response.body) {
       logError = "模型服务没有返回流式响应体";
       recordHttpLog();
-      throw new Error("模型服务没有返回流式响应体");
+      throw new ModelRequestError("模型服务没有返回流式响应体", "TRANSPORT");
     }
 
     const accumulated = new Map<
@@ -229,7 +262,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
         } catch {
           continue;
         }
-        if (chunk.error?.message) throw new Error(`模型服务错误: ${chunk.error.message}`);
+        if (chunk.error?.message) {
+          throw new ModelRequestError(
+            `模型服务错误: ${chunk.error.message}`,
+            "PROVIDER_ERROR",
+          );
+        }
         if (chunk.usage) rawUsage = chunk.usage;
 
         const choice = chunk.choices?.[0];
@@ -258,9 +296,13 @@ export class OpenAICompatibleProvider implements ModelProvider {
       logError = error instanceof Error ? error.message : String(error);
       if (request.signal.aborted) throw new DOMException("Aborted", "AbortError");
       if (timeout.aborted) {
-        throw new Error(`模型请求超时（${this.options.timeoutMs}ms）`);
+        throw new ModelRequestError(
+          `模型请求超时（${this.options.timeoutMs}ms）`,
+          "TIMEOUT",
+        );
       }
-      throw error;
+      if (error instanceof ModelRequestError) throw error;
+      throw new ModelRequestError(`模型流读取失败: ${logError}`, "TRANSPORT");
     } finally {
       recordHttpLog();
     }

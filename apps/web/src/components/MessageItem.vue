@@ -62,7 +62,7 @@ async function copyMessage(): Promise<void> {
     class="message"
     :class="[message.role, { live, interrupted: message.meta?.interrupted }]"
   >
-    <template v-if="!isAssistant">
+    <template v-if="message.role === 'user'">
       <div class="user-row">
         <div class="user-bubble">{{ message.content }}</div>
       </div>
@@ -90,6 +90,9 @@ async function copyMessage(): Promise<void> {
 
           <div v-if="message.meta?.interrupted" class="interrupted-note">
             已停止 · 以上是已经生成的部分
+          </div>
+          <div v-else-if="message.meta?.stopReason === 'max_steps'" class="interrupted-note">
+            已达到最大推理步数 · 以上是已经生成的部分
           </div>
 
           <footer v-if="!live && message.content" class="assistant-footer">

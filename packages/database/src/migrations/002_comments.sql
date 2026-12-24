@@ -99,6 +99,8 @@ COMMENT ON COLUMN public.engine_threads.compaction_summary IS
   '自动上下文压缩生成的检查点摘要；为空表示尚未压缩过。';
 COMMENT ON COLUMN public.engine_threads.compacted_through_ordinal IS
   '已被摘要覆盖的最大 engine_messages.ordinal；构造模型上下文时跳过 ordinal 小于等于该值的消息。';
+COMMENT ON COLUMN public.engine_threads.compaction_failures IS
+  '连续摘要失败次数；达到 COMPACT_MAX_FAILURES 后暂停自动压缩，成功一次或切换模型后恢复。';
 COMMENT ON COLUMN public.engine_threads.created_at IS
   '创建时间。';
 COMMENT ON COLUMN public.engine_threads.updated_at IS
@@ -126,6 +128,10 @@ COMMENT ON COLUMN public.engine_runs.started_at IS
   'worker 领取并开始执行的时间。';
 COMMENT ON COLUMN public.engine_runs.finished_at IS
   '进入终态（completed / failed / cancelled）的时间。';
+COMMENT ON COLUMN public.engine_runs.heartbeat_at IS
+  'worker 最近一次心跳时间；运行期间定期刷新。';
+COMMENT ON COLUMN public.engine_runs.lease_expires_at IS
+  '运行租约过期时间；running 且已过期的 run 会被回收为 failed。';
 
 
 COMMENT ON TABLE public.engine_messages IS
@@ -149,6 +155,12 @@ COMMENT ON COLUMN public.engine_messages.meta IS
   'assistant 消息的附加信息（jsonb）：model（模型名）、steps（ReAct 步数）、tools（工具调用轨迹数组：name / arguments / ok / resultPreview / durationMs）、interrupted（是否被中断）。';
 COMMENT ON COLUMN public.engine_messages.created_at IS
   '写入时间。';
+COMMENT ON COLUMN public.engine_messages.tool_calls IS
+  'assistant 步骤消息的 tool_calls 数组（jsonb：id / name / arguments）；只在中途步骤写入。';
+COMMENT ON COLUMN public.engine_messages.tool_call_id IS
+  'tool 结果消息对应的 tool_call id。';
+COMMENT ON COLUMN public.engine_messages.name IS
+  'tool 结果消息对应的工具名。';
 
 
 COMMENT ON TABLE public.engine_events IS
@@ -183,6 +195,16 @@ COMMENT ON COLUMN public.engine_memories.updated_at IS
   '最后更新时间（重复保存相同内容时刷新）。';
 COMMENT ON COLUMN public.engine_memories.last_used_at IS
   '最后一次被注入系统提示的时间；用于排序和后续淘汰策略。';
+
+
+COMMENT ON TABLE public.engine_tool_outputs IS
+  '引擎端-工具输出落盘。超过 TOOL_OUTPUT_SPILL_CHARS 的工具结果完整原文保存在这里，模型只看到头尾与 read_tool_output(id)。';
+COMMENT ON COLUMN public.engine_tool_outputs.id IS '输出 ID（UUID），模型用 read_tool_output 读取。';
+COMMENT ON COLUMN public.engine_tool_outputs.run_id IS '产生该输出的运行 ID（可为空）。';
+COMMENT ON COLUMN public.engine_tool_outputs.thread_id IS '所属会话 ID；读取时校验归属。';
+COMMENT ON COLUMN public.engine_tool_outputs.tool_name IS '工具名。';
+COMMENT ON COLUMN public.engine_tool_outputs.content IS '完整原文。';
+COMMENT ON COLUMN public.engine_tool_outputs.created_at IS '写入时间。';
 
 
 COMMENT ON TABLE public.infra_http_logs IS

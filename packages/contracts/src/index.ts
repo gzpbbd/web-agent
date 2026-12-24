@@ -186,6 +186,7 @@ export interface ToolTrace {
   durationMs?: number;
   /** 本次调用实际发往的设备；内存类工具没有设备。 */
   deviceId?: string;
+  errorCode?: string;
 }
 
 export interface AssistantMeta {
@@ -193,9 +194,18 @@ export interface AssistantMeta {
   steps?: number;
   tools?: ToolTrace[];
   interrupted?: boolean;
+  /** Set when the loop stopped because it reached the step budget. */
+  stopReason?: "max_steps";
 }
 
-export type MessageRole = "user" | "assistant";
+export type MessageRole = "user" | "assistant" | "tool";
+
+export interface ToolCallDto {
+  id: string;
+  name: string;
+  /** Raw JSON string, exactly as returned by the model. */
+  arguments: string;
+}
 
 export interface MessageDto {
   id: string;
@@ -204,6 +214,11 @@ export interface MessageDto {
   role: MessageRole;
   content: string;
   runId: string | null;
+  /** Present on intermediate assistant steps that requested tools. */
+  toolCalls?: ToolCallDto[];
+  /** Present on tool result messages. */
+  toolCallId?: string | null;
+  name?: string | null;
   createdAt: string;
   usage: TokenUsage | null;
   meta: AssistantMeta | null;
@@ -251,6 +266,15 @@ export type RunEvent =
       toOrdinal: number;
       summaryChars: number;
       beforeTokens: number;
+      reason: "pressure" | "overflow";
+    }
+  | {
+      type: "model.retry";
+      runId: string;
+      attempt: number;
+      delayMs: number;
+      code: string;
+      message: string;
     }
   | { type: "message.delta"; runId: string; delta: string }
   | {

@@ -37,6 +37,43 @@ export interface ModelStreamRequest {
   signal: AbortSignal;
 }
 
+export type ModelErrorCode =
+  | "RATE_LIMIT"
+  | "SERVER"
+  | "TIMEOUT"
+  | "TRANSPORT"
+  | "CONTEXT_WINDOW_EXCEEDED"
+  | "HTTP"
+  | "PROVIDER_ERROR"
+  | "EMPTY_RESPONSE";
+
+/**
+ * Structured provider failure. `retryable` decides whether the agent loop may
+ * retry the whole step; `CONTEXT_WINDOW_EXCEEDED` is handled by the worker's
+ * compaction recovery instead of the generic retry path.
+ */
+export class ModelRequestError extends Error {
+  constructor(
+    message: string,
+    public readonly code: ModelErrorCode,
+    public readonly status?: number,
+    public readonly retryAfterMs?: number,
+  ) {
+    super(message);
+    this.name = "ModelRequestError";
+  }
+
+  get retryable(): boolean {
+    return (
+      this.code === "RATE_LIMIT" ||
+      this.code === "SERVER" ||
+      this.code === "TIMEOUT" ||
+      this.code === "TRANSPORT" ||
+      this.code === "EMPTY_RESPONSE"
+    );
+  }
+}
+
 /** Port implemented by the model adapter. The first version has one: OpenAI-compatible. */
 export interface ModelProvider {
   readonly model: string;

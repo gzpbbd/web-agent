@@ -29,8 +29,17 @@ const envSchema = z.object({
   COMPACT_RESERVE_TOKENS: z.coerce.number().int().min(0).default(8_192),
   COMPACT_RETAIN_MESSAGES: z.coerce.number().int().min(0).max(50).default(6),
   COMPACT_TRIGGER_TOKENS: z.coerce.number().int().min(0).default(0),
+  COMPACT_MAX_FAILURES: z.coerce.number().int().min(1).max(20).default(3),
   MEMORY_PROMPT_LIMIT: z.coerce.number().int().min(1).max(50).default(12),
   MEMORY_PROMPT_MAX_CHARS: z.coerce.number().int().min(200).max(20_000).default(4_000),
+  MODEL_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  MODEL_RETRY_BASE_MS: z.coerce.number().int().min(0).default(500),
+  MODEL_RETRY_MAX_MS: z.coerce.number().int().min(0).default(10_000),
+  MODEL_RETRY_JITTER: z.coerce.number().min(0).max(1).default(0.1),
+  TOOL_OUTPUT_SPILL_CHARS: z.coerce.number().int().min(1024).max(1_000_000).default(8192),
+  RUN_LEASE_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
+  RUN_HEARTBEAT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
+  RUN_REAP_INTERVAL_MS: z.coerce.number().int().min(1000).max(300_000).default(30_000),
   HTTP_LOG_ENABLED: z
     .string()
     .optional()
@@ -55,8 +64,17 @@ export interface EngineEnv {
   compactReserveTokens: number;
   compactRetainMessages: number;
   compactTriggerTokens: number;
+  compactMaxFailures: number;
   memoryPromptLimit: number;
   memoryPromptMaxChars: number;
+  modelMaxAttempts: number;
+  modelRetryBaseMs: number;
+  modelRetryMaxMs: number;
+  modelRetryJitter: number;
+  toolOutputSpillChars: number;
+  runLeaseSeconds: number;
+  runHeartbeatMs: number;
+  runReapIntervalMs: number;
   httpLogEnabled: boolean;
   httpLogMaxBodyChars: number;
   httpLogRetentionDays: number;
@@ -80,8 +98,17 @@ export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
     compactReserveTokens: parsed.COMPACT_RESERVE_TOKENS,
     compactRetainMessages: parsed.COMPACT_RETAIN_MESSAGES,
     compactTriggerTokens: parsed.COMPACT_TRIGGER_TOKENS,
+    compactMaxFailures: parsed.COMPACT_MAX_FAILURES,
     memoryPromptLimit: parsed.MEMORY_PROMPT_LIMIT,
     memoryPromptMaxChars: parsed.MEMORY_PROMPT_MAX_CHARS,
+    modelMaxAttempts: parsed.MODEL_MAX_ATTEMPTS,
+    modelRetryBaseMs: parsed.MODEL_RETRY_BASE_MS,
+    modelRetryMaxMs: parsed.MODEL_RETRY_MAX_MS,
+    modelRetryJitter: parsed.MODEL_RETRY_JITTER,
+    toolOutputSpillChars: parsed.TOOL_OUTPUT_SPILL_CHARS,
+    runLeaseSeconds: parsed.RUN_LEASE_SECONDS,
+    runHeartbeatMs: parsed.RUN_HEARTBEAT_MS,
+    runReapIntervalMs: parsed.RUN_REAP_INTERVAL_MS,
     httpLogEnabled: parsed.HTTP_LOG_ENABLED,
     httpLogMaxBodyChars: parsed.HTTP_LOG_MAX_BODY_CHARS,
     httpLogRetentionDays: parsed.HTTP_LOG_RETENTION_DAYS,
