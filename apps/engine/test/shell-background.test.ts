@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { ToolRegistry, type ToolContext } from "../src/domain/tools.ts";
-import { buildBuiltinTools } from "../src/infrastructure/tools/builtin.ts";
+import { buildBuiltinTools, toolHelpers } from "../src/infrastructure/tools/builtin.ts";
 
 let workspace = "";
 const registry = new ToolRegistry(buildBuiltinTools());
@@ -82,4 +82,22 @@ test("foreground run_shell still reports exit codes", async () => {
   assert.equal(result.ok, true);
   assert.match(result.content, /退出码 0/);
   assert.match(result.content, /fg-ok/);
+});
+
+test("shell output decoding: UTF-8 passes through, OEM bytes fall back to the locale code page", async () => {
+  assert.equal(toolHelpers.decodeShellOutput([Buffer.from("纯 UTF-8 输出", "utf8")]), "纯 UTF-8 输出");
+  // "你好" encoded as GBK (CP936), what cmd.exe built-ins emit on zh-CN Windows.
+  const gbk = Buffer.from([0xc4, 0xe3, 0xba, 0xc3]);
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase();
+  if (locale.startsWith("zh")) {
+    assert.equal(toolHelpers.decodeShellOutput([gbk]), "你好");
+  } else {
+    assert.notEqual(toolHelpers.decodeShellOutput([gbk]), "\ufffd\ufffd\ufffd\ufffd");
+  }
+  if (process.platform !== "win32") return;
+  // Real cmd.exe: a Chinese file name listed by `dir /b` must come back readable.
+  await fs.writeFile(path.join(workspace, "测试文件.txt"), "x", "utf8");
+  const listed = await registry.execute("run_shell", { command: "dir /b" }, context());
+  assert.equal(listed.ok, true, listed.content);
+  assert.match(listed.content, /测试文件\.txt/);
 });

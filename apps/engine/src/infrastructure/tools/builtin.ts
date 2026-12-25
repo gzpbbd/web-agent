@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { promises as fs, existsSync, realpathSync, statSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import type {
   ToolContext,
@@ -520,10 +521,37 @@ function appendBounded(record: ShellProcess, stream: "stdout" | "stderr", chunk:
 }
 
 interface ShellHandlers {
-  onStdout(chunk: string): void;
-  onStderr(chunk: string): void;
+  onStdout(chunk: Buffer): void;
+  onStderr(chunk: Buffer): void;
   onClose(code: number | null, signal: NodeJS.Signals | null): void;
   onError(message: string): void;
+}
+
+/** OEM code page for the OS locale, used when shell output is not UTF-8. */
+function oemEncoding(): string {
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase();
+  if (locale.startsWith("zh")) return "gbk";
+  if (locale.startsWith("ja")) return "shift_jis";
+  if (locale.startsWith("ko")) return "euc-kr";
+  if (locale.startsWith("ru") || locale.startsWith("uk")) return "windows-1251";
+  return "windows-1252";
+}
+
+/**
+ * cmd.exe built-ins (dir, type, …) write in the OEM code page when there is
+ * no console to switch (`windowsHide` spawns without one, so `chcp` cannot
+ * help). Programs such as node/curl write UTF-8. Decode as UTF-8 first and
+ * fall back to the locale's OEM code page only when the bytes are not valid
+ * UTF-8.
+ */
+export function decodeShellOutput(chunks: Buffer[]): string {
+  if (chunks.length === 0) return "";
+  const combined = Buffer.concat(chunks);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(combined);
+  } catch {
+    return new TextDecoder(oemEncoding()).decode(combined);
+  }
 }
 
 function spawnShell(command: string, cwd: string, handlers: ShellHandlers): ChildProcess {
@@ -534,8 +562,8 @@ function spawnShell(command: string, cwd: string, handlers: ShellHandlers): Chil
     env: { ...process.env, WORKSPACE_DIR: cwd },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stdout?.on("data", (chunk: Buffer) => handlers.onStdout(chunk.toString("utf8")));
-  child.stderr?.on("data", (chunk: Buffer) => handlers.onStderr(chunk.toString("utf8")));
+  child.stdout?.on("data", (chunk: Buffer) => handlers.onStdout(chunk));
+  child.stderr?.on("data", (chunk: Buffer) => handlers.onStderr(chunk));
   child.on("error", (error) => handlers.onError(messageOf(error)));
   child.on("close", (code, signal) => handlers.onClose(code, signal));
   return child;
@@ -560,8 +588,17 @@ function runShellCommand(
     let stopReason: "timeout" | "aborted" | null = null;
     let timer: NodeJS.Timeout | undefined;
     let graceTimer: NodeJS.Timeout | undefined;
-    let stdout = "";
-    let stderr = "";
+    // Raw bytes until the command exits: the encoding is only known then.
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    const stdoutBudget = { bytes: 0 };
+    const stderrBudget = { bytes: 0 };
+    const append = (chunks: Buffer[], chunk: Buffer, budget: { bytes: number }): void => {
+      if (budget.bytes >= MAX_SHELL_OUTPUT * 4) return;
+      const accepted = chunk.subarray(0, MAX_SHELL_OUTPUT * 4 - budget.bytes);
+      budget.bytes += accepted.byteLength;
+      chunks.push(accepted);
+    };
 
     const finish = (ok: boolean, content: string): void => {
       if (settled) return;
@@ -576,13 +613,15 @@ function runShellCommand(
     try {
       child = spawnShell(command, cwd, {
         onStdout: (chunk) => {
-          stdout = (stdout + chunk).slice(0, MAX_SHELL_OUTPUT + 1);
+          append(stdoutChunks, chunk, stdoutBudget);
         },
         onStderr: (chunk) => {
-          stderr = (stderr + chunk).slice(0, MAX_SHELL_OUTPUT + 1);
+          append(stderrChunks, chunk, stderrBudget);
         },
         onError: (message) => finish(false, `执行 shell 失败：${message}`),
         onClose: (code, exitSignal) => {
+          const stdout = decodeShellOutput(stdoutChunks);
+          const stderr = decodeShellOutput(stderrChunks);
           const out = truncateOutput(stdout.trimEnd());
           const err = truncateOutput(stderr.trimEnd());
           const sections: string[] = [];
@@ -614,7 +653,9 @@ function runShellCommand(
           finish(
             false,
             `命令超时（${timeoutMs} ms）\n${
-              stdout || stderr ? truncateOutput((stdout + stderr).trim()).text : "(无输出)"
+              stdoutChunks.length || stderrChunks.length
+                ? truncateOutput((decodeShellOutput(stdoutChunks) + decodeShellOutput(stderrChunks)).trim()).text
+                : "(无输出)"
             }`,
           ),
         2000,
@@ -670,9 +711,13 @@ function startBackgroundProcess(command: string, ctx: ToolContext): ToolExecutio
     finishedAt: null,
   };
   try {
+    // Long-running servers emit UTF-8; a streaming decoder keeps multi-byte
+    // characters intact across chunk boundaries.
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     record.child = spawnShell(command, ctx.workspacePath, {
-      onStdout: (chunk) => appendBounded(record, "stdout", chunk),
-      onStderr: (chunk) => appendBounded(record, "stderr", chunk),
+      onStdout: (chunk) => appendBounded(record, "stdout", stdoutDecoder.write(chunk)),
+      onStderr: (chunk) => appendBounded(record, "stderr", stderrDecoder.write(chunk)),
       onError: (message) => {
         record.spawnError = message;
       },
@@ -844,7 +889,7 @@ export function buildBuiltinTools(): ToolDefinition[] {
 }
 
 /** Exposed for unit tests. */
-export const toolHelpers = { resolveInsideWorkspace };
+export const toolHelpers = { resolveInsideWorkspace, decodeShellOutput };
 
 /** Tools whose execution happens on a device and therefore accept `device`. */
 export const DEVICE_TOOL_NAMES: ReadonlySet<string> = new Set(

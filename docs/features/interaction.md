@@ -1,0 +1,125 @@
+# 产品交互：执行轨迹、会话分叉、文件上传、提问与后台进程
+
+相关：[[project-overview.md|项目速览]] · [[features/subagents.md|子智能体]] · [[features/http-request-logs.md|HTTP 请求日志]] · [[features/permissions.md|权限与审批]]
+
+v5 的目标之一是补齐 harness 的“常用交互”：能看到 agent 到底做了什么（轨迹）、能从任意节点重开（分叉）、能把文件交给 agent（上传）、能在关键处被问一句（`ask_user`）、能跑长时间命令（后台进程）。下面按功能说明数据流与取舍。
+
+## 执行轨迹（Trace）
+
+### 数据流
+
+```text
+GET /api/conversations/:id/trace[?runId=]
+  → admin 校验会话归属 → engine GET /v1/threads/:id/trace
+      ├─ engine_threads（plan / 摘要 / agent_label / parent）
+      ├─ engine_runs（该线程全部 run）
+      ├─ engine_messages（含 tool 步骤）
+      ├─ engine_events（选中 run；message.delta 单独计数，不进 events）
+      ├─ infra_http_logs（选中 run 的 LLM 请求/响应，kind = llm）
+      ├─ engine_threads WHERE parent_thread_id = :id（子智能体 + 各自最新 run）
+      └─ llmRequest：最后一条带请求体的 HTTP 日志 → 解析为 {model, messages, tools}
+                     没有日志时 → 由 system prompt + context + 该 run 之前的历史重建
+```
+
+- 选中 run 默认是最新一次；`runId` 可切换。
+- `llmRequest.source` 明确区分 `http-log`（真实请求体）与 `reconstructed`（重建，不含记忆，标注为近似）。
+- 子智能体轨迹：`GET /api/conversations/:id/subagents/:childId/trace`，admin 通过 `trace.parentThreadId === :id` 校验归属（子线程不在 `admin_conversations` 里，不能走普通会话鉴权）。
+
+### 前端
+
+`TraceDrawer.vue`（右侧抽屉）五个标签：**步骤**（工具/审批/子智能体/压缩时间线）、**消息**（完整历史含 tool 步骤）、**LLM 请求**（下载 `llm-request.json`、复制 JSON、复制 curl）、**HTTP**（每次请求的状态/耗时/请求体/响应体）、**子智能体**（列表 + 跳转子轨迹）。入口：会话头部的“轨迹”（最新 run）、assistant 消息底部的“轨迹”（该消息所属 run）。
+
+![执行轨迹：步骤时间线](../screenshots/trace-steps.png)
+
+![执行轨迹：LLM 请求体与 curl](../screenshots/trace-llm-request.png)
+
+### 为什么 delta 不直接进 events
+
+`message.delta` 是最高频的事件（批处理后每 run 仍有几十到几百条），对“看步骤”没有价值，最终文本已经在 assistant 消息里；轨迹里只给数量。
+
+## 会话分叉（Fork）
+
+```text
+POST /api/conversations/:id/fork { throughOrdinal?, title? }
+  → admin 生成新会话 id → engine POST /v1/threads/:id/fork { newThreadId, throughOrdinal }
+      事务内：
+        INSERT engine_threads（复制 workspace / plan；摘要只在分叉点 ≥ 压缩边界时复制）
+        INSERT engine_thread_devices … SELECT（复制挂载设备）
+        INSERT engine_messages … SELECT ordinal ≤ 边界（新 id，run_id = NULL）
+  → admin INSERT admin_conversations（forked_from_id, forked_at_ordinal, 标题 + （分叉））
+```
+
+- **边界对齐**：分叉点会回退到最近的一条 user 消息或“无 tool_calls 的 assistant 消息”，保证不会从 tool_call ↔ tool_result 中间切开（模型会拒绝这种历史）。
+- 源会话有活动 run 时返回 `409 THREAD_BUSY`。
+- 复制的消息 `run_id = NULL`：它们不属于任何 run，轨迹里仍可见，但不会把旧 run 的 token 统计算到新会话。
+- 入口：头部“分叉”（整段历史）、user 消息 hover 的“从此分叉”（到这条消息为止，便于改写后重发）。
+
+## 文件上传（Attachments）
+
+```text
+浏览器 multipart(file, 可多个)
+  → admin POST /api/conversations/:id/attachments
+      写入 <workspace>/.web-agent/uploads/<threadId>/<时间戳>-<序号>-<安全文件名>
+      → engine POST /v1/threads/:id/attachments { filename, path(相对工作区), mimeType, sizeBytes }
+          INSERT engine_attachments(run_id NULL)
+  → 发送消息时 sendMessage.attachmentIds = [...]
+      → engine createRunWithUserMessage 在同一事务里 UPDATE run_id = 新 run
+        并把 “[附件] - 文件名（工作区路径：…）” 追加到持久化的 user 消息
+```
+
+- 附件路径随消息**持久化**，后续轮次仍能看到（而不是只注入一次 system context）。
+- 文件本体留在工作区里，agent 用 `read_file` 读；大二进制文件只提供路径引用。
+- 只支持本机设备工作区：远程 Runner 的文件系统不在 admin 进程所在机器，需要走设备总线上传（暂缓）。
+- 未随消息发送的附件可以删除（`DELETE …/attachments/:id`，仅 `run_id IS NULL`），已发送的保留。
+- 单文件上限 20MB、每次最多 10 个；文件名去路径/控制字符，落盘名加时间戳避免覆盖。
+
+## `ask_user`：向用户提问
+
+复用审批管线，但语义不同：
+
+```text
+ask_user(question, options?)
+  → INSERT engine_approvals(tool_name = ask_user, risk = question, args = {question, options})
+  → emit approval.requested → 前端 ApprovalDialog 以“提问”样式展示：选项 chips + 自由输入
+  → 用户“回答” = approved + reason(回答文本)；“跳过” = denied
+  → 工具返回 “用户的回答：…”，或 “用户跳过了这个问题，请基于已有信息继续并说明假设”
+  → 超时：expire + ASK_USER_TIMEOUT（模型据此继续并声明假设）
+```
+
+- `ask_user` 归为 `plan` 风险，任何权限模式都不需要“审批”它本身。
+- 子智能体调用直接返回 `ASK_USER_FORBIDDEN`，并在系统提示里要求把问题写进报告。
+- 审计：`ask_user` / `ask_user.answered` 两条记录。
+
+![ask_user 提问弹窗](../screenshots/ask-user.png)
+
+![附件 chips 与发送](../screenshots/attachment-upload.png)
+
+## 后台进程（background shell）
+
+`run_shell` 前台最长 120 秒，安装依赖 / 启动开发服务器不够用：
+
+| 工具 | 说明 |
+| --- | --- |
+| `run_shell { background: true }` | 立即返回 `processId`；进程活在下令进程（引擎或 Runner）里 |
+| `read_process { processId, wait_ms }` | 返回自上次读取以来的新输出 + 状态；`wait_ms` 可等待结束/新输出 |
+| `kill_process { processId }` | 终止进程树并清理记录 |
+
+- 输出缓冲 64k/流（滚动丢弃并标记 truncated），读游标保证每次只读新内容。
+- 每会话最多 16 个后台进程，TTL 60 分钟，结束 10 分钟后清理记录。
+- 进程**跨 run 存活**：任务结束后开发服务器仍在跑，用户可以直接打开；`processId` 只在启动它的进程里有意义。
+- Windows 下前台命令的输出先按原始字节收集，退出后再解码：合法 UTF-8 直接用，否则回退到 locale 对应的 OEM 代码页（zh-CN → GBK）。原因：`windowsHide` 启动的 `cmd.exe` 没有控制台，`chcp 65001` 不起作用，`dir` 等内建命令会输出 GBK。
+
+## 测试
+
+```powershell
+$env:ADMIN_URL="http://127.0.0.1:4301"; pnpm tsx scripts/smoke-trace-fork-upload.ts  # 上传 → 读取 → 轨迹 → 分叉（真模型）
+$env:WEB_URL="http://127.0.0.1:5174"; python scripts/ui-check-v5.py                 # 8 项 Playwright 交互检查
+pnpm --filter @web-agent/engine test                                                 # ask-user / shell-background 单测
+```
+
+## 面试讲解要点
+
+- **轨迹为什么要同时给“真实请求体”和“重建请求体”？** 调提示词需要看真实发给模型的字节；HTTP 日志可关、会截断、有保留期，重建版本保证离线也能解释上下文，但要诚实标注来源。
+- **分叉为什么要对齐边界？** 模型 API 要求 tool_call 与 tool_result 成对；从中间切会让新会话第一条请求就被拒绝。
+- **附件为什么写进 user 消息而不是 system context？** 持久、可追溯、分叉时随消息复制；system context 每轮重建会丢。
+- **后台进程为什么放在执行进程里而不是引擎统一管理？** 工具在哪台设备执行，进程就在哪台设备；本机与 Runner 复用同一套实现，代价是 `processId` 不能跨进程寻址。

@@ -49,7 +49,14 @@
 - **权限与审批**：三档模式 `full-access` / `auto` / `manual`；审批请求落 `engine_approvals` 并轮询，跨实例可恢复；危险命令在 auto/manual 直接拒绝；`engine_audit_logs` 记录 allow/ask/deny。
 - **计划面板**：`todo_write` 写入 `engine_threads.plan`，系统提示注入当前计划，UI 显示完成进度。
 - **提示词重写**：参考 Codex / dsh / cc-haha，覆盖环境、沟通、任务执行、工具使用、编码规范、上下文/记忆、安全与最终回答；稳定 system prompt + 动态 context message。
-- 详情见 [docs/features/permissions.md](docs/features/permissions.md)、[docs/features/tools.md](docs/features/tools.md)。
+- **子智能体**：`spawn_agent` / `wait_agent` / `send_input` / `close_agent`；子智能体有独立上下文（隐藏线程），继承父级模型与权限模式，深度 1 层、每个父级最多 3 个并发，父 run 结束时取消未完成的子智能体。
+- **长命令与后台进程**：`run_shell background=true` 立即返回 `processId`，`read_process` 按游标读取新输出 / 等待结束，`kill_process` 终止进程树；安装依赖、开发服务器可以跨 run 存活。
+- **`ask_user` 提问**：agent 在必须由用户决定时弹窗提问（选项 chips + 自由输入），回答作为工具结果返回；复用审批管线（`risk=question`）。
+- **执行轨迹与导出**：会话头部 / 每条回复可打开轨迹抽屉：步骤时间线、完整消息（含工具步骤）、LLM 请求体（HTTP 日志开启时为真实请求体，否则由消息重建并标注）、HTTP 请求/响应、子智能体；支持下载 `llm-request.json`、复制 JSON、复制 curl。
+- **会话分叉**：整段分叉或从某条消息“从此分叉”；引擎事务复制线程 / 设备 / 消息，分叉点自动对齐到 user 或最终回答边界。
+- **文件上传**：输入框回形针或拖拽上传（multipart），写入工作区 `.web-agent/uploads/<会话>/`，附件路径随 user 消息持久化并发送给 agent；未发送的附件可移除。
+- **复杂任务基准**：`scripts/benchmark-blog.ts` 让 agent 在空工作区从零实现 Vue 3 + Express + SQLite 的个人博客并本地启动，预算 1000 步 / 30 分钟，GLM-5.4；自动校验文件、接口、登录写入、持久化、前端构建与截图，见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)。
+- 详情见 [docs/features/permissions.md](docs/features/permissions.md)、[docs/features/tools.md](docs/features/tools.md)、[docs/features/subagents.md](docs/features/subagents.md)、[docs/features/interaction.md](docs/features/interaction.md)。
 
 ### v1 明确不在范围内
 
@@ -263,13 +270,17 @@ pnpm docs:check      # Wiki 文档链接与 index.md 登记检查
 pnpm test            # docs:check + 引擎/前端单元测试（不调用真实模型）
 pnpm test:smoke      # API 端到端：真实模型 + 工具 + 压缩/记忆/HTTP 日志（会消耗 token）
 pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 token；需要 Python + Playwright）
+pnpm tsx scripts/smoke-subagents.ts            # 子智能体 spawn → wait → 转述（真实模型）
+pnpm tsx scripts/smoke-trace-fork-upload.ts    # 上传 → 读取 → 轨迹 → 分叉（真实模型）
+python scripts/ui-check-v5.py                  # 轨迹抽屉 / 分叉 / 附件 / ask_user / 审批弹窗（Playwright）
+pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 分钟，真实模型）
 ```
 
 最近一次验证结果：
 
 - `pnpm typecheck`：7 个包全部通过
-- `pnpm docs:check`：11 个文档全部登记、Wiki 链接可解析
-- `pnpm test`：**66/66**（引擎 62：ReAct 5、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 5、编辑工具 6、todo 2；前端路由 3；runner 1）
+- `pnpm docs:check`：14 个文档全部登记、Wiki 链接可解析
+- `pnpm test`：**83/83**（引擎 79：ReAct 5、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 4、后台进程与编码 4；前端路由 3；runner 1）
 - `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
   - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
   - DeepSeek run 2：`search_files → run_shell`，并触发 `context.compacted` 检查点事件
@@ -286,8 +297,12 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
   - 手动审批：manual 模式下 `write_file` 创建 pending 审批，批准后文件落盘、run 完成（API 验证）
   - 危险命令：auto 模式下 `rm -rf /` 被策略拒绝，未产生审批请求（API 验证）
 - `pnpm test:ui`：**11/11**，真实浏览器操作：纯输入框首页、输入框里按路径创建工作区、真实模型 `write_file → read_file`、侧栏行内改名（Esc/Enter）、输入框切换工作区/模型、`/c/:id` 刷新保留会话、新会话回到 `/`、后退恢复会话、切换 Bob 验证隔离与 SSE、移动端首页
+- `pnpm tsx scripts/smoke-subagents.ts`：真实 GLM-5.4 `spawn_agent → wait_agent`，父级只回复子智能体读到的口令
+- `pnpm tsx scripts/smoke-trace-fork-upload.ts`：上传 → `read_file` 读附件 → 轨迹（4 条消息含工具步骤、1 条真实 HTTP 日志、`llmRequest.source=http-log`）→ 分叉到 user 消息 / 整段 / 非法边界 400
+- `python scripts/ui-check-v5.py`：**8/8**，附件 chip → agent 读附件 → 轨迹抽屉（步骤 / LLM 请求 / HTTP）→ 头部分叉 → `ask_user` 弹窗回答“蓝色”进入回复 → manual 模式 `write_file` 审批弹窗
+- `pnpm tsx scripts/benchmark-blog.ts`：**16/16**（GLM-5.4，758s）：agent 用两个子智能体（后端 / 前端）在空工作区从零实现 Vue 3 + Express + SQLite 博客，后台启动服务、curl / node 自测、`npm run build` 通过；截图见 `docs/screenshots/benchmark/`，运行记录见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)
 
-测试输出与截图：`.local-artifacts/ui/`。smoke 与 UI 测试都会在系统临时目录创建测试工作区。
+测试输出与截图：`.local-artifacts/ui/`、`.local-artifacts/ui-v5/`、`.local-artifacts/benchmark/`。smoke、UI 与基准测试都会创建测试工作区。
 
 ## 目录速览
 
@@ -315,30 +330,33 @@ web-agent/
 │  │  ├─ env.ts · index.ts
 │  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher · compaction ·
 │  │                    http-log · memory-tools · retry · tool-parallel · tool-timeout ·
-│  │                    tool-output-spill · realpath · permissions · edit-tools · todo
+│  │                    tool-output-spill · realpath · permissions · edit-tools · todo ·
+│  │                    shell-background · ask-user · subagent-tools · subagent-service
 │  └─ web/src/
 │     ├─ api/client.ts · stores/chat.ts · lib/routing.ts
 │     ├─ test/          routing.test.ts
 │     ├─ components/    AppSidebar · ChatHeader · ChatView · MessageItem · Composer ·
-│     │                 ToolTraceList · MarkdownContent · ApprovalDialog · PlanPanel
+│     │                 ToolTraceList · MarkdownContent · ApprovalDialog · PlanPanel · TraceDrawer
 │     ├─ lib/markdown.ts · styles/main.css · App.vue
 ├─ packages/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
-├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）· docs-check.mjs
+├─ scripts/             smoke.ts · smoke-subagents.ts · smoke-trace-fork-upload.ts（真实模型 API e2e）·
+│                       benchmark-blog.ts（复杂任务基准）· ui-check.py / ui-check-v5.py（Playwright）·
+│                       screenshot.py · docs-check.mjs
 └─ docs/                 index.md（Wiki 索引）· design-decisions.md · deployment.md（公网部署）·
                          features/*.md（compaction · memory · http-request-logs · stability ·
-                         multi-device · permissions · tools）· screenshots/
+                         multi-device · permissions · tools · subagents · interaction）·
+                         benchmarks/blog-task.md · screenshots/
 ```
 
 ## 下一步
 
 1. 真正的账号登录 / 角色权限（当前只有两个种子用户 + 前端选择器）——**公网部署前的硬门槛**，见 [docs/deployment.md](docs/deployment.md)
-2. 子智能体工具（spawn/wait/send/close）、会话分叉、文件上传、轨迹导出与 UI
+2. OS 级沙箱（Windows sandbox / seatbelt / 容器）与细粒度权限（按工具 / 路径 / 设备）
 3. 做梦机制、记忆自动抽取（Codex 式两阶段）与记忆管理 UI
 4. MCP / Skill / 插件
-5. 多设备：Runner 镜像发布到镜像仓库、设备权限审批（当前 Runner 等于把机器 shell 交给 web-agent 使用者）
+5. 多设备：Runner 镜像发布到镜像仓库、设备权限审批、远程设备的文件上传（走设备总线）
 6. 多实例运行租约、生产部署（当前只有单机部署文档，见 docs/deployment.md）
 7. 页面内模型管理（增删 provider / key，当前先通过 config + .env 配置）
-8. HTTP 请求日志的前端查看面板、手动 `/compact` 命令
-9. 确定性评测集（录制回放 + 故障注入指标），以及面向外部用户时的审批/沙箱
+8. 基准扩充：更多任务（修复 bug / 跨文件重构）、确定性评测集（录制回放 + 故障注入指标）、子智能体成本预算

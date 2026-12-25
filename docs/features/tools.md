@@ -1,6 +1,6 @@
 # 工具体系（Tools）
 
-相关：[[project-overview.md|项目速览]] · [[features/permissions.md|权限与审批]] · [[features/multi-device.md|多设备]]
+相关：[[project-overview.md|项目速览]] · [[features/permissions.md|权限与审批]] · [[features/multi-device.md|多设备]] · [[features/subagents.md|子智能体]] · [[features/interaction.md|交互：轨迹、分叉、附件、提问]]
 
 ## 设计原则
 
@@ -20,13 +20,21 @@
 | `search_files` | 读 | 文件名 + 内容子串搜索 |
 | `glob` | 读 | 按 glob 模式找文件（`**/*.ts`） |
 | `grep` | 读 | 正则搜索文件内容，返回 path:line:text |
-| `run_shell` | shell | 在工作区执行命令，带超时与输出上限 |
+| `run_shell` | shell | 在工作区执行命令，默认 30s、最长 120s；`background=true` 后台运行返回 `processId` |
+| `read_process` | shell | 读取后台进程的新输出 / 等待结束（`wait_ms` 最长 30s） |
+| `kill_process` | shell | 终止后台进程树并清理记录 |
+| `ask_user` | 交互 | 向用户提问并等待回答（存为 risk=question 的审批行） |
+| `spawn_agent` | 编排 | 启动子智能体（深度 1、每父最多 3 个并发） |
+| `wait_agent` | 编排 | 等待子智能体完成并取回最终回答 |
+| `send_input` | 编排 | 向已完成的子智能体续发消息 |
+| `close_agent` | 编排 | 关闭子智能体 / 取消其运行 |
 | `save_memory` | 记忆 | 保存工作区长期记忆（去重） |
 | `search_memories` | 记忆 | 关键词检索长期记忆 |
 | `read_tool_output` | 读 | 读取因过长而落盘的工具输出 |
 | `todo_write` | 计划 | 维护当前任务的计划/待办清单 |
 
-> 子智能体工具（`spawn_agent` / `wait_agent` / `send_input` / `close_agent`）在 v5 后续批次加入。
+风险分级（决定是否需要审批，见 [[features/permissions.md|权限与审批]]）：`read_file` / `glob` / `grep` / `search_files` / `read_tool_output` / `search_memories` 为 **read**；
+`todo_write` / `ask_user` / 四个子智能体工具为 **plan**（任何模式直接放行）；`run_shell` 为 **shell**；其余（含 `read_process` / `kill_process` / `save_memory`）为 **write**。
 
 ## 工具结果格式
 
@@ -41,13 +49,14 @@
 
 ## 设备路由
 
-`DEVICE_TOOL_NAMES` 里的工具（文件/shell/glob/grep）在 schema 上多一个 `device` 参数；
+`DEVICE_TOOL_NAMES` = `buildBuiltinTools()`（文件 / shell / 后台进程 / glob / grep）在 schema 上多一个 `device` 参数；
 `DeviceToolRouter` 按设备名/id 路由：本机设备进程内执行，Runner 设备走网关 + Redis 总线。
+后台进程因此活在执行它的进程里（本机 = 引擎，远程 = Runner），`processId` 只在该进程内有效。
 
 ## 测试
 
 ```powershell
-pnpm test   # tools.test.ts / edit-tools.test.ts / todo.test.ts / tool-timeout.test.ts
+pnpm test   # tools / edit-tools / todo / tool-timeout / shell-background / ask-user / subagent-* 测试
 ```
 
 ## 面试讲解要点
@@ -55,3 +64,5 @@ pnpm test   # tools.test.ts / edit-tools.test.ts / todo.test.ts / tool-timeout.t
 - **为什么有 edit_file 和 apply_patch 两个？** 单处精确替换用 edit_file 更简单；多文件/多段补丁用 apply_patch 更接近 Codex 的工作流。
 - **为什么 apply_patch 要两阶段？** 先解析并校验所有文件，再统一写入，避免中途失败留下半套修改。
 - **为什么工具结果要结构化错误码？** 让模型能区分“文件不存在/上下文不匹配/权限拒绝/超时”，而不是靠字符串猜。
+- **为什么 run_shell 要有 background 模式？** 前台命令有硬超时（最长 120s），`npm install` / dev server 这类命令必须能跨 run 存活，并用读游标按需拉取输出，否则要么超时要么撑爆上下文。
+- **为什么 ask_user 复用审批表？** 提问和审批都是“agent 阻塞等待用户决定”，同一套 pending 行 + 轮询 + 弹窗管线即可，只是 `risk=question` 与 UI 语义不同。
