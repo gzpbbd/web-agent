@@ -203,9 +203,12 @@ const writeFile: ToolDefinition = {
       } else {
         await fs.writeFile(absolute, args.content, "utf8");
       }
+      // Relative to the real workspace root: if the workspace path is a symlink
+      // (e.g. /tmp → /private/tmp on macOS), resolving against the raw path would
+      // print "../../private/tmp/..." for a file that is inside the workspace.
       return textResult(
         true,
-        `已${args.append === true ? "追加" : "写入"} ${toPosix(path.relative(path.resolve(ctx.workspacePath), absolute))}（${Buffer.byteLength(args.content, "utf8")} 字节）`,
+        `已${args.append === true ? "追加" : "写入"} ${toPosix(path.relative(workspaceRoot(ctx.workspacePath), absolute))}（${Buffer.byteLength(args.content, "utf8")} 字节）`,
       );
     } catch (error) {
       if (error instanceof ToolError) throw error;

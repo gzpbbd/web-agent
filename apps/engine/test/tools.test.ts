@@ -159,3 +159,20 @@ test("every tool reports a missing workspace directory instead of a raw ENOENT",
     assert.equal(result.error?.code, "WORKSPACE_MISSING", `${name} error code`);
   }
 });
+
+test("write_file reports paths relative to the real workspace when the workspace is a symlink", async () => {
+  const link = path.join(os.tmpdir(), `webagent-link-${Date.now()}`);
+  try {
+    await fs.symlink(workspace, link, "dir");
+  } catch {
+    return; // creating symlinks needs extra privileges on some Windows setups
+  }
+  try {
+    const result = await execute("write_file", { path: "linked.txt", content: "x" }, context({ workspacePath: link }));
+    assert.equal(result.ok, true, result.content);
+    assert.match(result.content, /^已写入 linked\.txt/, `unexpected path in: ${result.content}`);
+    assert.doesNotMatch(result.content, /\.\./, result.content);
+  } finally {
+    await fs.rm(link, { force: true });
+  }
+});
