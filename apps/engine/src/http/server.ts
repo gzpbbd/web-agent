@@ -113,6 +113,14 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     return reply.code(201).send(await threadService.createDevice(parsed.userId, parsed.name));
   });
 
+  app.post("/v1/devices/:deviceId/token", async (request) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const { userId } = parseInput(userIdQuerySchema, request.query);
+    const token = await threadService.issueDeviceToken(userId, deviceId);
+    if (!token) throw new HttpError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
+    return { token };
+  });
+
   app.delete("/v1/devices/:deviceId", async (request) => {
     const { deviceId } = request.params as { deviceId: string };
     const { userId } = parseInput(userIdQuerySchema, request.query);

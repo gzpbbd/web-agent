@@ -3,6 +3,7 @@ import type {
   ConversationDto,
   DeviceCreatedDto,
   DeviceDto,
+  DeviceTokenDto,
   ErrorBody,
   HealthDto,
   RunEvent,
@@ -90,6 +91,9 @@ export const api = {
 
   revokeDevice: (deviceId: string) =>
     request<{ device: DeviceDto }>("DELETE", `/api/devices/${encodeURIComponent(deviceId)}`),
+
+  deviceToken: (deviceId: string) =>
+    request<DeviceTokenDto>("POST", `/api/devices/${encodeURIComponent(deviceId)}/token`),
 
   threadDevices: (conversationId: string) =>
     request<{ devices: ThreadDeviceDto[] }>(

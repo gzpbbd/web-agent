@@ -1,6 +1,7 @@
 import { createPool, migrate } from "@web-agent/database";
-import { loadAdminEnv } from "./env.ts";
+import { ADMIN_REPO_ROOT, loadAdminEnv } from "./env.ts";
 import { ChatService } from "./application/chat-service.ts";
+import { buildDeviceSetup } from "./application/device-setup.ts";
 import { seedAccounts } from "./application/seed-service.ts";
 import { EngineClient } from "./infrastructure/engine-client.ts";
 import { AdminStore } from "./infrastructure/admin-store.ts";
@@ -19,7 +20,11 @@ const providers = loadModelCatalog({ log: (line) => console.log(line) });
 await seedAccounts(store, providers);
 
 const engine = new EngineClient(env.engineUrl, env.engineInternalToken);
-const chats = new ChatService(store, engine);
+const chats = new ChatService(
+  store,
+  engine,
+  buildDeviceSetup({ repoRoot: ADMIN_REPO_ROOT, gatewayPort: env.gatewayPort }),
+);
 const app = await buildAdminServer({ env, store, chats, engine });
 
 await app.listen({ host: env.host, port: env.port });

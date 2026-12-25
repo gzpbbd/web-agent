@@ -7,6 +7,8 @@ import type {
   CreateWorkspaceInput,
   DeviceCreatedDto,
   DeviceDto,
+  DeviceSetupDto,
+  DeviceTokenDto,
   EngineModelConfig,
   ThreadDeviceDto,
   HttpLogDto,
@@ -49,6 +51,8 @@ export class ChatService {
   constructor(
     private readonly store: AdminStore,
     private readonly engine: EngineClient,
+    /** Runner 接入信息（仓库路径、网关地址），随设备凭证一起返回给前端。 */
+    private readonly deviceSetup: DeviceSetupDto,
   ) {}
 
   /* ------------------------------ users ----------------------------- */
@@ -177,7 +181,13 @@ export class ChatService {
 
   async createDevice(userId: string, name: string): Promise<DeviceCreatedDto> {
     await this.requireUser(userId);
-    return this.engine.createDevice(userId, name);
+    return { ...(await this.engine.createDevice(userId, name)), setup: this.deviceSetup };
+  }
+
+  /** Re-issues the Runner credential of an existing device (ownership checked by the engine). */
+  async deviceToken(userId: string, deviceId: string): Promise<DeviceTokenDto> {
+    await this.requireUser(userId);
+    return { token: await this.engine.issueDeviceToken(userId, deviceId), setup: this.deviceSetup };
   }
 
   async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto> {

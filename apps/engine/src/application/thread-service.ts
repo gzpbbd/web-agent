@@ -96,6 +96,18 @@ export class ThreadService {
     };
   }
 
+  /**
+   * Re-issues the credential of an existing Runner device. The token is a
+   * deterministic HMAC of the device id, so this returns the same value the
+   * device was created with; ownership is checked here so one user can never
+   * obtain another user's token.
+   */
+  async issueDeviceToken(userId: string, deviceId: string): Promise<string | null> {
+    const device = await this.store.getOwnedDevice(deviceId, userId);
+    if (!device || device.kind !== "runner") return null;
+    return issueDeviceToken(device.id, this.devices.tokenSecret);
+  }
+
   async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto | null> {
     const device = await this.store.revokeDevice(deviceId, userId);
     return device ? this.toDeviceDto(device) : null;

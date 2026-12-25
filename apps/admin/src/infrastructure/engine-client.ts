@@ -92,6 +92,14 @@ export class EngineClient {
     });
   }
 
+  async issueDeviceToken(userId: string, deviceId: string): Promise<string> {
+    const data = await this.json<{ token: string }>(
+      `/v1/devices/${encodeURIComponent(deviceId)}/token?userId=${encodeURIComponent(userId)}`,
+      { method: "POST" },
+    );
+    return data.token;
+  }
+
   async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto> {
     const data = await this.json<{ device: DeviceDto }>(
       `/v1/devices/${encodeURIComponent(deviceId)}?userId=${encodeURIComponent(userId)}`,

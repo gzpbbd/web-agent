@@ -3,6 +3,7 @@ import type {
   BootstrapDto,
   ConversationDto,
   DeviceDto,
+  DeviceSetupDto,
   MessageDto,
   ModelDto,
   RunEvent,
@@ -72,7 +73,7 @@ interface ChatState {
   deviceBusy: boolean;
   deviceError: string | null;
   /** 刚创建、Runner 还没连上的设备：对话框里继续显示启动命令。 */
-  pendingDevice: { device: DeviceDto; token: string } | null;
+  pendingDevice: { device: DeviceDto; token: string; setup?: DeviceSetupDto } | null;
   notice: Notice | null;
   focusTick: number;
 }
@@ -216,6 +217,23 @@ export async function createDevice(nameInput: string): Promise<boolean> {
     return false;
   } finally {
     state.deviceBusy = false;
+  }
+}
+
+/**
+ * 重新打开某台 Runner 设备的启动命令（凭证由管理端重新签发，关掉对话框也能找回来）。
+ */
+export async function showDeviceSetup(deviceId: string): Promise<void> {
+  const device = deviceById(deviceId);
+  if (!device) return;
+  state.deviceDialogOpen = true;
+  state.deviceError = null;
+  try {
+    const issued = await api.deviceToken(deviceId);
+    state.pendingDevice = { device, token: issued.token, setup: issued.setup };
+    if (!device.online) pollDeviceOnline(device.id, device.name);
+  } catch (error) {
+    state.deviceError = `获取设备凭证失败：${errorMessage(error)}`;
   }
 }
 

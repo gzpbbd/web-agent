@@ -175,6 +175,13 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     return reply.code(201).send(await chats.createDevice(user.id, input.name));
   });
 
+  /** 重新签发 Runner 凭证：对话框关闭后仍能拿回启动命令。 */
+  app.post("/api/devices/:deviceId/token", async (request) => {
+    const user = await currentUser(chats, request);
+    const { deviceId } = request.params as { deviceId: string };
+    return chats.deviceToken(user.id, deviceId);
+  });
+
   app.delete("/api/devices/:deviceId", async (request) => {
     const user = await currentUser(chats, request);
     const { deviceId } = request.params as { deviceId: string };

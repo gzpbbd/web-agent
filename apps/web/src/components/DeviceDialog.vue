@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Check, Copy, LoaderCircle, Monitor, Trash2, X } from "lucide-vue-next";
+import { Check, Copy, LoaderCircle, Monitor, Terminal, Trash2, X } from "lucide-vue-next";
 import {
   closeDeviceDialog,
   createDevice,
   deviceById,
   revokeDevice,
+  showDeviceSetup,
   state,
 } from "../stores/chat";
 
@@ -17,23 +18,41 @@ const busy = computed(() => state.deviceBusy);
 const pendingOnline = computed(
   () => (state.pendingDevice ? deviceById(state.pendingDevice.device.id)?.online ?? false : false),
 );
+/** 管理端给出的接入信息：仓库路径、网关地址。旧版管理端没有时退回到不带路径的命令。 */
+const setup = computed(() => state.pendingDevice?.setup ?? null);
+const shortId = computed(() => state.pendingDevice?.device.id.slice(-6) ?? "");
 
-const gatewayHost = `${window.location.hostname || "127.0.0.1"}:4200`;
-const gatewayPort = "4200";
+const q = (value: string) => `"${value}"`;
 
-/** 在用户电脑 / 服务器上运行（需要 Node.js 与本仓库）。 */
+/**
+ * 在电脑 / 服务器上运行（需要 Node.js ≥ 24 和本仓库）。`--dir` 让命令在任意目录都能执行，
+ * 不需要先 cd 到仓库根目录。
+ */
 function localCommand(token: string): string {
-  return `pnpm --filter @web-agent/runner start -- --server ws://${gatewayHost}/runner --token ${token}`;
+  const server = setup.value?.gatewayUrl ?? "ws://127.0.0.1:4200/runner";
+  const dir = setup.value ? `--dir ${q(setup.value.repoRoot)} ` : "";
+  return `pnpm ${dir}--filter @web-agent/runner start -- --server ${server} --token ${token}`;
+}
+
+/** 在其它电脑上运行时用的 --server 地址提示。 */
+const lanGatewayUrl = computed(() => setup.value?.lanGatewayUrl ?? null);
+
+/** 构建一次 Runner 镜像；用绝对路径，任意目录都能执行。 */
+function dockerBuildCommand(): string {
+  const root = setup.value?.repoRoot ?? ".";
+  const image = setup.value?.runnerImage ?? "web-agent-runner";
+  return `docker build -t ${image} -f ${q(`${root}/apps/runner/Dockerfile`)} ${q(root)}`;
 }
 
 /** 把一个 Linux 容器注册为设备。 */
-function dockerCommand(token: string, deviceId: string): string {
+function dockerCommand(token: string): string {
+  const image = setup.value?.runnerImage ?? "web-agent-runner";
   return [
-    `docker run -d --name webagent-runner-${deviceId.slice(-6)}`,
-    `-e WEBAGENT_RUNNER_SERVER=ws://host.docker.internal:${gatewayPort}/runner`,
+    `docker run -d --name webagent-runner-${shortId.value}`,
+    `-e WEBAGENT_RUNNER_SERVER=ws://host.docker.internal:4200/runner`,
     `-e WEBAGENT_RUNNER_TOKEN=${token}`,
-    `-v webagent_runner_${deviceId.slice(-6)}:/data`,
-    `web-agent-runner`,
+    `-v webagent_runner_${shortId.value}:/data`,
+    image,
   ].join(" ");
 }
 
@@ -104,6 +123,16 @@ function lastSeen(value: string | null): string {
             </div>
             <button
               v-if="device.kind === 'runner'"
+              class="device-launch"
+              type="button"
+              :aria-label="`查看设备 ${device.name} 的启动命令`"
+              title="查看 Runner 启动命令"
+              @click="showDeviceSetup(device.id)"
+            >
+              <Terminal :size="14" />
+            </button>
+            <button
+              v-if="device.kind === 'runner'"
               class="device-delete"
               type="button"
               :aria-label="`删除设备 ${device.name}`"
@@ -140,12 +169,13 @@ function lastSeen(value: string | null): string {
             </span>
           </div>
           <p class="setup-copy">
-            在目标机器上运行下面任一命令。凭证只显示这一次，关闭后不再展示；Runner 上线后这里会自动变成已上线。
+            在目标机器上运行下面任一方式启动 Runner。Runner 上线后这里会自动变成已上线；之后随时可以在设备列表里点
+            <Terminal :size="11" /> 重新查看这些命令。
           </p>
 
           <div class="command-block">
             <div class="command-head">
-              <span>电脑 / 服务器（已安装 Node.js ≥ 24 和本仓库）</span>
+              <span>方式一：电脑 / 服务器（需要 Node.js ≥ 24）</span>
               <button class="copy-button" type="button" @click="copy('local', localCommand(state.pendingDevice.token))">
                 <Check v-if="copiedKey === 'local'" :size="13" />
                 <Copy v-else :size="13" />
@@ -153,19 +183,37 @@ function lastSeen(value: string | null): string {
               </button>
             </div>
             <pre>{{ localCommand(state.pendingDevice.token) }}</pre>
+            <span class="command-hint">
+              在引擎所在的这台电脑上直接运行即可（命令里已经带了仓库路径，在任意目录执行都行）。
+            </span>
+            <span v-if="lanGatewayUrl" class="command-hint">
+              要在局域网里另一台电脑上运行：先把本仓库 clone 过去并 <code>pnpm install</code>，再把
+              <code>--server</code> 换成 <code>{{ lanGatewayUrl }}</code>（本机检测到的局域网地址）。
+            </span>
           </div>
 
           <div class="command-block">
             <div class="command-head">
-              <span>Docker 容器（Linux）</span>
-              <button class="copy-button" type="button" @click="copy('docker', dockerCommand(state.pendingDevice.token, state.pendingDevice.device.id))">
+              <span>方式二：Docker 容器（Linux）</span>
+              <button class="copy-button" type="button" @click="copy('docker', dockerCommand(state.pendingDevice.token))">
                 <Check v-if="copiedKey === 'docker'" :size="13" />
                 <Copy v-else :size="13" />
                 {{ copiedKey === "docker" ? "已复制" : "复制" }}
               </button>
             </div>
-            <pre>{{ dockerCommand(state.pendingDevice.token, state.pendingDevice.device.id) }}</pre>
-            <span class="command-hint">首次使用先在仓库根目录构建镜像：docker build -t web-agent-runner -f apps/runner/Dockerfile .</span>
+            <div class="command-step">① 构建镜像（只需一次）</div>
+            <pre>{{ dockerBuildCommand() }}</pre>
+            <button class="copy-button step-copy" type="button" @click="copy('build', dockerBuildCommand())">
+              <Check v-if="copiedKey === 'build'" :size="13" />
+              <Copy v-else :size="13" />
+              {{ copiedKey === "build" ? "已复制" : "复制构建命令" }}
+            </button>
+            <div class="command-step">② 启动 Runner</div>
+            <pre>{{ dockerCommand(state.pendingDevice.token) }}</pre>
+            <span class="command-hint">
+              拉不到 Docker Hub 时，给 build 命令加 <code>--build-arg NODE_IMAGE=&lt;可用的 node 镜像&gt;</code>；提示容器名已存在时先
+              <code>docker rm -f webagent-runner-{{ shortId }}</code>。容器里的 <code>/data</code> 就是这台设备的工作目录。
+            </span>
           </div>
         </section>
       </div>
@@ -470,5 +518,38 @@ function lastSeen(value: string | null): string {
   to {
     transform: rotate(360deg);
   }
+}
+.device-launch {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--faint);
+}
+
+.device-launch:hover {
+  background: rgba(49, 94, 231, 0.08);
+  color: var(--accent);
+}
+
+.command-step {
+  margin: 8px 0 4px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.step-copy {
+  margin-top: 4px;
+}
+
+.command-hint code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(27, 29, 27, 0.05);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
 }
 </style>

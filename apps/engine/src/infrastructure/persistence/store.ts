@@ -439,6 +439,15 @@ export class EngineStore {
     return result.rows[0] ? toDeviceRecord(result.rows[0]) : null;
   }
 
+  /** Same lookup scoped to the owner; used before re-issuing a device token. */
+  async getOwnedDevice(id: string, userId: string): Promise<DeviceRecord | null> {
+    const result = await this.pool.query<DeviceRow>(
+      "SELECT * FROM engine_devices WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+      [id, userId],
+    );
+    return result.rows[0] ? toDeviceRecord(result.rows[0]) : null;
+  }
+
   /** Revoking the built-in local device is not allowed. */
   async revokeDevice(id: string, userId: string): Promise<DeviceRecord | null> {
     const result = await this.pool.query<DeviceRow>(

@@ -142,10 +142,29 @@ export interface DeviceDto {
   createdAt: string;
 }
 
+/** 管理端附在设备凭证旁边的接入信息：让启动命令可以直接复制运行。 */
+export interface DeviceSetupDto {
+  /** 管理端所在仓库的绝对路径；在引擎所在电脑上运行 Runner 时用于 `cd`。 */
+  repoRoot: string;
+  /** Runner 连接网关的地址（引擎所在电脑上使用）。 */
+  gatewayUrl: string;
+  /** 局域网地址，供其它电脑上的 Runner 使用；没有可用网卡时为 null。 */
+  lanGatewayUrl: string | null;
+  /** Runner Docker 镜像名。 */
+  runnerImage: string;
+}
+
 export interface DeviceCreatedDto {
   device: DeviceDto;
-  /** 只在创建时返回一次，用于启动 Runner。 */
+  /** 用于启动 Runner；管理端可随时为已有设备重新签发（见 DeviceTokenDto）。 */
   token: string;
+  setup?: DeviceSetupDto;
+}
+
+/** 为已有 Runner 设备重新签发凭证（同一个设备 id 签出的 token 相同）。 */
+export interface DeviceTokenDto {
+  token: string;
+  setup?: DeviceSetupDto;
 }
 
 /** 会话里已挂载的一台设备及其工作目录。 */
