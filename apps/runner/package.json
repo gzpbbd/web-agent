@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",
+    "build": "node scripts/build.mjs",
+    "pack": "node scripts/build.mjs --pack",
+    "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
@@ -14,6 +17,8 @@
   },
   "devDependencies": {
     "@types/ws": "^8.5.13",
+    "esbuild": "^0.25.12",
     "tsx": "^4.19.0"
-  }
+  },
+  "description": "Device Runner for web-agent: registers a machine as an agent-controllable device."
 }

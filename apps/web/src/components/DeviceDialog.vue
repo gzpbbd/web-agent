@@ -25,10 +25,16 @@ const shortId = computed(() => state.pendingDevice?.device.id.slice(-6) ?? "");
 const q = (value: string) => `"${value}"`;
 
 /**
- * 在电脑 / 服务器上运行（需要 Node.js ≥ 24 和本仓库）。`--dir` 让命令在任意目录都能执行，
- * 不需要先 cd 到仓库根目录。
+ * 方式一：从公网 npm 直接运行，不需要克隆仓库。`-y` 让 npx 自动安装，首次运行会下载。
  */
-function localCommand(token: string): string {
+function npxCommand(token: string): string {
+  const pkg = setup.value?.runnerPackage ?? "web-agent-runner";
+  const server = setup.value?.gatewayUrl ?? "ws://127.0.0.1:4200/runner";
+  return `npx -y ${pkg} --server ${server} --token ${token}`;
+}
+
+/** 开发者备选：直接从本仓库源码运行（`--dir` 让命令在任意目录都能执行）。 */
+function sourceCommand(token: string): string {
   const server = setup.value?.gatewayUrl ?? "ws://127.0.0.1:4200/runner";
   const dir = setup.value ? `--dir ${q(setup.value.repoRoot)} ` : "";
   return `pnpm ${dir}--filter @web-agent/runner start -- --server ${server} --token ${token}`;
@@ -175,21 +181,25 @@ function lastSeen(value: string | null): string {
 
           <div class="command-block">
             <div class="command-head">
-              <span>方式一：电脑 / 服务器（需要 Node.js ≥ 24）</span>
-              <button class="copy-button" type="button" @click="copy('local', localCommand(state.pendingDevice.token))">
+              <span>方式一：电脑 / 服务器（需要 Node.js ≥ 18）</span>
+              <button class="copy-button" type="button" @click="copy('local', npxCommand(state.pendingDevice.token))">
                 <Check v-if="copiedKey === 'local'" :size="13" />
                 <Copy v-else :size="13" />
                 {{ copiedKey === "local" ? "已复制" : "复制" }}
               </button>
             </div>
-            <pre>{{ localCommand(state.pendingDevice.token) }}</pre>
+            <pre>{{ npxCommand(state.pendingDevice.token) }}</pre>
             <span class="command-hint">
-              在引擎所在的这台电脑上直接运行即可（命令里已经带了仓库路径，在任意目录执行都行）。
+              在目标机器上直接运行即可（不需要克隆仓库，npx 会自动下载 Runner）。
             </span>
             <span v-if="lanGatewayUrl" class="command-hint">
-              要在局域网里另一台电脑上运行：先把本仓库 clone 过去并 <code>pnpm install</code>，再把
-              <code>--server</code> 换成 <code>{{ lanGatewayUrl }}</code>（本机检测到的局域网地址）。
+              要在局域网里另一台电脑上运行：把 <code>--server</code> 换成
+              <code>{{ lanGatewayUrl }}</code>（本机检测到的局域网地址；公网部署请配置 GATEWAY_PUBLIC_URL）。
             </span>
+            <details class="command-details">
+              <summary>从本仓库源码运行（开发者）</summary>
+              <pre>{{ sourceCommand(state.pendingDevice.token) }}</pre>
+            </details>
           </div>
 
           <div class="command-block">
@@ -542,6 +552,21 @@ function lastSeen(value: string | null): string {
 }
 
 .step-copy {
+  margin-top: 4px;
+}
+
+.command-details {
+  margin-top: 6px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.command-details summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.command-details pre {
   margin-top: 4px;
 }
 

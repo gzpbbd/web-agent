@@ -144,11 +144,13 @@ export interface DeviceDto {
 
 /** 管理端附在设备凭证旁边的接入信息：让启动命令可以直接复制运行。 */
 export interface DeviceSetupDto {
-  /** 管理端所在仓库的绝对路径；在引擎所在电脑上运行 Runner 时用于 `cd`。 */
+  /** 公网 npm 包名：`npx -y <runnerPackage> --server <gatewayUrl> --token …`。 */
+  runnerPackage: string;
+  /** 管理端所在仓库的绝对路径；从源码运行 Runner 时使用。 */
   repoRoot: string;
-  /** Runner 连接网关的地址（引擎所在电脑上使用）。 */
+  /** Runner 应连接的网关地址：配置了 GATEWAY_PUBLIC_URL 时是公网 wss 地址，否则是本机地址。 */
   gatewayUrl: string;
-  /** 局域网地址，供其它电脑上的 Runner 使用；没有可用网卡时为 null。 */
+  /** 未配置公网地址时，局域网内其它电脑可用的地址提示；否则为 null。 */
   lanGatewayUrl: string | null;
   /** Runner Docker 镜像名。 */
   runnerImage: string;

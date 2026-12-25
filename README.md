@@ -115,11 +115,10 @@
 
 - **概念**：`Device` = 一台机器；`Workspace` = 某台设备上的一个目录（`device_id + path`）；会话通过 `engine_thread_devices` 挂多台设备，**每台设备在一个会话里只对应一个工作目录**，`is_primary` 的是默认目标。
 - **本机设备**：每个用户自动拥有 `dev_local:<userId>`（引擎所在电脑），工具在引擎进程内直接执行，不需要 Runner，现有用法不变。
-- **注册设备的用户流程**：侧栏「设备」→ 添加设备（起个名字）→ 对话框给出两条命令（凭证只显示这一次）→ 在目标机器上运行其中一条 → Runner 出站连到网关 → 对话框自动变成「已上线」→ 新建工作区时就能选这台设备。
-  - 电脑 / 服务器（已装 Node.js 与本仓库）：`pnpm --filter @web-agent/runner start -- --server ws://<gateway>:4200/runner --token dvt_...`
-  - Linux 容器：`docker build -t web-agent-runner -f apps/runner/Dockerfile .`（拉不到 Docker Hub 时加 `--build-arg NODE_IMAGE=node:22-slim`），然后
-    `docker run -d -e WEBAGENT_RUNNER_TOKEN=dvt_... -v webagent_runner_data:/data web-agent-runner`；容器里的 `/data` 就是这台设备的工作目录。
-  - Runner 复用引擎的 `read_file / write_file / search_files / run_shell`，在引擎下发的 `cwd` 里执行，不存任何数据。
+- **注册设备的用户流程**：侧栏「设备」→ 添加设备（起个名字）→ 对话框给出启动命令 → 在目标机器上运行 → Runner 出站连到网关 → 对话框自动变成「已上线」→ 新建工作区时就能选这台设备。凭证关闭对话框后也能在设备列表里点 `>_` 重新查看。
+  - 电脑 / 服务器：`npx -y web-agent-runner --server <网关地址> --token dvt_...`（Node.js ≥ 18，不需要克隆仓库；公网 npm 包 [`web-agent-runner`](https://www.npmjs.com/package/web-agent-runner)，源码在 `apps/runner`，`pnpm runner:build` / `pnpm runner:pack` 构建打包）
+  - Linux 容器：对话框里给出「① 构建镜像（只需一次）② 启动」两条命令（`docker build -t web-agent-runner -f apps/runner/Dockerfile .`，拉不到 Docker Hub 时加 `--build-arg NODE_IMAGE=node:22-slim`）；容器里的 `/data` 就是这台设备的工作目录。
+  - 网关地址：本地开发是 `ws://127.0.0.1:4200/runner`；公网部署配置 `GATEWAY_PUBLIC_URL=wss://<域名>/runner`，对话框会自动使用，见 [docs/deployment.md](docs/deployment.md)。
 - **跨节点调用**：网关把 `device:route:<id> → 网关实例` 写进 Redis（带 TTL 心跳续期）；引擎查路由后把请求 PUBLISH 到该网关的收件箱，网关转给 Runner，结果回到引擎实例的收件箱。因此引擎节点与设备连接可以各自独立扩展，同一用户的设备也不必落在同一节点。
 - **Agent 怎么选设备**：系统提示列出设备（名称、id、平台、目录）；四个设备工具多了一个可选参数 `device`（名称或 id），省略时用主设备。未知设备、设备离线、调用超时都以**工具错误**返回，模型可以换设备或询问用户，整个 run 不会因此失败。
 - **所有权**：管理端校验会话、工作区、设备属于同一用户；网关校验 token（HMAC）并拒绝已吊销设备；`DELETE /api/devices/:id` 吊销。
@@ -186,6 +185,7 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 | `DEVICE_TOKEN_SECRET` | `dev-device-secret` | Runner 设备凭证的签发 / 校验密钥，引擎与网关必须一致；生产必须替换 |
 | `REMOTE_TOOL_TIMEOUT_MS` | `60000` | 单次远程工具调用的最长等待时间 |
 | `GATEWAY_PORT` | `4200` | 设备网关 WebSocket 端口（`/runner`） |
+| `GATEWAY_PUBLIC_URL` | 空 | 公网部署时网关对外地址 `wss://<域名>/runner`（反向代理终止 TLS）；设备对话框里的 `npx` 命令用它作为 `--server`。留空 = 本地开发 |
 | `DEEPSEEK_API_KEY` | 按需 | `config/providers.json` 里 deepseek 的 `apiKeyEnv`；只写入 `.env` 与 `admin_models` |
 | `GLM_API_KEY` | 按需 | `config/providers.json` 里 glm 的 `apiKeyEnv`（智谱 Coding Plan） |
 | `AGENT_MAX_STEPS` | `10` | ReAct 循环最大步数 |
@@ -279,6 +279,8 @@ web-agent/
 │  │  ├─ http/          server.ts · validation.ts
 │  │  ├─ infrastructure/ admin-store.ts · engine-client.ts · model-catalog.ts
 │  │  └─ env.ts · index.ts
+│  ├─ gateway/src/     设备网关：Runner WebSocket 接入 + Redis 路由 / 调用中转（index.ts · runner-connections.ts）
+│  ├─ runner/          公网 npm 包 web-agent-runner：src/index.ts · scripts/build.mjs（esbuild 单文件）· Dockerfile
 │  ├─ engine/src/
 │  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts · compaction.ts
 │  │  ├─ application/   run-worker.ts · compaction-service.ts · thread-service.ts · delta-batcher.ts
@@ -299,18 +301,18 @@ web-agent/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
 ├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）· docs-check.mjs
-└─ docs/                 index.md（Wiki 索引）· design-decisions.md · features/*.md · screenshots/
-                         features/stability.md（v4 稳定性）
+└─ docs/                 index.md（Wiki 索引）· design-decisions.md · deployment.md（公网部署）·
+                         features/*.md（compaction · memory · http-request-logs · stability）· screenshots/
 ```
 
 ## 下一步
 
-1. 真正的账号登录 / 角色权限（当前只有两个种子用户 + 前端选择器）
+1. 真正的账号登录 / 角色权限（当前只有两个种子用户 + 前端选择器）——**公网部署前的硬门槛**，见 [docs/deployment.md](docs/deployment.md)
 2. 工具权限审批（危险操作确认）
 3. 做梦机制、记忆自动抽取（Codex 式两阶段）与记忆管理 UI
 4. MCP / Skill / 插件
-5. 多设备的前端：设备管理页（添加设备 / 复制 Runner 命令 / 在线状态）、会话顶栏设备徽标、工具卡片标注设备；Runner 打包与安装脚本
-6. 多实例运行租约、生产部署
+5. 多设备：Runner 镜像发布到镜像仓库、设备权限审批（当前 Runner 等于把机器 shell 交给 web-agent 使用者）
+6. 多实例运行租约、生产部署（当前只有单机部署文档，见 docs/deployment.md）
 7. 页面内模型管理（增删 provider / key，当前先通过 config + .env 配置）
 8. HTTP 请求日志的前端查看面板、手动 `/compact` 命令
 9. 确定性评测集（录制回放 + 故障注入指标），以及面向外部用户时的审批/沙箱

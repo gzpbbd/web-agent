@@ -23,7 +23,11 @@ const engine = new EngineClient(env.engineUrl, env.engineInternalToken);
 const chats = new ChatService(
   store,
   engine,
-  buildDeviceSetup({ repoRoot: ADMIN_REPO_ROOT, gatewayPort: env.gatewayPort }),
+  buildDeviceSetup({
+    repoRoot: ADMIN_REPO_ROOT,
+    gatewayPort: env.gatewayPort,
+    gatewayPublicUrl: env.gatewayPublicUrl,
+  }),
 );
 const app = await buildAdminServer({ env, store, chats, engine });
 

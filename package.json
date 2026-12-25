@@ -19,7 +19,9 @@
     "test:ui": "python scripts/ui-check.py",
     "db:migrate": "pnpm --filter @web-agent/database migrate",
     "db:up": "docker compose up -d --wait postgres redis",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "runner:build": "pnpm --filter @web-agent/runner run build",
+    "runner:pack": "pnpm --filter @web-agent/runner run pack"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

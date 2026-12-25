@@ -13,6 +13,7 @@
 | [[features/memory.md|长期记忆]] | `features/memory.md` | `save_memory` / `search_memories` 工具与每次运行前的系统提示注入 |
 | [[features/http-request-logs.md|HTTP 请求日志]] | `features/http-request-logs.md` | 可开关的 LLM 请求/响应落库：脱敏、截断、异步批量写入、保留策略 |
 | [[features/stability.md|稳定性与准确率]] | `features/stability.md` | v4：run 租约/回收、step 重试、步骤级消息、优雅停止、工具超时/落盘/并行 |
+| [[deployment.md|公网部署]] | `deployment.md` | 公网拓扑、环境变量与密钥、Caddy 反向代理、Runner 分发（npx）、上线前的鉴权警告与安全清单 |
 
 ## 约定
 
