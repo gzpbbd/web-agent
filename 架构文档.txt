@@ -54,3 +54,28 @@
 
 
 第五版：
+    完善 agent 核心能力：
+        1. 参考 deepseek harness、codex、cc-haha（claude code的泄露源码）的 tools ，为 agent 添加更多可用的 tools （包括子智能体工具），使得 agent 能解决更加复杂的任务
+        2. 完善安全与权限：参考 deepseek harness、codex 的交互逻辑，实现 完全访问、自动审批、手动审批 等agent执行时的不同模式（我不太了解怎么分比较合适，需要自行判断），实现沙箱功能
+        3. 完善产品交互逻辑，参考 dsh、codex 的前端界面与交互，实现 文本复制、会话分叉、查看执行轨迹、支持上传文件 等 harness 用户常用功能
+        4. 参考codex美化前端样式与完善前端功能
+        5. 支持查看轨迹，导出为LLM HTTP请求体格式
+        6. 参考 dsh、codex、cc-haha 完善提示词、上下文、工具描述与tool result
+
+    目标：可以编写计划分批完成，分批提交。完善后，自己启动服务测试下。可以设立一个比较复杂的任务给web-agent这个agent harness 去执行，看下agent执行效果，针对执行情况，优化完善harness，确保能够完成复杂问题。比如，可以让web-agent能在编写一个比较完整的前后端项目，实现完备的个人博客网站，并让其在本地启动测试完成闭环。
+
+    第五版实现说明（对应上面 1–6 与目标）：
+        1. 工具：新增 edit_file / apply_patch / glob / grep / todo_write / ask_user；run_shell 支持 background=true，配合 read_process / kill_process 管理安装依赖、开发服务器等长命令；
+           子智能体工具 spawn_agent / wait_agent / send_input / close_agent：子智能体有独立上下文（隐藏线程），继承父级模型与权限模式，深度 1 层、每个父级最多 3 个并发，父 run 结束时取消未完成的子智能体。
+        2. 安全与权限：会话级三档模式 full-access（不审批）/ auto（读操作与安全写操作自动、危险命令拒绝）/ manual（非读操作逐次弹窗确认）；
+           审批请求落 engine_approvals 并轮询，跨进程可恢复；engine_audit_logs 记录 allow / ask / deny / approval 决定；
+           沙箱为逻辑沙箱：工作区 realpath 路径守卫 + 危险命令策略 + 审批 + 工具超时与输出上限；OS 级隔离留到后续版本。
+        3. 交互：消息复制、会话分叉（整段或从某条消息分叉，分叉点自动对齐到 user / 最终回答边界）、执行轨迹抽屉（步骤 / 消息 / LLM 请求 / HTTP / 子智能体）、
+           文件上传（multipart 写入工作区 .web-agent/uploads/，附件路径随 user 消息持久化，随消息一起发送给 Agent）、ask_user 提问弹窗、计划面板、权限切换。
+        4. 前端：浅色工作台样式统一，头部动作（轨迹 / 分叉）、消息级动作（复制 / 从此分叉 / 该次运行轨迹）、附件 chips、提问弹窗、轨迹抽屉。
+        5. 轨迹导出：GET /api/conversations/:id/trace 返回 runs / 消息（含工具步骤）/ 事件 / HTTP 日志 / 子智能体；
+           最后一次模型请求以 OpenAI chat 格式给出（HTTP 日志开启时为真实请求体，否则由消息重建并标注），UI 支持下载 llm-request.json、复制 JSON、复制 curl。
+        6. 提示词与上下文：稳定 system prompt（环境 / 沟通 / 任务执行 / 工具使用 / 编码规范 / 上下文与记忆 / 安全 / 最终回答）+ 每轮动态 context message（权限模式 / 计划 / 摘要 / 记忆 / 附件）；
+           子智能体使用独立的“角色 + 汇报”提示词；工具描述补全参数与使用时机；tool result 带稳定错误码。
+        基准：scripts/benchmark-blog.ts 让 web-agent 在空工作区从零实现 Vue 3 + Express + SQLite 的个人博客并在本地启动，
+           预算 1000 步 / 30 分钟，GLM-5.4（1M 上下文），脚本自动校验文件、接口、持久化、前端构建与截图；结果见 docs/benchmarks/。
