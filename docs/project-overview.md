@@ -1,0 +1,105 @@
+# 项目速览（面试 / 讲解用）
+
+相关：[[design-decisions.md|设计取舍]] · [[features/stability.md|稳定性与准确率]] · [[features/multi-device.md|多设备]] · [[features/context-compaction.md|上下文压缩]] · [[features/memory.md|长期记忆]] · [[features/http-request-logs.md|HTTP 请求日志]]
+
+## 一句话
+
+web-agent 是一个分层 Agent Harness：管理端负责账号 / 模型 / 工作区 / 会话索引，
+引擎端执行 ReAct 循环并把所有运行态放在 PostgreSQL，前端是 Vue 3 工作台；
+设备端通过 Runner + 网关接入，使一个会话可以操作多台机器。
+
+## 分层架构
+
+```text
+Vue 3 前端（5173）
+   │ /api/*（x-user-id 选择种子用户）
+   ▼
+管理端 admin（4300）── admin_* 表：用户 / 模型 / 工作区 / 会话索引
+   │ 内部 HTTP + x-engine-token
+   ▼
+引擎端 engine（4100）── engine_* 表：threads / runs / messages / events / memories
+   │ Redis 设备总线
+   ▼
+网关 gateway（4200）── WebSocket ── Runner（用户电脑 / 服务器）
+```
+
+| 层 | 关键职责 | 关键文件 |
+| --- | --- | --- |
+| `apps/web` | 会话 URL、流式渲染、工具卡片、设备对话框 | `stores/chat.ts`、`components/*` |
+| `apps/admin` | 所有权校验、模型/工作区/会话、SSE 透传、HTTP 日志查询 | `application/chat-service.ts`、`http/server.ts` |
+| `apps/engine` | ReAct 循环、run 队列、压缩、记忆、工具路由、设备总线 | `domain/agent-loop.ts`、`application/run-worker.ts` |
+| `apps/gateway` / `apps/runner` | 设备长连接与远程工具执行 | `apps/gateway/src/*`、`apps/runner/src/index.ts` |
+| `packages/*` | DTO/Zod、pg 连接池与迁移 | `contracts`、`database` |
+
+## 一次对话的数据流
+
+1. 前端选工作区/模型发消息 → admin 校验归属 → 把模型配置快照发给 engine。
+2. engine 事务写入 `engine_runs(queued)` + user 消息；部分唯一索引保证一个会话只有一个活动 run。
+3. worker `FOR UPDATE SKIP LOCKED` 领取 run，写入租约（`lease_expires_at`），开始心跳。
+4. 加载历史 + 记忆，必要时压缩；构造 system prompt（稳定）+ 上下文消息（摘要/记忆）+ 历史。
+5. 模型流式返回 → `message.delta` 合批落库 → 工具调用先落 assistant 步骤，再执行并落 tool 结果。
+6. 最终 assistant 消息 + `completed` + `run.completed` 同一事务提交；SSE 用 `engine_events.id` 支持断点续传。
+7. 终态时 `model_config.apiKey` 置空；失败/取消由租约回收或 finalize 路径处理。
+
+## 版本功能地图
+
+| 版本 | 关键能力 |
+| --- | --- |
+| v1 | 分层架构、ReAct 循环、四个工作区工具、PostgreSQL 持久化、SSE 流式、两个种子用户 |
+| v2 | 多模型 provider catalog、会话 URL、自动上下文压缩、长期记忆、可开关 HTTP 请求日志 |
+| v3 | 多设备：Runner + 网关 + Redis 总线、设备凭证、会话挂载设备、设备管理 UI |
+| v4 | 稳定性：run 租约/回收、step 重试、步骤级消息、优雅停止、工具超时/落盘/并行、压缩补强 |
+
+## 关键设计决策
+
+| 决策 | 选择 | 理由 |
+| --- | --- | --- |
+| 会话 URL | `/c/:id` + `pushState` | 可分享/收藏/后退，不引 vue-router |
+| 主键 | UUIDv4 | 排序走 `created_at`/`ordinal`，迁移成本 > 收益 |
+| 事件 vs 消息 | `engine_events`（追加）+ `engine_messages`（模型历史） | 兼顾流式回放与可查询历史 |
+| 流式增量 | `DeltaBatcher` 80ms/256 字符 | 行数/往返降 10–50 倍，仍保持流式体验 |
+| 上下文压缩 | 阈值触发 + 检查点摘要 + 整轮切分 | 只压缩已回答历史，保留当前输入与工具配对 |
+| 记忆 | 显式工具 + system prompt 注入 | 最薄、可测、不增加每轮模型调用 |
+| HTTP 日志 | 默认关闭 + 有界队列 + 批量写入 + 脱敏 | 可观测且不影响模型调用性能 |
+| 多设备 | `ToolExecutor` 抽象 + gateway + Redis 路由表 | engine 无状态可扩展，任意节点调用任意设备 |
+| 设备凭证 | HMAC(deviceId, secret) + `revoked_at` | 无状态校验、可吊销、可重签 |
+| 稳定性 | 租约 + step 重试 + 步骤级消息 + 工具管线 | 参考 Codex/dsh，解决卡死/瞬时失败/历史缺失 |
+
+## 可讲的数字
+
+- 单元测试：**50**（引擎 47 + 前端 3），不依赖真实模型。
+- API smoke：**17/17**（真实 DeepSeek/GLM、工具、压缩、记忆、HTTP 日志）。
+- Playwright UI：**11/11**（首页、创建工作区、ReAct、改名、URL 刷新/后退、Bob 隔离、移动端）。
+- 压缩实测：一个 run 只落 1–2 条 `message.delta`（合并前每个 token 一条）。
+- 落盘实测：10006 字符输出完整保存，模型侧 5214 字符（头+尾+id）。
+- 僵尸 run：租约过期后自动 `failed` + `run.failed` 事件。
+
+## 面试高频问题
+
+1. **为什么 engine 无状态？** 运行态全在 PostgreSQL，worker 用 `FOR UPDATE SKIP LOCKED` 抢占；
+   多实例只增加吞吐，不需要 sticky session。
+2. **如何保证一个会话只有一个活动 run？** `engine_runs` 上的部分唯一索引
+   `WHERE status IN ('queued','running')`，数据库兜底，不靠进程锁。
+3. **工具调用和结果如何配对？** 执行前落 assistant `tool_calls`，每个结果落 `tool` 消息；
+   取消/失败补错误结果；加载时 sanitize 悬空调用。
+4. **worker 崩溃怎么办？** 租约 + 心跳 + reaper 标 failed；不重排队，避免工具副作用重复。
+5. **上下文压缩的阈值怎么定？** `floor(W×0.8) − reserve`，W 来自模型目录；
+   只压缩已回答历史，按 user 边界切分，工具调用不拆。
+6. **为什么不用 dsh 的 llm-pi-ai / Cordis？** 它们是插件体系 + 多厂商 SDK，耦合大；
+   本项目只借鉴 provider 配置形状，保留手写 OpenAI 适配器。
+7. **多设备如何路由？** Redis `device:route:<id>` → gatewayId（TTL），
+   engine 发布到 gateway inbox，gateway 转发 WebSocket，结果回到 engine inbox。
+8. **设备凭证为什么用 HMAC？** 无状态校验、engine/gateway 只共享 secret；
+   吊销靠 `revoked_at`，可重签。
+9. **HTTP 日志怎么不影响性能？** 默认关闭；开启后同步入队、异步批量 INSERT、
+   有界队列丢最旧、请求/响应截断、敏感头脱敏。
+10. **稳定性怎么测？** fake provider 确定性故障注入 + 真实模型 smoke；
+    前者覆盖 429/500/断流/超时/空响应/取消，后者只做集成验证。
+
+## 延伸阅读
+
+- [[design-decisions.md|设计取舍]]：URL、主键、基础字段、事件合并、多模型复用。
+- [[features/stability.md|稳定性与准确率]]：租约、重试、步骤消息、工具管线、压缩补强。
+- [[features/multi-device.md|多设备]]：Runner、网关、Redis 总线、凭证、路由。
+- [[features/context-compaction.md|上下文压缩]]、[[features/memory.md|长期记忆]]、[[features/http-request-logs.md|HTTP 请求日志]]。
+- [[deployment.md|公网部署]]：拓扑、Caddy、Runner 分发、安全清单。

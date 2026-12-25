@@ -105,3 +105,9 @@
 - [[features/memory.md|长期记忆]]：`save_memory` / `search_memories` 工具与系统提示注入
 - [[features/http-request-logs.md|HTTP 请求日志]]：可开关、脱敏、异步批量的请求/响应落库
 - [[features/stability.md|稳定性与准确率]]：v4 租约/回收、step 重试、步骤级消息、工具管线
+
+## 9. v3 / v4 相关文档
+
+- [[features/multi-device.md|多设备]]：Runner + 网关 + Redis 总线、设备凭证、会话挂载与路由
+- [[features/stability.md|稳定性与准确率]]：租约、step 重试、步骤级消息、工具管线、压缩补强
+- [[project-overview.md|项目速览]]：面试/讲解用的架构、数据流与关键取舍

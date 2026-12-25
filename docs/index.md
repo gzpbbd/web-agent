@@ -8,11 +8,13 @@
 
 | 文档 | 位置 | 概要 |
 | --- | --- | --- |
+| [[project-overview.md|项目速览]] | `project-overview.md` | 面试/讲解用：分层架构、数据流、版本地图、关键取舍、高频问题 |
 | [[design-decisions.md|设计取舍]] | `design-decisions.md` | v1 的关键决策：会话 URL、主键、基础字段、事件合并、多模型配置复用 |
 | [[features/context-compaction.md|上下文压缩]] | `features/context-compaction.md` | 长对话自动压缩：阈值、摘要检查点、保留近期消息、`context.compacted` 事件 |
 | [[features/memory.md|长期记忆]] | `features/memory.md` | `save_memory` / `search_memories` 工具与每次运行前的系统提示注入 |
 | [[features/http-request-logs.md|HTTP 请求日志]] | `features/http-request-logs.md` | 可开关的 LLM 请求/响应落库：脱敏、截断、异步批量写入、保留策略 |
 | [[features/stability.md|稳定性与准确率]] | `features/stability.md` | v4：run 租约/回收、step 重试、步骤级消息、优雅停止、工具超时/落盘/并行 |
+| [[features/multi-device.md|多设备]] | `features/multi-device.md` | v3：Runner + 网关 + Redis 总线、设备凭证、会话挂载、路由与故障语义 |
 | [[deployment.md|公网部署]] | `deployment.md` | 公网拓扑、环境变量与密钥、Caddy 反向代理、Runner 分发（npx）、上线前的鉴权警告与安全清单 |
 
 ## 约定
