@@ -2,7 +2,7 @@ import os from "node:os";
 import { performance } from "node:perf_hooks";
 import WebSocket from "ws";
 import type { RunnerInvokeMessage } from "@web-agent/contracts";
-import { buildBuiltinTools } from "@web-agent/engine/tools";
+import { buildBuiltinTools, ToolError } from "@web-agent/engine/tools";
 
 // Device Runner: a tiny agent installed on a user's computer or a server.
 //
@@ -116,7 +116,11 @@ function connect(): void {
         type: "result",
         requestId: invoke.requestId,
         ok: false,
-        content: `设备执行出错: ${error instanceof Error ? error.message : String(error)}`,
+        // Tool-thrown errors (e.g. WORKSPACE_MISSING) already carry a model-readable message.
+        content:
+          error instanceof ToolError
+            ? error.message
+            : `设备执行出错: ${error instanceof Error ? error.message : String(error)}`,
         durationMs: Math.round(performance.now() - startedAt),
       });
     } finally {

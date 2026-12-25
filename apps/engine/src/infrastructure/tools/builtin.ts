@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { promises as fs, existsSync, realpathSync } from "node:fs";
+import { promises as fs, existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type {
   ToolContext,
@@ -7,6 +7,9 @@ import type {
   ToolExecutionResult,
 } from "../../domain/tools.ts";
 import { ToolError } from "../../domain/tools.ts";
+
+// Re-exported for the Runner, which executes these tools without a registry.
+export { ToolError };
 
 const MAX_READ_CHARS = 30_000;
 const MAX_READ_FILE_BYTES = 2_000_000;
@@ -40,9 +43,31 @@ function clampInteger(
   return Math.min(Math.max(Math.trunc(parsed), min), max);
 }
 
+/**
+ * Returns the real workspace root, or throws WORKSPACE_MISSING when the
+ * directory is gone. Node reports a missing `cwd` as `spawn <cmd> ENOENT`,
+ * which looks like a missing shell; every tool goes through this check so the
+ * model sees the real cause instead.
+ */
+function workspaceRoot(workspacePath: string): string {
+  const root = path.resolve(workspacePath);
+  try {
+    if (!statSync(root).isDirectory()) {
+      throw new ToolError("WORKSPACE_MISSING", `工作区路径不是目录：${root}`);
+    }
+    return realpathSync.native(root);
+  } catch (error) {
+    if (error instanceof ToolError) throw error;
+    throw new ToolError(
+      "WORKSPACE_MISSING",
+      `工作区目录不存在：${root}（目录可能已被删除或移动；请检查工作区路径，或重新创建该目录）`,
+    );
+  }
+}
+
 /** Resolves a path and refuses anything outside the workspace root. */
 function resolveInsideWorkspace(workspacePath: string, relativePath: string): string {
-  const root = realpathSync.native(path.resolve(workspacePath));
+  const root = workspaceRoot(workspacePath);
   const target = path.resolve(root, relativePath);
   // Resolve symlinks on the deepest existing ancestor, then re-append the
   // not-yet-created tail. This blocks symlink escapes that a plain prefix
@@ -213,7 +238,7 @@ const searchFiles: ToolDefinition = {
     try {
       const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
       if (!query) return textResult(false, "query 不能为空");
-      const root = path.resolve(ctx.workspacePath);
+      const root = workspaceRoot(ctx.workspacePath);
       const searchRoot =
         typeof args.path === "string" && args.path.trim()
           ? resolveInsideWorkspace(root, args.path.trim())
@@ -278,6 +303,9 @@ function runShellCommand(
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<ToolExecutionResult> {
+  // Throws ToolError(WORKSPACE_MISSING) before spawn: otherwise Node would
+  // report the missing cwd as `spawn /bin/sh ENOENT`.
+  workspaceRoot(cwd);
   return new Promise((resolve) => {
     let settled = false;
     let stopReason: "timeout" | "aborted" | null = null;

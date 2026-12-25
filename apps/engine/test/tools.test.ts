@@ -136,3 +136,26 @@ test("run_shell times out a long-running command", async () => {
   assert.match(result.content, /超时/);
   assert.ok(Date.now() - started < 10_000);
 });
+
+test("every tool reports a missing workspace directory instead of a raw ENOENT", async () => {
+  // Simulate a workspace whose directory disappeared (e.g. a reboot wiping /tmp).
+  const gone = path.join(workspace, "gone-workspace");
+  await fs.mkdir(gone);
+  await fs.writeFile(path.join(gone, "hello.txt"), "x");
+  await fs.rm(gone, { recursive: true });
+  const ctx = context({ workspacePath: gone });
+
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ["run_shell", { command: "ls" }],
+    ["read_file", { path: "hello.txt" }],
+    ["write_file", { path: "hello.txt", content: "y" }],
+    ["search_files", { query: "hello" }],
+  ];
+  for (const [name, args] of cases) {
+    const result = await execute(name, args, ctx);
+    assert.equal(result.ok, false, `${name} should fail`);
+    assert.match(result.content, /工作区目录不存在/, `${name}: ${result.content}`);
+    assert.doesNotMatch(result.content, /spawn|ENOENT/, `${name} must not leak raw errors: ${result.content}`);
+    assert.equal(result.error?.code, "WORKSPACE_MISSING", `${name} error code`);
+  }
+});
