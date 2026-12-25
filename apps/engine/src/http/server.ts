@@ -39,6 +39,7 @@ function asRunDto(run: RunRecord): RunDto {
     createdAt: run.createdAt,
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
+    permissionMode: run.permissionMode,
   };
 }
 
@@ -198,7 +199,12 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     const { threadId } = request.params as { threadId: string };
     const parsed = parseInput(createRunSchema, request.body);
     try {
-      const run = await threadService.createRun(threadId, parsed.content, parsed.model);
+      const run = await threadService.createRun(
+        threadId,
+        parsed.content,
+        parsed.model,
+        parsed.permissionMode,
+      );
       return reply.code(202).send({ run: asRunDto(run) });
     } catch (error) {
       if (error instanceof ThreadBusyError) {

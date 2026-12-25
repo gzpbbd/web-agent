@@ -1,0 +1,193 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { decideApproval, state } from "../stores/chat";
+
+const approval = computed(() => state.pendingApprovals[0] ?? null);
+const reason = ref("");
+const busy = ref(false);
+
+async function decide(approved: boolean): Promise<void> {
+  if (!approval.value || busy.value) return;
+  busy.value = true;
+  try {
+    await decideApproval(approval.value.id, approved, reason.value.trim() || undefined);
+    reason.value = "";
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <div v-if="approval" class="approval-backdrop" @click.self="decide(false)">
+    <div class="approval-modal" role="dialog" aria-modal="true" aria-label="工具审批">
+      <div class="approval-head">
+        <div>
+          <p class="approval-eyebrow">TOOL APPROVAL</p>
+          <h2>需要你的确认</h2>
+        </div>
+        <span class="approval-risk" :class="`risk-${approval.risk}`">{{ approval.risk }}</span>
+      </div>
+      <p class="approval-copy">
+        Agent 想执行 <code>{{ approval.toolName }}</code>。允许后会继续执行；拒绝不会中断会话，
+        工具会收到“用户拒绝”的结果。
+      </p>
+      <pre class="approval-args">{{ JSON.stringify(approval.args, null, 2) }}</pre>
+      <label class="approval-field">
+        <span>备注（可选）</span>
+        <input v-model="reason" placeholder="例如：只允许这一条命令" />
+      </label>
+      <div class="approval-actions">
+        <button class="approval-btn secondary" type="button" :disabled="busy" @click="decide(false)">
+          拒绝
+        </button>
+        <button class="approval-btn primary" type="button" :disabled="busy" @click="decide(true)">
+          允许
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.approval-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(20, 24, 18, 0.28);
+  backdrop-filter: blur(3px);
+}
+
+.approval-modal {
+  width: min(520px, 100%);
+  padding: 22px;
+  border-radius: 18px;
+  background: var(--paper);
+  box-shadow: 0 24px 70px rgba(20, 24, 18, 0.22);
+}
+
+.approval-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.approval-eyebrow {
+  margin: 0 0 4px;
+  color: var(--faint);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+}
+
+.approval-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.approval-risk {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(27, 29, 27, 0.06);
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.approval-risk.risk-shell,
+.approval-risk.risk-network {
+  background: #fcf1e2;
+  color: var(--warn);
+}
+
+.approval-copy {
+  margin: 14px 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.approval-copy code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(27, 29, 27, 0.06);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.approval-args {
+  max-height: 220px;
+  margin: 0 0 14px;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 10px;
+  background: rgba(27, 29, 27, 0.045);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.approval-field {
+  display: block;
+  margin-bottom: 16px;
+}
+
+.approval-field span {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.approval-field input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  outline: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.approval-field input:focus {
+  border-color: var(--accent);
+}
+
+.approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.approval-btn {
+  padding: 9px 18px;
+  border: 0;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.approval-btn.secondary {
+  background: rgba(27, 29, 27, 0.06);
+  color: var(--ink-soft);
+}
+
+.approval-btn.primary {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.approval-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+</style>

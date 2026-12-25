@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import type {
   BootstrapDto,
+  ApprovalDto,
   ConversationDto,
   HttpLogDto,
   HttpLogsResponse,
@@ -170,6 +171,22 @@ async function waitForHttpLogs(
     );
     if (logs.length > 0) return logs;
     await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return [];
+}
+
+async function waitForApproval(
+  client: AdminClient,
+  timeoutMs = 15_000,
+): Promise<ApprovalDto[]> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { approvals } = await client.json<{ approvals: ApprovalDto[] }>(
+      "GET",
+      "/api/approvals",
+    );
+    if (approvals.length > 0) return approvals;
+    await new Promise((resolve) => setTimeout(resolve, 300));
   }
   return [];
 }
@@ -534,6 +551,46 @@ async function main(): Promise<void> {
       `memory should be injected into the new conversation, got: ${recallAnswer.slice(0, 80)}`,
     );
     ok("REAL memory: new conversation recalled the saved memory", recallAnswer.slice(0, 40));
+
+    /* -------- manual approval: write_file waits for the user -------- */
+    console.log("  … calling real DeepSeek model (manual approval)");
+    const approvalConversation = await alice.json<{ conversation: ConversationDto }>(
+      "POST",
+      "/api/conversations",
+      { workspaceId: workspace.id, modelId: aliceModel.id },
+      201,
+    );
+    await alice.json(
+      "PATCH",
+      `/api/conversations/${approvalConversation.conversation.id}`,
+      { permissionMode: "manual" },
+    );
+    const approvalSent = await alice.json<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${approvalConversation.conversation.id}/runs`,
+      {
+        content: "请调用 write_file 在工作区创建 approval-smoke.txt，内容写 approval ok，然后只回复“完成”。",
+        modelId: aliceModel.id,
+      },
+    );
+    const approvals = await waitForApproval(alice);
+    assert.equal(approvals.length, 1, "manual mode should create one pending approval");
+    assert.equal(approvals[0]!.toolName, "write_file");
+    assert.equal(approvals[0]!.status, "pending");
+    await alice.json(
+      "POST",
+      `/api/approvals/${approvals[0]!.id}/decision`,
+      { approved: true, reason: "smoke test" },
+    );
+    const approvalFrames = await collectRun(
+      alice,
+      approvalConversation.conversation.id,
+      approvalSent.runId,
+    );
+    assertIds(approvalFrames);
+    assert.equal(approvalFrames.at(-1)!.event.type, "run.completed");
+    await fs.access(path.join(workspaceDir, "approval-smoke.txt"));
+    ok("manual approval: write_file waited, was approved, then completed");
 
     /* --------------------------- user isolation ------------------------ */
     const stolen = await bob.request("GET", `/api/conversations/${conversation.id}/messages`);

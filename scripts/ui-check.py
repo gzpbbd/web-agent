@@ -163,6 +163,8 @@ def main() -> None:
         assert "hello" in last_assistant.locator(".assistant-content").inner_text().lower()
         assert "DeepSeek" in last_assistant.locator(".assistant-footer").inner_text()
         assert (Path(dir_a) / "hello.txt").read_text(encoding="utf-8").strip() == "Hello from web-agent"
+        assert page.get_by_label("选择权限模式").is_visible()
+        assert page.get_by_label("选择权限模式").input_value() == "auto"
         shot(page, "03-react-tool-call.png")
         ok("real DeepSeek ReAct loop wrote + read hello.txt; page switched from home to conversation")
 

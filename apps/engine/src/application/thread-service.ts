@@ -3,6 +3,7 @@ import type {
   DeviceCreatedDto,
   DeviceDto,
   EngineModelConfig,
+  PermissionMode,
   ThreadDeviceDto,
   ThreadMessagesDto,
   WorkspaceSnapshot,
@@ -45,8 +46,14 @@ export class ThreadService {
     threadId: string,
     content: string,
     model: EngineModelConfig,
+    permissionMode: PermissionMode = "auto",
   ): Promise<RunRecord> {
-    const { run } = await this.store.createRunWithUserMessage(threadId, content, model);
+    const { run } = await this.store.createRunWithUserMessage(
+      threadId,
+      content,
+      model,
+      permissionMode,
+    );
     this.worker.wake();
     return run;
   }

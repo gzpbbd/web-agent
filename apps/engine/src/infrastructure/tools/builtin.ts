@@ -7,6 +7,7 @@ import type {
   ToolExecutionResult,
 } from "../../domain/tools.ts";
 import { ToolError } from "../../domain/tools.ts";
+import { applyPatch } from "./apply-patch.ts";
 
 // Re-exported for the Runner, which executes these tools without a registry.
 export { ToolError };
@@ -66,7 +67,7 @@ function workspaceRoot(workspacePath: string): string {
 }
 
 /** Resolves a path and refuses anything outside the workspace root. */
-function resolveInsideWorkspace(workspacePath: string, relativePath: string): string {
+export function resolveInsideWorkspace(workspacePath: string, relativePath: string): string {
   const root = workspaceRoot(workspacePath);
   const target = path.resolve(root, relativePath);
   // Resolve symlinks on the deepest existing ancestor, then re-append the
@@ -218,6 +219,65 @@ const writeFile: ToolDefinition = {
 };
 
 /* ------------------------------------------------------------------ */
+/*  edit_file                                                          */
+/* ------------------------------------------------------------------ */
+
+const editFile: ToolDefinition = {
+  name: "edit_file",
+  timeoutMs: 15_000,
+  description:
+    "用精确字符串替换修改文件。old_string 必须在文件中唯一（多处请用 replace_all）；修改前先 read_file 确认内容。适合小范围精确修改，多文件/多段修改用 apply_patch。",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "相对工作区的文件路径" },
+      old_string: { type: "string", description: "要被替换的原文（必须精确匹配，含空白/缩进）" },
+      new_string: { type: "string", description: "替换后的文本；可为空表示删除" },
+      replace_all: { type: "boolean", description: "是否替换所有匹配，默认 false" },
+    },
+    required: ["path", "old_string", "new_string"],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    try {
+      const relativePath = typeof args.path === "string" ? args.path.trim() : "";
+      const oldString = typeof args.old_string === "string" ? args.old_string : "";
+      const newString = typeof args.new_string === "string" ? args.new_string : "";
+      if (!relativePath) return textResult(false, "path 不能为空");
+      if (!oldString) return textResult(false, "old_string 不能为空");
+      const replaceAll = args.replace_all === true;
+      const absolute = resolveInsideWorkspace(ctx.workspacePath, relativePath);
+      const content = await fs.readFile(absolute, "utf8");
+      const occurrences = content.split(oldString).length - 1;
+      if (occurrences === 0) {
+        throw new ToolError(
+          "EDIT_NOT_FOUND",
+          `未找到 old_string。请先 read_file 确认 ${relativePath} 的当前内容与空白/缩进`,
+        );
+      }
+      if (occurrences > 1 && !replaceAll) {
+        throw new ToolError(
+          "EDIT_AMBIGUOUS",
+          `old_string 在 ${relativePath} 中出现 ${occurrences} 处；请提供更唯一的上下文，或设置 replace_all=true`,
+        );
+      }
+      const next = replaceAll
+        ? content.split(oldString).join(newString)
+        : content.replace(oldString, newString);
+      await fs.writeFile(absolute, next, "utf8");
+      const lines = next.split(/\r?\n/).length;
+      return textResult(
+        true,
+        `已修改 ${relativePath}：替换 ${replaceAll ? occurrences : 1} 处，文件现在 ${lines} 行`,
+      );
+    } catch (error) {
+      if (error instanceof ToolError) throw error;
+      return textResult(false, `修改失败：${messageOf(error)}`);
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ */
 /*  search_files                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -270,6 +330,118 @@ const searchFiles: ToolDefinition = {
         }
       }
       if (results.length === 0) return textResult(true, `没有找到与「${args.query}」匹配的文件或内容`);
+      const suffix = results.length >= limit ? `\n[已达到上限 ${limit} 条]` : "";
+      return textResult(true, results.join("\n") + suffix);
+    } catch (error) {
+      if (error instanceof ToolError) throw error;
+      return textResult(false, `搜索失败：${messageOf(error)}`);
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/*  glob                                                               */
+/* ------------------------------------------------------------------ */
+
+const glob: ToolDefinition = {
+  name: "glob",
+  readOnly: true,
+  timeoutMs: 15_000,
+  description:
+    "按 glob 模式查找工作区文件（如 **/*.ts、src/**/*.vue），返回相对路径列表。适合先定位文件再读取。",
+  parameters: {
+    type: "object",
+    properties: {
+      pattern: { type: "string", description: "glob 模式，例如 **/*.ts 或 src/**/*.vue" },
+      path: { type: "string", description: "限定搜索的子目录（相对工作区），默认整个工作区" },
+    },
+    required: ["pattern"],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    try {
+      const pattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
+      if (!pattern) return textResult(false, "pattern 不能为空");
+      const root = workspaceRoot(ctx.workspacePath);
+      const searchRoot =
+        typeof args.path === "string" && args.path.trim()
+          ? resolveInsideWorkspace(root, args.path.trim())
+          : root;
+      const stat = await fs.stat(searchRoot);
+      if (!stat.isDirectory()) return textResult(false, `不是目录：${args.path}`);
+      const results: string[] = [];
+      for await (const file of walkFiles(root, searchRoot)) {
+        if (path.matchesGlob(file.relative, pattern)) {
+          results.push(file.relative);
+          if (results.length >= 200) break;
+        }
+      }
+      if (results.length === 0) return textResult(true, `没有匹配 ${pattern} 的文件`);
+      const suffix = results.length >= 200 ? "\n[已达到上限 200 条]" : "";
+      return textResult(true, results.join("\n") + suffix);
+    } catch (error) {
+      if (error instanceof ToolError) throw error;
+      return textResult(false, `查找失败：${messageOf(error)}`);
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/*  grep                                                               */
+/* ------------------------------------------------------------------ */
+
+const grep: ToolDefinition = {
+  name: "grep",
+  readOnly: true,
+  timeoutMs: 30_000,
+  description:
+    "用正则表达式搜索工作区文本文件内容，返回 path:line: text。适合精确定位代码、配置或日志。",
+  parameters: {
+    type: "object",
+    properties: {
+      pattern: { type: "string", description: "正则表达式" },
+      path: { type: "string", description: "限定搜索的子目录（相对工作区），默认整个工作区" },
+      case_sensitive: { type: "boolean", description: "是否区分大小写，默认 true" },
+      max_results: { type: "integer", minimum: 1, maximum: 200, description: "最多返回多少条，默认 100" },
+    },
+    required: ["pattern"],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    try {
+      const patternText = typeof args.pattern === "string" ? args.pattern : "";
+      if (!patternText) return textResult(false, "pattern 不能为空");
+      const flags = args.case_sensitive === false ? "i" : "";
+      let regex: RegExp;
+      try {
+        regex = new RegExp(patternText, flags);
+      } catch {
+        throw new ToolError("INVALID_REGEX", `正则表达式不合法：${patternText}`);
+      }
+      const root = workspaceRoot(ctx.workspacePath);
+      const searchRoot =
+        typeof args.path === "string" && args.path.trim()
+          ? resolveInsideWorkspace(root, args.path.trim())
+          : root;
+      const stat = await fs.stat(searchRoot);
+      if (!stat.isDirectory()) return textResult(false, `不是目录：${args.path}`);
+      const limit = clampInteger(args.max_results, 100, 1, 200);
+      const results: string[] = [];
+      outer: for await (const file of walkFiles(root, searchRoot)) {
+        const fileStat = await fs.stat(file.absolute).catch(() => null);
+        if (!fileStat || fileStat.size > MAX_SEARCH_FILE_BYTES) continue;
+        const raw = await fs.readFile(file.absolute).catch(() => null);
+        if (!raw || raw.includes(0)) continue;
+        const lines = raw.toString("utf8").split(/\r?\n/);
+        for (let index = 0; index < lines.length; index += 1) {
+          const line = lines[index]!;
+          if (regex.test(line)) {
+            results.push(`${file.relative}:${index + 1}: ${line.trim().slice(0, 240)}`);
+            if (results.length >= limit) break outer;
+          }
+        }
+      }
+      if (results.length === 0) return textResult(true, `没有匹配 /${patternText}/ 的内容`);
       const suffix = results.length >= limit ? `\n[已达到上限 ${limit} 条]` : "";
       return textResult(true, results.join("\n") + suffix);
     } catch (error) {
@@ -412,7 +584,16 @@ const runShell: ToolDefinition = {
 
 /** The four tools available to the first-version agent loop. */
 export function buildBuiltinTools(): ToolDefinition[] {
-  return [readFile, writeFile, searchFiles, runShell];
+  return [
+    readFile,
+    writeFile,
+    editFile,
+    applyPatch,
+    searchFiles,
+    glob,
+    grep,
+    runShell,
+  ];
 }
 
 /** Exposed for unit tests. */

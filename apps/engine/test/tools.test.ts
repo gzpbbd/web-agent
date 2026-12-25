@@ -35,8 +35,12 @@ after(async () => {
   await fs.rm(workspace, { recursive: true, force: true });
 });
 
-test("exposes the four first-version tools", () => {
+test("exposes the built-in workspace tools", () => {
   assert.deepEqual([...tools.keys()].sort(), [
+    "apply_patch",
+    "edit_file",
+    "glob",
+    "grep",
     "read_file",
     "run_shell",
     "search_files",

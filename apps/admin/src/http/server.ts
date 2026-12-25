@@ -4,9 +4,11 @@ import {
   createConversationSchema,
   createDeviceSchema,
   createWorkspaceSchema,
+  approvalDecisionSchema,
   enrollDeviceSchema,
   sendMessageSchema,
   updateWorkspaceSchema,
+  updateConversationSchema,
   type ErrorBody,
   type HealthDto,
   type HttpLogsResponse,
@@ -207,6 +209,34 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     const input = parseInput(createConversationSchema, request.body);
     const conversation = await chats.createConversation(user.id, input);
     return reply.code(201).send({ conversation });
+  });
+
+  app.patch("/api/conversations/:conversationId", async (request) => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    const input = parseInput(updateConversationSchema, request.body);
+    return {
+      conversation: await chats.updateConversation(user.id, conversationId, input),
+    };
+  });
+
+  app.get("/api/approvals", async (request) => {
+    const user = await currentUser(chats, request);
+    return { approvals: await chats.listPendingApprovals(user.id) };
+  });
+
+  app.post("/api/approvals/:approvalId/decision", async (request) => {
+    const user = await currentUser(chats, request);
+    const { approvalId } = request.params as { approvalId: string };
+    const input = parseInput(approvalDecisionSchema, request.body);
+    return {
+      approval: await chats.decideApproval(
+        user.id,
+        approvalId,
+        input.approved,
+        input.reason,
+      ),
+    };
   });
 
   app.get("/api/conversations/:conversationId/messages", async (request) => {

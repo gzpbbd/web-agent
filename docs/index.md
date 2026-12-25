@@ -15,6 +15,8 @@
 | [[features/http-request-logs.md|HTTP 请求日志]] | `features/http-request-logs.md` | 可开关的 LLM 请求/响应落库：脱敏、截断、异步批量写入、保留策略 |
 | [[features/stability.md|稳定性与准确率]] | `features/stability.md` | v4：run 租约/回收、step 重试、步骤级消息、优雅停止、工具超时/落盘/并行 |
 | [[features/multi-device.md|多设备]] | `features/multi-device.md` | v3：Runner + 网关 + Redis 总线、设备凭证、会话挂载、路由与故障语义 |
+| [[features/permissions.md|权限与审批]] | `features/permissions.md` | v5：完全访问/自动/手动三档、DB 审批、命令策略、审计 |
+| [[features/tools.md|工具体系]] | `features/tools.md` | v5：新增 edit_file/apply_patch/glob/grep/todo_write，结果格式与设备路由 |
 | [[deployment.md|公网部署]] | `deployment.md` | 公网拓扑、环境变量与密钥、Caddy 反向代理、Runner 分发（npx）、上线前的鉴权警告与安全清单 |
 
 ## 约定

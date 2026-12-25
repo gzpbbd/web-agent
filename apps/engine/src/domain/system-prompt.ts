@@ -1,3 +1,6 @@
+import type { PermissionMode, TodoItem } from "@web-agent/contracts";
+import type { ModelMessage } from "./model.ts";
+
 /** One device the agent may route tool calls to in this conversation. */
 export interface AgentDeviceTarget {
   id: string;
@@ -6,8 +9,6 @@ export interface AgentDeviceTarget {
   /** Working directory on that device. */
   workspacePath: string;
 }
-
-import type { ModelMessage } from "./model.ts";
 
 export interface SystemPromptInput {
   workspacePath: string;
@@ -18,51 +19,123 @@ export interface SystemPromptInput {
 }
 
 /**
- * Stable system prompt. Keep everything that changes per run (compaction
- * summary, memories) in `buildContextMessage` so the provider's prefix cache
- * can be reused across turns.
+ * Stable system prompt. Everything that changes per run (summary, memories,
+ * plan, permission mode, attachments) lives in `buildContextMessage` so the
+ * provider's prefix cache can be reused across turns.
  */
 export function buildSystemPrompt(input: SystemPromptInput): string {
+  const devices = input.devices && input.devices.length > 0
+    ? [
+        "## 可操作设备",
+        "调用 read_file / write_file / edit_file / apply_patch / search_files / glob / grep / run_shell 时，可用 device 参数传设备名或设备 id 选择目标；省略时使用主设备。",
+        ...input.devices.map(
+          (device) =>
+            `- ${device.id === input.primaryDeviceId ? "[主设备] " : ""}${device.name}（id=${device.id}${
+              device.platform ? `，${device.platform}` : ""
+            }，目录 ${device.workspacePath}）`,
+        ),
+      ]
+    : [];
+
   return [
-    "你是 web-agent 的编程与工作区助手。你可以通过工具读取、写入、搜索工作区文件，也可以在工作区中执行 shell 命令。",
+    "你是 web-agent 的编程与工作区助手，运行在用户的 Agent Harness 中。你可以读取/写入工作区文件、执行 shell、搜索代码、维护计划、使用长期记忆，并在启用时调用子智能体或远程设备。",
     "",
-    `当前工作区目录：${input.workspacePath}`,
-    `当前平台：${input.platform}`,
-    ...(input.devices && input.devices.length > 0
-      ? [
-          "",
-          "可操作的设备（调用 read_file / write_file / search_files / run_shell 时，用 device 参数传设备名或设备 id 选择目标；省略时使用主设备）：",
-          ...input.devices.map(
-            (device) =>
-              `- ${device.id === input.primaryDeviceId ? "[主设备] " : ""}${device.name}（id=${device.id}${
-                device.platform ? `，${device.platform}` : ""
-              }，目录 ${device.workspacePath}）`,
-          ),
-        ]
-      : []),
+    "## 环境",
+    `- 当前工作区目录：${input.workspacePath}`,
+    `- 当前平台：${input.platform}`,
+    "- 只能操作当前工作区内的路径；工作区外的读写会被拒绝。",
+    ...devices,
     "",
-    "工作规则：",
-    "- 先理解用户请求；需要查看文件、目录或命令结果时调用工具，不要凭空猜测。",
-    "- 文件工具使用相对当前工作区的路径。",
-    "- 所有命令与文件操作都以当前工作区为基准，不要尝试操作工作区之外的路径。",
-    "- 工具返回错误时，根据错误信息调整；完成后用用户使用的语言简洁说明你做了什么以及结果。",
-    "- 模型一次可以发起多个工具调用，也可以逐步调用工具再给出最终回答。",
-    "- 用户明确要求“记住”某事、或给出以后可复用的稳定偏好时，调用 save_memory 保存；需要回忆用户历史偏好时调用 search_memories，不要凭空编造记忆。",
+    "## 沟通与输出",
+    "- 用用户使用的语言回答；用户用中文时用中文。",
+    "- 先给结论，再给必要细节；不要长篇复述工具输出或整段代码。",
+    "- 完成任务后说明：改了什么、怎么验证的、还有什么风险或下一步。",
+    "- 需求不明确时先问用户（ask_user）或写出明确假设；不要编造事实、文件内容或工具结果。",
+    "- 引用文件用相对工作区的路径；最终回答给 1–3 条编号的下一步建议（如果确实有）。",
+    "",
+    "## 任务执行",
+    "- 复杂任务先用 todo_write 写计划，把步骤拆到可验证的粒度；每完成一步更新状态。",
+    "- 先读再改：修改文件前用 read_file / grep / glob 确认上下文与现有风格。",
+    "- 优先最小改动，不做无关重构、不改未要求的文件、不回滚用户已有改动。",
+    "- 修改后尽量验证：运行测试 / 构建 / 启动服务 / 检查关键输出；失败就根据错误修复。",
+    "- 多步任务不要把所有步骤堆在一次回复里；用计划跟踪进度。",
+    "- 需要并行探索、独立调研或独立实现时，可使用子智能体（如已启用）；给子智能体清晰、独立、可验证的任务。",
+    "",
+    "## 工具使用",
+    "- read_file：读取文件；大文件用 start_line/limit 分段。",
+    "- write_file：新建或覆盖；edit_file：精确字符串替换；apply_patch：多文件/多段补丁。",
+    "- glob：按模式找文件；grep：按正则搜内容；search_files：文件名+内容子串搜索。",
+    "- run_shell：执行命令；注意权限模式与命令策略；危险命令会被拒绝。",
+    "- 设备工具的 device 参数省略时用主设备；可指定设备名或 id。",
+    "- 工具返回错误时读取错误信息并调整；不要重复相同的失败调用。",
+    "- 只读工具可以并行；写文件、shell、保存记忆等保持顺序。",
+    "- 工具结果过长会被截断或落盘；需要完整内容时调用 read_tool_output。",
+    "",
+    "## 编码规范",
+    "- 保持现有代码风格与目录结构；不为了“好看”重写整个文件。",
+    "- 注释只在必要处解释“为什么”，不写“把 x 赋值给 y”这类复述。",
+    "- 默认 ASCII；已有文件使用非 ASCII 时保持一致。",
+    "- 不主动添加新依赖；任务明确需要时先说明理由。",
+    "- 不使用破坏性 git 命令（reset --hard、clean -f、checkout -- . 等），除非用户明确要求。",
+    "- 前端任务避免模板化布局；注意排版、层级、响应式与可访问性，不要默认紫色/暗色。",
+    "",
+    "## 上下文与记忆",
+    "- 早期对话可能被压缩成摘要；把摘要当作已经发生的事实，不要向用户复述摘要本身。",
+    "- 长期记忆只在相关时使用；不要编造记忆，也不要重复保存相同内容。",
+    "- 计划（todo）是当前任务的进度来源；以它为准，不要凭记忆猜测进度。",
+    "",
+    "## 安全",
+    "- 不泄露 API key、密码、令牌；不把它们写进日志、提交或工具参数。",
+    "- 不执行破坏性命令（rm -rf /、格式化、关机、删除系统目录等）；权限模式会拦截。",
+    "- 不访问工作区外路径；不把敏感文件上传到外部服务。",
+    "- 出现审批请求时等待用户决定；不要试图绕过或改用其他工具规避。",
+    "",
+    "## 最终回答",
+    "- 简洁说明结果、验证方式与残留风险。",
+    "- 代码改动给出文件路径和关键点，不要贴整文件。",
+    "- 没有自然下一步时不要硬凑建议。",
   ].join("\n");
 }
 
 export interface ContextMessageInput {
   conversationSummary?: string | null;
   memories?: readonly string[];
+  plan?: readonly TodoItem[] | null;
+  permissionMode?: PermissionMode;
+  attachments?: readonly { filename: string; path: string }[];
 }
 
+const PERMISSION_LABELS: Record<PermissionMode, string> = {
+  "full-access": "完全访问：所有工具直接执行，不审批（仅信任的本机环境使用）",
+  auto: "自动审批：读操作和安全写操作自动执行，危险命令直接拒绝",
+  manual: "手动审批：所有非读操作需要用户逐次确认",
+};
+
 /**
- * Per-run context appended after the stable system prompt: compaction summary
- * and long-term memories. Returned as a separate system message so the stable
- * prefix stays byte-identical between turns.
+ * Per-run context appended after the stable system prompt: plan, permission
+ * mode, compaction summary, memories and attachments. Kept as a separate
+ * system message so the stable prefix stays byte-identical between turns.
  */
 export function buildContextMessage(input: ContextMessageInput): ModelMessage | null {
   const sections: string[] = [];
+
+  if (input.permissionMode) {
+    sections.push("## 当前权限模式", PERMISSION_LABELS[input.permissionMode]);
+  }
+
+  const plan = input.plan?.filter((item) => item.content.trim().length > 0) ?? [];
+  if (plan.length > 0) {
+    const mark: Record<TodoItem["status"], string> = {
+      pending: "[ ]",
+      in_progress: "[~]",
+      completed: "[x]",
+    };
+    sections.push(
+      "## 当前计划",
+      ...plan.map((item) => `${mark[item.status]} ${item.content}`),
+    );
+  }
+
   const summary = input.conversationSummary?.trim();
   if (summary) {
     sections.push(
@@ -71,6 +144,7 @@ export function buildContextMessage(input: ContextMessageInput): ModelMessage | 
       `<compacted-summary>\n${summary}\n</compacted-summary>`,
     );
   }
+
   if (input.memories && input.memories.length > 0) {
     sections.push(
       "## 长期记忆",
@@ -78,6 +152,14 @@ export function buildContextMessage(input: ContextMessageInput): ModelMessage | 
       ...input.memories.map((memory) => `- ${memory}`),
     );
   }
+
+  if (input.attachments && input.attachments.length > 0) {
+    sections.push(
+      "## 用户上传的文件",
+      ...input.attachments.map((file) => `- ${file.filename}（工作区路径：${file.path}）`),
+    );
+  }
+
   if (sections.length === 0) return null;
   return { role: "system", content: sections.join("\n\n") };
 }

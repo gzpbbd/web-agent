@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {
   BootstrapDto,
+  ApprovalDto,
   ConversationDto,
   CreateWorkspaceInput,
   DeviceCreatedDto,
@@ -13,9 +14,11 @@ import type {
   ThreadDeviceDto,
   HttpLogDto,
   ModelDto,
+  PermissionMode,
   RunDto,
   SendMessageResponse,
   ThreadMessagesDto,
+  UpdateConversationInput,
   UserDto,
   WorkspaceDto,
 } from "@web-agent/contracts";
@@ -33,6 +36,9 @@ function toPublicConversation(record: ConversationRecord): ConversationDto {
     workspaceName: record.workspaceName,
     workspacePath: record.workspacePath,
     modelId: record.modelId,
+    permissionMode: record.permissionMode,
+    forkedFromId: record.forkedFromId,
+    forkedAtOrdinal: record.forkedAtOrdinal,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -251,7 +257,11 @@ export class ChatService {
     const model: EngineModelConfig | null = await this.store.getModelConfig(userId, modelId);
     if (!model) throw new AppError(404, "MODEL_NOT_FOUND", "模型配置不存在或无权访问");
 
-    const run = await this.engine.createRun(conversationId, { content, model });
+    const run = await this.engine.createRun(conversationId, {
+      content,
+      model,
+      permissionMode: conversation.permissionMode,
+    });
     const nextTitle =
       conversation.title === NEW_CONVERSATION_TITLE
         ? deriveConversationTitle(content)
@@ -279,6 +289,69 @@ export class ChatService {
       throw new AppError(404, "RUN_NOT_FOUND", "运行不存在");
     }
     return this.engine.cancelRun(runId);
+  }
+
+  async updatePermissionMode(
+    userId: string,
+    conversationId: string,
+    permissionMode: PermissionMode,
+  ): Promise<ConversationDto> {
+    await this.requireConversation(userId, conversationId);
+    const updated = await this.store.updateConversationPermissionMode(
+      userId,
+      conversationId,
+      permissionMode,
+    );
+    if (!updated) throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
+    return toPublicConversation(updated);
+  }
+
+  async updateConversation(
+    userId: string,
+    conversationId: string,
+    input: UpdateConversationInput,
+  ): Promise<ConversationDto> {
+    let record = await this.requireConversation(userId, conversationId);
+    if (input.title !== undefined) {
+      record =
+        (await this.store.touchConversation(userId, conversationId, {
+          title: input.title,
+        })) ?? record;
+    }
+    if (input.permissionMode !== undefined) {
+      record =
+        (await this.store.updateConversationPermissionMode(
+          userId,
+          conversationId,
+          input.permissionMode,
+        )) ?? record;
+    }
+    return toPublicConversation(record);
+  }
+
+  async listPendingApprovals(userId: string): Promise<ApprovalDto[]> {
+    await this.requireUser(userId);
+    return this.store.listPendingApprovals(userId);
+  }
+
+  async decideApproval(
+    userId: string,
+    approvalId: string,
+    approved: boolean,
+    reason?: string,
+  ): Promise<ApprovalDto> {
+    await this.requireUser(userId);
+    const approval = await this.store.getApproval(approvalId);
+    if (!approval) throw new AppError(404, "APPROVAL_NOT_FOUND", "审批请求不存在");
+    const conversation = await this.store.getConversation(userId, approval.threadId);
+    if (!conversation) throw new AppError(404, "APPROVAL_NOT_FOUND", "审批请求不存在");
+    const decided = await this.store.decideApproval(approvalId, {
+      approved,
+      actor: userId,
+      reason: reason ?? null,
+    });
+    if (!decided) throw new AppError(409, "APPROVAL_ALREADY_DECIDED", "审批请求已处理");
+    return decided;
   }
 
   async streamRunEvents(

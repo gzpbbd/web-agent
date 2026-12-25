@@ -1,8 +1,11 @@
 import type {
   ConversationDto,
+  ApprovalDto,
+  ApprovalStatus,
   EngineModelConfig,
   HttpLogDto,
   ModelDto,
+  PermissionMode,
   UserDto,
   WorkspaceDto,
 } from "@web-agent/contracts";
@@ -48,6 +51,9 @@ interface ConversationRow {
   workspace_id: string;
   model_id: string;
   title: string;
+  permission_mode: PermissionMode;
+  forked_from_id: string | null;
+  forked_at_ordinal: string | number | null;
   created_at: Date;
   updated_at: Date;
   workspace_name: string;
@@ -108,6 +114,36 @@ interface HttpLogRow {
   created_at: Date;
 }
 
+interface ApprovalRow {
+  id: string;
+  run_id: string;
+  thread_id: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  risk: string;
+  status: ApprovalStatus;
+  reason: string | null;
+  created_at: Date;
+  decided_at: Date | null;
+  decided_by: string | null;
+}
+
+function toApprovalDto(row: ApprovalRow): ApprovalDto {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    threadId: row.thread_id,
+    toolName: row.tool_name,
+    args: row.args,
+    risk: row.risk,
+    status: row.status,
+    reason: row.reason,
+    createdAt: iso(row.created_at),
+    decidedAt: row.decided_at ? iso(row.decided_at) : null,
+    decidedBy: row.decided_by,
+  };
+}
+
 function toHttpLogDto(row: HttpLogRow): HttpLogDto {
   return {
     id: Number(row.id),
@@ -148,6 +184,10 @@ function toConversationRecord(row: ConversationRow): ConversationRecord {
     workspacePath: row.workspace_path,
     modelId: row.model_id,
     title: row.title,
+    permissionMode: row.permission_mode,
+    forkedFromId: row.forked_from_id ?? null,
+    forkedAtOrdinal:
+      row.forked_at_ordinal === null ? null : Number(row.forked_at_ordinal),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -299,6 +339,7 @@ export class AdminStore {
   async listConversations(userId: string): Promise<ConversationRecord[]> {
     const result = await this.pool.query<ConversationRow>(
       `SELECT c.id, c.user_id, c.workspace_id, c.model_id, c.title,
+              c.permission_mode, c.forked_from_id, c.forked_at_ordinal,
               c.created_at, c.updated_at, w.name AS workspace_name, w.path AS workspace_path
        FROM admin_conversations c
        JOIN admin_workspaces w ON w.id = c.workspace_id
@@ -315,6 +356,7 @@ export class AdminStore {
   ): Promise<ConversationRecord | null> {
     const result = await this.pool.query<ConversationRow>(
       `SELECT c.id, c.user_id, c.workspace_id, c.model_id, c.title,
+              c.permission_mode, c.forked_from_id, c.forked_at_ordinal,
               c.created_at, c.updated_at, w.name AS workspace_name, w.path AS workspace_path
        FROM admin_conversations c
        JOIN admin_workspaces w ON w.id = c.workspace_id
@@ -330,11 +372,19 @@ export class AdminStore {
     workspaceId: string;
     modelId: string;
     title: string;
+    permissionMode?: PermissionMode;
   }): Promise<ConversationRecord> {
     await this.pool.query(
-      `INSERT INTO admin_conversations (id, user_id, workspace_id, model_id, title)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [input.id, input.userId, input.workspaceId, input.modelId, input.title],
+      `INSERT INTO admin_conversations (id, user_id, workspace_id, model_id, title, permission_mode)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        input.id,
+        input.userId,
+        input.workspaceId,
+        input.modelId,
+        input.title,
+        input.permissionMode ?? "auto",
+      ],
     );
     const created = await this.getConversation(input.userId, input.id);
     if (!created) throw new Error("无法创建对话");
@@ -353,6 +403,20 @@ export class AdminStore {
            model_id = COALESCE($4, model_id)
        WHERE id = $1 AND user_id = $2`,
       [conversationId, userId, updates.title ?? null, updates.modelId ?? null],
+    );
+    return this.getConversation(userId, conversationId);
+  }
+
+  async updateConversationPermissionMode(
+    userId: string,
+    conversationId: string,
+    permissionMode: PermissionMode,
+  ): Promise<ConversationRecord | null> {
+    await this.pool.query(
+      `UPDATE admin_conversations
+       SET permission_mode = $3, updated_at = now()
+       WHERE id = $1 AND user_id = $2`,
+      [conversationId, userId, permissionMode],
     );
     return this.getConversation(userId, conversationId);
   }
@@ -382,5 +446,44 @@ export class AdminStore {
       [userId, options.runId ?? null, limit],
     );
     return result.rows.map(toHttpLogDto);
+  }
+
+  /* ----------------------------- approvals -------------------------- */
+
+  async listPendingApprovals(userId: string): Promise<ApprovalDto[]> {
+    const result = await this.pool.query<ApprovalRow>(
+      `SELECT a.id, a.run_id, a.thread_id, a.tool_name, a.args, a.risk,
+              a.status, a.reason, a.created_at, a.decided_at, a.decided_by
+       FROM engine_approvals a
+       JOIN admin_conversations c ON c.id = a.thread_id
+       WHERE c.user_id = $1 AND a.status = 'pending'
+       ORDER BY a.created_at ASC`,
+      [userId],
+    );
+    return result.rows.map(toApprovalDto);
+  }
+
+  async getApproval(approvalId: string): Promise<ApprovalDto | null> {
+    const result = await this.pool.query<ApprovalRow>(
+      `SELECT id, run_id, thread_id, tool_name, args, risk, status, reason,
+              created_at, decided_at, decided_by
+       FROM engine_approvals WHERE id = $1`,
+      [approvalId],
+    );
+    return result.rows[0] ? toApprovalDto(result.rows[0]) : null;
+  }
+
+  async decideApproval(
+    approvalId: string,
+    decision: { approved: boolean; actor: string; reason?: string | null },
+  ): Promise<ApprovalDto | null> {
+    const result = await this.pool.query<ApprovalRow>(
+      `UPDATE engine_approvals
+       SET status = $2, decided_at = now(), decided_by = $3, reason = $4
+       WHERE id = $1 AND status = 'pending'
+       RETURNING *`,
+      [approvalId, decision.approved ? "approved" : "denied", decision.actor, decision.reason ?? null],
+    );
+    return result.rows[0] ? toApprovalDto(result.rows[0]) : null;
   }
 }

@@ -1,4 +1,6 @@
 import type {
+  ApprovalDto,
+  ApprovalDecisionInput,
   BootstrapDto,
   ConversationDto,
   DeviceCreatedDto,
@@ -10,6 +12,7 @@ import type {
   SendMessageResponse,
   ThreadMessagesDto,
   ThreadDeviceDto,
+  UpdateConversationInput,
   WorkspaceDto,
 } from "@web-agent/contracts";
 
@@ -117,6 +120,22 @@ export const api = {
 
   createConversation: (input: { workspaceId: string; modelId: string }) =>
     request<{ conversation: ConversationDto }>("POST", "/api/conversations", input),
+
+  updateConversation: (conversationId: string, input: UpdateConversationInput) =>
+    request<{ conversation: ConversationDto }>(
+      "PATCH",
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+      input,
+    ),
+
+  listApprovals: () => request<{ approvals: ApprovalDto[] }>("GET", "/api/approvals"),
+
+  decideApproval: (approvalId: string, input: ApprovalDecisionInput) =>
+    request<{ approval: ApprovalDto }>(
+      "POST",
+      `/api/approvals/${encodeURIComponent(approvalId)}/decision`,
+      input,
+    ),
 
   getMessages: (conversationId: string) =>
     request<ThreadMessagesDto>(

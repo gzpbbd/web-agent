@@ -43,9 +43,17 @@
 - **压缩补强**：`CONTEXT_WINDOW_EXCEEDED` 强制压缩重试一次、摘要失败 3 次熔断、工具结果剪枝；system prompt 与摘要/记忆分离以稳定 prefix cache。
 - 详情见 [docs/features/stability.md](docs/features/stability.md)。
 
+## v5 实现了什么
+
+- **更多工具**：新增 `edit_file`（精确替换）、`apply_patch`（Codex 风格多文件补丁）、`glob`、`grep`、`todo_write`（计划/待办）；所有路径工具继续走 `realpath` 守卫。
+- **权限与审批**：三档模式 `full-access` / `auto` / `manual`；审批请求落 `engine_approvals` 并轮询，跨实例可恢复；危险命令在 auto/manual 直接拒绝；`engine_audit_logs` 记录 allow/ask/deny。
+- **计划面板**：`todo_write` 写入 `engine_threads.plan`，系统提示注入当前计划，UI 显示完成进度。
+- **提示词重写**：参考 Codex / dsh / cc-haha，覆盖环境、沟通、任务执行、工具使用、编码规范、上下文/记忆、安全与最终回答；稳定 system prompt + 动态 context message。
+- 详情见 [docs/features/permissions.md](docs/features/permissions.md)、[docs/features/tools.md](docs/features/tools.md)。
+
 ### v1 明确不在范围内
 
-设备接入端（已从当前版本移除）、权限审批、做梦机制、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
+设备接入端（已从当前版本移除）、做梦机制、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
 
 ## 分层架构
 
@@ -142,12 +150,15 @@
 | `admin_` | `admin_conversations` | 会话索引：owner、workspace、model、title、更新时间 |
 | `engine_` | `engine_devices` | 设备：用户电脑 / 服务器；`kind=local` 为引擎本机，`runner` 经网关接入；吊销与最近在线时间 |
 | `engine_` | `engine_thread_devices` | 会话挂载的设备：每台设备在一个会话里对应一个工作区，`is_primary` 为默认目标 |
-| `engine_` | `engine_threads` | 线程与工作区路径快照；压缩检查点 + `compaction_failures` 熔断计数 |
-| `engine_` | `engine_runs` | 运行状态、usage、模型配置快照（终态脱敏 apiKey）、`heartbeat_at` / `lease_expires_at` 租约 |
+| `engine_` | `engine_threads` | 线程与工作区路径快照；压缩检查点、`compaction_failures`、`plan`、子智能体关系 |
+| `engine_` | `engine_runs` | 运行状态、usage、模型配置快照（终态脱敏 apiKey）、`permission_mode`、租约 |
 | `engine_` | `engine_messages` | user / assistant / tool 消息、`ordinal`、`tool_calls`、`tool_call_id`、usage、工具轨迹 meta |
 | `engine_` | `engine_events` | 流式事件（bigserial id 即 SSE 游标） |
 | `engine_` | `engine_memories` | 长期记忆（按工作区，去重、带 `last_used_at`） |
 | `engine_` | `engine_tool_outputs` | 超大工具输出完整原文（模型只看头尾 + `read_tool_output(id)`） |
+| `engine_` | `engine_approvals` | 工具审批请求（pending/approved/denied/expired） |
+| `engine_` | `engine_audit_logs` | 工具 allow/ask/deny 与审批决定审计 |
+| `engine_` | `engine_attachments` | 会话上传文件元数据（文件本体在工作区 `.web-agent/uploads/`） |
 | `infra_` | `infra_http_logs` | 可开关的 HTTP 请求日志（脱敏、截断、`kind` 预留扩展） |
 | `infra_` | `infra_schema_migrations` | 迁移记录 |
 
@@ -210,6 +221,7 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 | `MODEL_RETRY_BASE_MS` / `MODEL_RETRY_MAX_MS` | `500` / `10000` | 重试退避基数 / 上限 |
 | `MODEL_RETRY_JITTER` | `0.1` | 重试抖动比例 |
 | `TOOL_OUTPUT_SPILL_CHARS` | `8192` | 工具输出落盘阈值 |
+| `APPROVAL_TIMEOUT_MS` | `300000` | 手动审批等待超时，超时按拒绝处理 |
 | `HTTP_LOG_ENABLED` | `false` | HTTP 请求日志总开关 |
 | `HTTP_LOG_MAX_BODY_CHARS` | `65536` | 请求体/响应体各自截断上限 |
 | `HTTP_LOG_RETENTION_DAYS` | `7` | 日志保留天数（启动时 + 每 6 小时清理） |
@@ -222,14 +234,19 @@ provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `
 | --- | --- | --- |
 | `read_file` | `path`, `start_line?`, `limit?` | 读取工作区内文本文件，带行号；默认 400 行，单次最多 2000 行 / 30k 字符 |
 | `write_file` | `path`, `content`, `append?` | 在工作区内写入或追加，自动创建父目录 |
+| `edit_file` | `path`, `old_string`, `new_string`, `replace_all?` | v5：精确字符串替换；old_string 必须唯一或 replace_all |
+| `apply_patch` | `patch` | v5：Codex 风格多文件补丁（Update/Add/Delete），两阶段校验 |
 | `search_files` | `query`, `path?`, `max_results?` | 搜索文件名与文本内容，跳过 `.git` / `node_modules` / `dist` 等目录 |
+| `glob` | `pattern`, `path?` | v5：按 glob 模式查找文件 |
+| `grep` | `pattern`, `path?`, `case_sensitive?`, `max_results?` | v5：正则搜索文件内容，返回 path:line:text |
 | `run_shell` | `command`, `timeout_ms?` | 在当前工作区 cwd 下用系统 shell 执行（Windows 为 cmd.exe），返回退出码与输出 |
 | `save_memory` | `content` | v2：保存一条工作区长期记忆（≤500 字，按工作区去重） |
 | `search_memories` | `query?`, `limit?` | v2：关键词检索工作区长期记忆，返回最近使用的条目 |
 | `read_tool_output` | `id`, `offset?`, `limit?` | v4：读取因过长而落盘的工具输出（按会话归属校验） |
+| `todo_write` | `todos` | v5：维护计划/待办清单（整体替换），UI 显示进度 |
 
 - 文件工具会拒绝解析后跳出工作区目录的路径（`../` 等）。
-- **v1 没有权限审批**（按需求暂不做），因此 `write_file` / `run_shell` 会直接执行；`run_shell` 只在指定的工作区目录下运行，但不是安全沙箱，请只指向你信任的目录。
+- **v5 三档权限**：`full-access`（不审批）/ `auto`（安全操作自动、危险命令拒绝）/ `manual`（非读操作逐次审批）；审批请求落 `engine_approvals`，危险命令在 auto/manual 直接拒绝。详见 [docs/features/permissions.md](docs/features/permissions.md)。
 - 工具调用结果（前 500 字符预览）与工具轨迹会随 assistant 消息持久化到 `meta`，页面显示可展开卡片。
 - 每个模型配置的快照存在本次 run 上，所以同一会话下一轮可以切换模型，无需改代码；run 终态后快照里的 apiKey 会被置空。
 - 记忆按工作区隔离，不要保存密码/令牌等敏感凭据。
@@ -250,9 +267,9 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
 
 最近一次验证结果：
 
-- `pnpm typecheck`：5 个包全部通过
-- `pnpm docs:check`：6 个文档全部登记、Wiki 链接可解析
-- `pnpm test`：**50/50**（引擎 47：ReAct 5、工具 6、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1；前端路由 3）
+- `pnpm typecheck`：7 个包全部通过
+- `pnpm docs:check`：11 个文档全部登记、Wiki 链接可解析
+- `pnpm test`：**66/66**（引擎 62：ReAct 5、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 5、编辑工具 6、todo 2；前端路由 3；runner 1）
 - `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
   - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
   - DeepSeek run 2：`search_files → run_shell`，并触发 `context.compacted` 检查点事件
@@ -266,6 +283,8 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
   - 步骤级消息落库：`engine_messages` 出现 assistant `tool_calls` + `tool` 结果，UI 仍只显示 user / 最终回答（psql 验证）
   - 超大输出落盘：10006 字符完整保存到 `engine_tool_outputs`，模型侧收到 5214 字符（头+尾+id），`read_tool_output` 成功读回（psql + API 验证）
   - 僵尸 run 回收：插入租约过期的 running run，reaper 自动标 `failed` 并追加 `run.failed` 事件（psql 验证）
+  - 手动审批：manual 模式下 `write_file` 创建 pending 审批，批准后文件落盘、run 完成（API 验证）
+  - 危险命令：auto 模式下 `rm -rf /` 被策略拒绝，未产生审批请求（API 验证）
 - `pnpm test:ui`：**11/11**，真实浏览器操作：纯输入框首页、输入框里按路径创建工作区、真实模型 `write_file → read_file`、侧栏行内改名（Esc/Enter）、输入框切换工作区/模型、`/c/:id` 刷新保留会话、新会话回到 `/`、后退恢复会话、切换 Bob 验证隔离与 SSE、移动端首页
 
 测试输出与截图：`.local-artifacts/ui/`。smoke 与 UI 测试都会在系统临时目录创建测试工作区。
@@ -288,33 +307,34 @@ web-agent/
 │  ├─ gateway/src/     设备网关：Runner WebSocket 接入 + Redis 路由 / 调用中转（index.ts · runner-connections.ts）
 │  ├─ runner/          公网 npm 包 web-agent-runner：src/index.ts · scripts/build.mjs（esbuild 单文件）· Dockerfile
 │  ├─ engine/src/
-│  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts · compaction.ts
+│  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts · compaction.ts · permissions.ts
 │  │  ├─ application/   run-worker.ts · compaction-service.ts · thread-service.ts · delta-batcher.ts
 │  │  ├─ infrastructure/ models/openai.ts · persistence/store.ts · tools/builtin.ts ·
-│  │  │                 tools/memory.ts · tools/tool-outputs.ts · logging/http-log.ts
+│  │  │                 tools/memory.ts · tools/tool-outputs.ts · tools/todo.ts · tools/apply-patch.ts · logging/http-log.ts
 │  │  ├─ http/          server.ts
 │  │  ├─ env.ts · index.ts
 │  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher · compaction ·
 │  │                    http-log · memory-tools · retry · tool-parallel · tool-timeout ·
-│  │                    tool-output-spill · realpath
+│  │                    tool-output-spill · realpath · permissions · edit-tools · todo
 │  └─ web/src/
 │     ├─ api/client.ts · stores/chat.ts · lib/routing.ts
 │     ├─ test/          routing.test.ts
-│     ├─ components/    AppSidebar · ChatHeader · ChatView · MessageItem ·
-│     │                 Composer · ToolTraceList · MarkdownContent
+│     ├─ components/    AppSidebar · ChatHeader · ChatView · MessageItem · Composer ·
+│     │                 ToolTraceList · MarkdownContent · ApprovalDialog · PlanPanel
 │     ├─ lib/markdown.ts · styles/main.css · App.vue
 ├─ packages/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
 ├─ scripts/             smoke.ts（真实模型 API e2e）· ui-check.py（Playwright）· docs-check.mjs
 └─ docs/                 index.md（Wiki 索引）· design-decisions.md · deployment.md（公网部署）·
-                         features/*.md（compaction · memory · http-request-logs · stability）· screenshots/
+                         features/*.md（compaction · memory · http-request-logs · stability ·
+                         multi-device · permissions · tools）· screenshots/
 ```
 
 ## 下一步
 
 1. 真正的账号登录 / 角色权限（当前只有两个种子用户 + 前端选择器）——**公网部署前的硬门槛**，见 [docs/deployment.md](docs/deployment.md)
-2. 工具权限审批（危险操作确认）
+2. 子智能体工具（spawn/wait/send/close）、会话分叉、文件上传、轨迹导出与 UI
 3. 做梦机制、记忆自动抽取（Codex 式两阶段）与记忆管理 UI
 4. MCP / Skill / 插件
 5. 多设备：Runner 镜像发布到镜像仓库、设备权限审批（当前 Runner 等于把机器 shell 交给 web-agent 使用者）

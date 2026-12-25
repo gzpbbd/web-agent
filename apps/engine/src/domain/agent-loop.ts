@@ -8,6 +8,7 @@ import type {
 } from "./model.ts";
 import type { AgentDeviceTarget } from "./system-prompt.ts";
 import type { ToolExecutionResult, ToolExecutor } from "./tools.ts";
+import { classifyToolRisk, type ToolRisk } from "./permissions.ts";
 
 export class RunCancelledError extends Error {
   constructor() {
@@ -60,6 +61,15 @@ export interface AgentLoopPersistence {
   spillToolOutput(input: { toolName: string; content: string }): Promise<{ id: string } | null>;
 }
 
+/** Asks the host whether a non-read tool may run; blocks until decided. */
+export interface AgentLoopPermissionPort {
+  request(input: {
+    toolName: string;
+    args: Record<string, unknown>;
+    risk: ToolRisk;
+  }): Promise<{ approved: boolean; reason?: string }>;
+}
+
 export interface AgentLoopRetryOptions {
   maxAttempts: number;
   baseDelayMs: number;
@@ -83,6 +93,7 @@ export interface AgentLoopInput {
   signal: AbortSignal;
   emit: (event: AgentLoopEvent) => Promise<void>;
   persistence?: AgentLoopPersistence;
+  permissions?: AgentLoopPermissionPort;
 }
 
 export interface AgentLoopResult {
@@ -360,9 +371,24 @@ export class AgentLoop {
             deviceId: primaryDevice?.id,
           });
           const startedAt = performance.now();
-          const result = entry.error
-            ? invalidToolArgumentsResult(entry.error)
-            : await tools.execute(entry.call.name, entry.args, {
+          let result: ToolExecutionResult;
+          if (entry.error) {
+            result = invalidToolArgumentsResult(entry.error);
+          } else {
+            const risk = classifyToolRisk(entry.call.name, entry.args);
+            let approved = true;
+            let denyReason: string | undefined;
+            if (input.permissions && risk !== "read" && risk !== "plan") {
+              const permission = await input.permissions.request({
+                toolName: entry.call.name,
+                args: entry.args,
+                risk,
+              });
+              approved = permission.approved;
+              denyReason = permission.reason;
+            }
+            result = approved
+              ? await tools.execute(entry.call.name, entry.args, {
                 runId: input.runId,
                 threadId: input.threadId,
                 workspaceId: input.workspaceId,
@@ -370,7 +396,16 @@ export class AgentLoop {
                 deviceId: primaryDevice?.id,
                 deviceName: primaryDevice?.name,
                 signal: input.signal,
-              });
+              })
+              : {
+                  ok: false,
+                  content: denyReason ?? "权限不足，工具调用被拒绝",
+                  error: {
+                    code: "PERMISSION_DENIED",
+                    message: denyReason ?? "权限不足",
+                  },
+                };
+          }
           executions.push({
             call: entry.call,
             result,

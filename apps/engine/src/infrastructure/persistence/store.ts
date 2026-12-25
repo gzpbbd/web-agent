@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import type {
   ActiveRunDto,
   AssistantMeta,
+  ApprovalStatus,
   EngineModelConfig,
   MessageDto,
+  PermissionMode,
   RunDto,
   RunEvent,
   RunStatus,
   ThreadMessagesDto,
+  TodoItem,
   TokenUsage,
   WorkspaceSnapshot,
 } from "@web-agent/contracts";
@@ -58,6 +61,10 @@ export interface ThreadRecord {
   compactionSummary: string | null;
   compactedThroughOrdinal: number;
   compactionFailures: number;
+  plan: TodoItem[] | null;
+  parentThreadId: string | null;
+  agentLabel: string | null;
+  hidden: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -95,6 +102,7 @@ export interface RunRecord {
   error: string | null;
   usage: TokenUsage | null;
   modelConfig: EngineModelConfig;
+  permissionMode: PermissionMode;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -108,6 +116,10 @@ interface ThreadRow {
   compaction_summary: string | null;
   compacted_through_ordinal: string | number;
   compaction_failures: number;
+  plan: TodoItem[] | null;
+  parent_thread_id: string | null;
+  agent_label: string | null;
+  hidden: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -143,6 +155,7 @@ interface RunRow {
   error: string | null;
   usage: TokenUsage | null;
   model_config: EngineModelConfig;
+  permission_mode: PermissionMode;
   created_at: Date;
   started_at: Date | null;
   finished_at: Date | null;
@@ -172,6 +185,33 @@ export interface MemoryRecord {
   lastUsedAt: string | null;
 }
 
+export interface ApprovalRecord {
+  id: string;
+  runId: string;
+  threadId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  risk: string;
+  status: ApprovalStatus;
+  reason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
+}
+
+export interface AuditLogRecord {
+  id: number;
+  runId: string | null;
+  threadId: string | null;
+  actor: string;
+  action: string;
+  toolName: string | null;
+  args: Record<string, unknown> | null;
+  decision: string;
+  reason: string | null;
+  createdAt: string;
+}
+
 interface MemoryRow {
   id: string;
   workspace_id: string;
@@ -180,6 +220,33 @@ interface MemoryRow {
   created_at: Date;
   updated_at: Date;
   last_used_at: Date | null;
+}
+
+interface ApprovalRow {
+  id: string;
+  run_id: string;
+  thread_id: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  risk: string;
+  status: ApprovalStatus;
+  reason: string | null;
+  created_at: Date;
+  decided_at: Date | null;
+  decided_by: string | null;
+}
+
+interface AuditLogRow {
+  id: string;
+  run_id: string | null;
+  thread_id: string | null;
+  actor: string;
+  action: string;
+  tool_name: string | null;
+  args: Record<string, unknown> | null;
+  decision: string;
+  reason: string | null;
+  created_at: Date;
 }
 
 function iso(value: Date | string): string {
@@ -199,6 +266,10 @@ function toThreadRecord(row: ThreadRow): ThreadRecord {
     compactionSummary: row.compaction_summary ?? null,
     compactedThroughOrdinal: Number(row.compacted_through_ordinal ?? 0),
     compactionFailures: Number(row.compaction_failures ?? 0),
+    plan: Array.isArray(row.plan) ? (row.plan as TodoItem[]) : null,
+    parentThreadId: row.parent_thread_id ?? null,
+    agentLabel: row.agent_label ?? null,
+    hidden: Boolean(row.hidden),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -243,6 +314,7 @@ function toRunRecord(row: RunRow): RunRecord {
     error: row.error,
     usage: row.usage,
     modelConfig: row.model_config,
+    permissionMode: row.permission_mode,
     createdAt: iso(row.created_at),
     startedAt: isoOrNull(row.started_at),
     finishedAt: isoOrNull(row.finished_at),
@@ -257,6 +329,7 @@ export function toRunDto(row: RunRow): RunDto {
     status: row.status,
     error: row.error,
     usage: row.usage,
+    permissionMode: row.permission_mode,
     createdAt: iso(row.created_at),
     startedAt: isoOrNull(row.started_at),
     finishedAt: isoOrNull(row.finished_at),
@@ -288,6 +361,37 @@ function toMemoryRecord(row: MemoryRow): MemoryRecord {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     lastUsedAt: isoOrNull(row.last_used_at),
+  };
+}
+
+function toApprovalRecord(row: ApprovalRow): ApprovalRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    threadId: row.thread_id,
+    toolName: row.tool_name,
+    args: row.args,
+    risk: row.risk,
+    status: row.status,
+    reason: row.reason,
+    createdAt: iso(row.created_at),
+    decidedAt: isoOrNull(row.decided_at),
+    decidedBy: row.decided_by,
+  };
+}
+
+function toAuditLogRecord(row: AuditLogRow): AuditLogRecord {
+  return {
+    id: Number(row.id),
+    runId: row.run_id,
+    threadId: row.thread_id,
+    actor: row.actor,
+    action: row.action,
+    toolName: row.tool_name,
+    args: row.args,
+    decision: row.decision,
+    reason: row.reason,
+    createdAt: iso(row.created_at),
   };
 }
 
@@ -326,15 +430,28 @@ export class EngineStore {
 
   /* ------------------------------ threads --------------------------- */
 
-  async createThread(id: string, workspace: WorkspaceSnapshot): Promise<ThreadRecord> {
+  async createThread(
+    id: string,
+    workspace: WorkspaceSnapshot,
+    options: { parentThreadId?: string | null; agentLabel?: string | null; hidden?: boolean } = {},
+  ): Promise<ThreadRecord> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       const result = await client.query<ThreadRow>(
-        `INSERT INTO engine_threads (id, workspace_id, workspace_name, workspace_path)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO engine_threads
+           (id, workspace_id, workspace_name, workspace_path, parent_thread_id, agent_label, hidden)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING *`,
-        [id, workspace.id, workspace.name, workspace.path],
+        [
+          id,
+          workspace.id,
+          workspace.name,
+          workspace.path,
+          options.parentThreadId ?? null,
+          options.agentLabel ?? null,
+          options.hidden ?? false,
+        ],
       );
       // The primary workspace is also the first mounted device of the thread.
       await client.query(
@@ -471,7 +588,18 @@ export class EngineStore {
     return {
       messages,
       activeRun: activeRun ? { id: activeRun.id, status: activeRun.status } : null,
+      plan: thread.plan,
     };
+  }
+
+  /** Persists the todo/plan list shown to the model and in the plan panel. */
+  async updateThreadPlan(threadId: string, todos: TodoItem[]): Promise<void> {
+    await this.pool.query(
+      `UPDATE engine_threads
+       SET plan = $2::jsonb, updated_at = now()
+       WHERE id = $1`,
+      [threadId, JSON.stringify(todos)],
+    );
   }
 
   async listMessages(
@@ -674,6 +802,7 @@ export class EngineStore {
     threadId: string,
     content: string,
     modelConfig: EngineModelConfig,
+    permissionMode: PermissionMode = "auto",
   ): Promise<{ run: RunRecord; userMessageId: string }> {
     const runId = randomUUID();
     const userMessageId = randomUUID();
@@ -687,10 +816,10 @@ export class EngineStore {
       if ((thread.rowCount ?? 0) === 0) throw new ThreadNotFoundError();
 
       const runResult = await client.query<RunRow>(
-        `INSERT INTO engine_runs (id, thread_id, status, model_config)
-         VALUES ($1, $2, 'queued', $3::jsonb)
+        `INSERT INTO engine_runs (id, thread_id, status, model_config, permission_mode)
+         VALUES ($1, $2, 'queued', $3::jsonb, $4)
          RETURNING *`,
-        [runId, threadId, JSON.stringify(modelConfig)],
+        [runId, threadId, JSON.stringify(modelConfig), permissionMode],
       );
       await client.query(
         `INSERT INTO engine_messages (id, thread_id, role, content, run_id)
@@ -990,6 +1119,109 @@ export class EngineStore {
         type: row.type,
       } as RunEvent,
     }));
+  }
+
+  /* ---------------------------- approvals --------------------------- */
+
+  async createApproval(input: {
+    runId: string;
+    threadId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    risk: string;
+  }): Promise<ApprovalRecord> {
+    const id = randomUUID();
+    const result = await this.pool.query<ApprovalRow>(
+      `INSERT INTO engine_approvals (id, run_id, thread_id, tool_name, args, risk)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+       RETURNING *`,
+      [id, input.runId, input.threadId, input.toolName, JSON.stringify(input.args), input.risk],
+    );
+    return toApprovalRecord(result.rows[0]!);
+  }
+
+  async getApproval(id: string): Promise<ApprovalRecord | null> {
+    const result = await this.pool.query<ApprovalRow>(
+      "SELECT * FROM engine_approvals WHERE id = $1",
+      [id],
+    );
+    return result.rows[0] ? toApprovalRecord(result.rows[0]) : null;
+  }
+
+  async listPendingApprovals(threadId?: string): Promise<ApprovalRecord[]> {
+    const result = await this.pool.query<ApprovalRow>(
+      threadId
+        ? `SELECT * FROM engine_approvals
+           WHERE thread_id = $1 AND status = 'pending'
+           ORDER BY created_at ASC`
+        : `SELECT * FROM engine_approvals
+           WHERE status = 'pending'
+           ORDER BY created_at ASC`,
+      threadId ? [threadId] : [],
+    );
+    return result.rows.map(toApprovalRecord);
+  }
+
+  async decideApproval(
+    id: string,
+    decision: { approved: boolean; actor: string; reason?: string | null },
+  ): Promise<ApprovalRecord | null> {
+    const result = await this.pool.query<ApprovalRow>(
+      `UPDATE engine_approvals
+       SET status = $2, decided_at = now(), decided_by = $3, reason = $4
+       WHERE id = $1 AND status = 'pending'
+       RETURNING *`,
+      [id, decision.approved ? "approved" : "denied", decision.actor, decision.reason ?? null],
+    );
+    return result.rows[0] ? toApprovalRecord(result.rows[0]) : null;
+  }
+
+  /** Marks a pending approval expired (worker timeout / cancellation). */
+  async expireApproval(id: string, reason: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE engine_approvals
+       SET status = 'expired', decided_at = now(), decided_by = 'system', reason = $2
+       WHERE id = $1 AND status = 'pending'`,
+      [id, reason],
+    );
+  }
+
+  async recordAudit(input: {
+    runId: string | null;
+    threadId: string | null;
+    actor: string;
+    action: string;
+    toolName?: string | null;
+    args?: Record<string, unknown> | null;
+    decision: string;
+    reason?: string | null;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO engine_audit_logs
+         (run_id, thread_id, actor, action, tool_name, args, decision, reason)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)`,
+      [
+        input.runId,
+        input.threadId,
+        input.actor,
+        input.action,
+        input.toolName ?? null,
+        input.args ? JSON.stringify(input.args) : null,
+        input.decision,
+        input.reason ?? null,
+      ],
+    );
+  }
+
+  async listAuditLogs(threadId: string, limit = 100): Promise<AuditLogRecord[]> {
+    const result = await this.pool.query<AuditLogRow>(
+      `SELECT * FROM engine_audit_logs
+       WHERE thread_id = $1
+       ORDER BY id DESC
+       LIMIT $2`,
+      [threadId, Math.min(500, Math.max(1, limit))],
+    );
+    return result.rows.map(toAuditLogRecord);
   }
 
   /* ------------------------------ memories -------------------------- */

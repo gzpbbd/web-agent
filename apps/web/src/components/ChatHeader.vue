@@ -9,10 +9,18 @@ import {
   mountableWorkspaces,
   openSidebar,
   selectedWorkspace,
+  setPermissionMode,
   state,
 } from "../stores/chat";
 
 const title = computed(() => currentConversation.value?.title ?? "新会话");
+const permissionMode = computed(() => currentConversation.value?.permissionMode ?? "auto");
+
+async function onPermissionChange(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement;
+  const value = select.value as "full-access" | "auto" | "manual";
+  await setPermissionMode(value);
+}
 
 /**
  * 当前会话能操作的设备。已存在的会话读 engine_thread_devices；还没发消息的新会话
@@ -79,6 +87,18 @@ async function onMount(event: Event): Promise<void> {
             </option>
           </select>
         </label>
+        <label
+          v-if="state.currentId"
+          class="permission-picker"
+          title="完全访问：不审批；自动审批：安全操作自动、危险命令拒绝；手动审批：非读操作逐次确认"
+        >
+          <span class="picker-kind">权限</span>
+          <select aria-label="选择权限模式" :value="permissionMode" @change="onPermissionChange">
+            <option value="full-access">完全访问</option>
+            <option value="auto">自动审批</option>
+            <option value="manual">手动审批</option>
+          </select>
+        </label>
       </div>
     </div>
   </header>
@@ -136,7 +156,8 @@ async function onMount(event: Event): Promise<void> {
 
 .workspace-chip,
 .device-chip,
-.mount-picker {
+.mount-picker,
+.permission-picker {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -189,6 +210,28 @@ async function onMount(event: Event): Promise<void> {
   background: transparent;
   color: var(--accent);
   font-size: 11px;
+  cursor: pointer;
+}
+
+.permission-picker {
+  gap: 5px;
+  padding: 2px 7px 2px 8px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.permission-picker .picker-kind {
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.permission-picker select {
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
 }
 

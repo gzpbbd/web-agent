@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS admin_conversations (
     workspace_id  text NOT NULL REFERENCES admin_workspaces(id) ON DELETE CASCADE,
     model_id      text NOT NULL REFERENCES admin_models(id),
     title         text NOT NULL,
+    permission_mode text NOT NULL DEFAULT 'auto'
+                  CHECK (permission_mode IN ('full-access', 'auto', 'manual')),
+    forked_from_id  text,
+    forked_at_ordinal bigint,
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now()
 );
@@ -74,6 +78,11 @@ CREATE TABLE IF NOT EXISTS engine_threads (
     compacted_through_ordinal   bigint NOT NULL DEFAULT 0,
     -- 连续摘要失败次数；达到上限后暂停自动压缩（熔断）。
     compaction_failures         integer NOT NULL DEFAULT 0,
+    -- v5：计划（todo）、子智能体关系、侧栏可见性。
+    plan                        jsonb,
+    parent_thread_id            text,
+    agent_label                 text,
+    hidden                      boolean NOT NULL DEFAULT false,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
@@ -88,6 +97,8 @@ CREATE TABLE IF NOT EXISTS engine_runs (
     -- 本 run 使用的模型快照（OpenAI 格式：baseUrl / apiKey / model）。
     -- 进入终态时 apiKey 会被置空，只保留 baseUrl / model 便于追溯。
     model_config  jsonb NOT NULL,
+    permission_mode text NOT NULL DEFAULT 'auto'
+                  CHECK (permission_mode IN ('full-access', 'auto', 'manual')),
     created_at    timestamptz NOT NULL DEFAULT now(),
     started_at    timestamptz,
     heartbeat_at  timestamptz,
@@ -173,6 +184,63 @@ CREATE INDEX IF NOT EXISTS engine_tool_outputs_thread_idx
 
 CREATE INDEX IF NOT EXISTS engine_tool_outputs_run_idx
     ON engine_tool_outputs (run_id);
+
+-- v5：工具审批请求。worker 阻塞轮询，管理端写入决定；跨实例可恢复。
+CREATE TABLE IF NOT EXISTS engine_approvals (
+    id          text PRIMARY KEY,
+    run_id      text NOT NULL,
+    thread_id   text NOT NULL,
+    tool_name   text NOT NULL,
+    args        jsonb NOT NULL DEFAULT '{}'::jsonb,
+    risk        text NOT NULL DEFAULT 'write',
+    status      text NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'approved', 'denied', 'expired')),
+    reason      text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    decided_at  timestamptz,
+    decided_by  text
+);
+
+CREATE INDEX IF NOT EXISTS engine_approvals_thread_idx
+    ON engine_approvals (thread_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS engine_approvals_status_idx
+    ON engine_approvals (status, created_at);
+
+-- v5：审计日志。记录工具调用的 allow / ask / deny / approval 决定。
+CREATE TABLE IF NOT EXISTS engine_audit_logs (
+    id          bigserial PRIMARY KEY,
+    run_id      text,
+    thread_id   text,
+    actor       text NOT NULL,
+    action      text NOT NULL,
+    tool_name   text,
+    args        jsonb,
+    decision    text NOT NULL,
+    reason      text,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS engine_audit_logs_thread_idx
+    ON engine_audit_logs (thread_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS engine_audit_logs_created_idx
+    ON engine_audit_logs (created_at);
+
+-- v5：会话附件元数据。文件本体保存在工作区 .web-agent/uploads/。
+CREATE TABLE IF NOT EXISTS engine_attachments (
+    id          text PRIMARY KEY,
+    thread_id   text NOT NULL,
+    run_id      text,
+    filename    text NOT NULL,
+    path        text NOT NULL,
+    mime_type   text,
+    size_bytes  integer NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS engine_attachments_thread_idx
+    ON engine_attachments (thread_id, created_at DESC);
 
 -- ----------------------------- 基础设施 infra_* -------------------------------
 

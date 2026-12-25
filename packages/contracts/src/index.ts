@@ -83,7 +83,23 @@ export const createRunSchema = z.object({
     .min(1, "消息不能为空")
     .max(MAX_MESSAGE_CHARS, `消息最多 ${MAX_MESSAGE_CHARS} 个字符`),
   model: modelConfigSchema,
+  permissionMode: z.enum(["full-access", "auto", "manual"]).default("auto"),
 });
+
+export const permissionModeSchema = z.enum(["full-access", "auto", "manual"]);
+export type PermissionMode = z.infer<typeof permissionModeSchema>;
+
+export const updateConversationSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  permissionMode: permissionModeSchema.optional(),
+});
+export type UpdateConversationInput = z.infer<typeof updateConversationSchema>;
+
+export const approvalDecisionSchema = z.object({
+  approved: z.boolean(),
+  reason: z.string().trim().max(500).optional(),
+});
+export type ApprovalDecisionInput = z.infer<typeof approvalDecisionSchema>;
 
 export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
 export type EnrollDeviceInput = z.infer<typeof enrollDeviceSchema>;
@@ -188,6 +204,9 @@ export interface ConversationDto {
   workspaceName: string;
   workspacePath: string;
   modelId: string;
+  permissionMode: PermissionMode;
+  forkedFromId: string | null;
+  forkedAtOrdinal: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -261,6 +280,12 @@ export interface ActiveRunDto {
 export interface ThreadMessagesDto {
   messages: MessageDto[];
   activeRun: ActiveRunDto | null;
+  plan: TodoItem[] | null;
+}
+
+export interface TodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
 }
 
 export interface RunDto {
@@ -272,6 +297,34 @@ export interface RunDto {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  permissionMode: PermissionMode;
+}
+
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+
+export interface ApprovalDto {
+  id: string;
+  runId: string;
+  threadId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  risk: string;
+  status: ApprovalStatus;
+  reason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
+}
+
+export interface AttachmentDto {
+  id: string;
+  threadId: string;
+  runId: string | null;
+  filename: string;
+  path: string;
+  mimeType: string | null;
+  sizeBytes: number;
+  createdAt: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -296,6 +349,21 @@ export type RunEvent =
       delayMs: number;
       code: string;
       message: string;
+    }
+  | {
+      type: "approval.requested";
+      runId: string;
+      approvalId: string;
+      toolName: string;
+      args: unknown;
+      risk: string;
+    }
+  | {
+      type: "approval.decided";
+      runId: string;
+      approvalId: string;
+      approved: boolean;
+      reason: string | null;
     }
   | { type: "message.delta"; runId: string; delta: string }
   | {

@@ -4,6 +4,7 @@ import type { MessageDto } from "@web-agent/contracts";
 import { ArrowDown, LoaderCircle, WifiOff } from "lucide-vue-next";
 import Composer from "./Composer.vue";
 import MessageItem from "./MessageItem.vue";
+import PlanPanel from "./PlanPanel.vue";
 import type { DisplayTool } from "./ToolTraceList.vue";
 import {
   deviceLabel,
@@ -142,6 +143,7 @@ onMounted(() => {
   <div class="chat-view" :class="{ 'is-home': showHome }">
     <div v-if="!showHome" ref="scrollEl" class="chat-scroll" @scroll.passive="onScroll">
       <div class="chat-column">
+        <PlanPanel />
         <Transition name="fade">
           <div v-if="offlineText" class="offline-banner" role="status">
             <WifiOff :size="14" />

@@ -37,6 +37,7 @@ const envSchema = z.object({
   MODEL_RETRY_MAX_MS: z.coerce.number().int().min(0).default(10_000),
   MODEL_RETRY_JITTER: z.coerce.number().min(0).max(1).default(0.1),
   TOOL_OUTPUT_SPILL_CHARS: z.coerce.number().int().min(1024).max(1_000_000).default(8192),
+  APPROVAL_TIMEOUT_MS: z.coerce.number().int().min(1000).max(3_600_000).default(300_000),
   RUN_LEASE_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
   RUN_HEARTBEAT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
   RUN_REAP_INTERVAL_MS: z.coerce.number().int().min(1000).max(300_000).default(30_000),
@@ -72,6 +73,7 @@ export interface EngineEnv {
   modelRetryMaxMs: number;
   modelRetryJitter: number;
   toolOutputSpillChars: number;
+  approvalTimeoutMs: number;
   runLeaseSeconds: number;
   runHeartbeatMs: number;
   runReapIntervalMs: number;
@@ -106,6 +108,7 @@ export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
     modelRetryMaxMs: parsed.MODEL_RETRY_MAX_MS,
     modelRetryJitter: parsed.MODEL_RETRY_JITTER,
     toolOutputSpillChars: parsed.TOOL_OUTPUT_SPILL_CHARS,
+    approvalTimeoutMs: parsed.APPROVAL_TIMEOUT_MS,
     runLeaseSeconds: parsed.RUN_LEASE_SECONDS,
     runHeartbeatMs: parsed.RUN_HEARTBEAT_MS,
     runReapIntervalMs: parsed.RUN_REAP_INTERVAL_MS,

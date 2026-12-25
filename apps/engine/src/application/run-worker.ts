@@ -9,11 +9,13 @@ import {
   RunCancelledError,
   type AgentLoopEvent,
   type AgentLoopPersistence,
+  type AgentLoopPermissionPort,
   type AgentLoopResult,
   type AgentLoopRetryOptions,
 } from "../domain/agent-loop.ts";
 import { ModelRequestError } from "../domain/model.ts";
 import type { ModelMessage, ModelProvider } from "../domain/model.ts";
+import { decidePermission, summarizeArgs } from "../domain/permissions.ts";
 import { buildContextMessage, buildSystemPrompt } from "../domain/system-prompt.ts";
 import type { AgentDeviceTarget } from "../domain/system-prompt.ts";
 import type { ToolRegistry } from "../domain/tools.ts";
@@ -45,6 +47,7 @@ export interface RunWorkerOptions {
   leaseSeconds: number;
   heartbeatMs: number;
   reapIntervalMs: number;
+  approvalTimeoutMs: number;
 }
 
 const emptyUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -219,6 +222,7 @@ export class RunWorker {
       toolOutputSpillChars,
       leaseSeconds,
       heartbeatMs,
+      approvalTimeoutMs,
     } = this.options;
     const controller = new AbortController();
     this.active.set(run.id, controller);
@@ -314,6 +318,8 @@ export class RunWorker {
         const contextMessage = buildContextMessage({
           conversationSummary: outcome.summary,
           memories,
+          plan: thread.plan,
+          permissionMode: fresh.permissionMode,
         });
         const historyMessages = sanitizeHistory(
           history
@@ -362,6 +368,106 @@ export class RunWorker {
         },
       };
 
+      const permissionMode = fresh.permissionMode;
+      const permissions: AgentLoopPermissionPort = {
+        request: async ({ toolName, args, risk }) => {
+          const decision = decidePermission(permissionMode, toolName, args);
+          if (decision.action === "allow") {
+            await store.recordAudit({
+              runId: run.id,
+              threadId: thread.id,
+              actor: "policy",
+              action: "tool.allow",
+              toolName,
+              args,
+              decision: "allow",
+              reason: decision.reason,
+            });
+            return { approved: true, reason: decision.reason };
+          }
+          if (decision.action === "deny") {
+            await store.recordAudit({
+              runId: run.id,
+              threadId: thread.id,
+              actor: "policy",
+              action: "tool.deny",
+              toolName,
+              args,
+              decision: "deny",
+              reason: decision.reason,
+            });
+            return { approved: false, reason: decision.reason };
+          }
+
+          const approval = await store.createApproval({
+            runId: run.id,
+            threadId: thread.id,
+            toolName,
+            args,
+            risk,
+          });
+          await store.recordAudit({
+            runId: run.id,
+            threadId: thread.id,
+            actor: "policy",
+            action: "tool.ask",
+            toolName,
+            args,
+            decision: "ask",
+            reason: decision.reason,
+          });
+          await store.appendEvent(run.id, {
+            type: "approval.requested",
+            approvalId: approval.id,
+            toolName,
+            args: summarizeArgs(args),
+            risk,
+          });
+
+          const deadline = Date.now() + approvalTimeoutMs;
+          while (Date.now() < deadline) {
+            if (controller.signal.aborted) {
+              await store.expireApproval(approval.id, "运行已取消");
+              return { approved: false, reason: "运行已取消" };
+            }
+            const current = await store.getApproval(approval.id);
+            if (current && current.status !== "pending") {
+              const approved = current.status === "approved";
+              await store.appendEvent(run.id, {
+                type: "approval.decided",
+                approvalId: approval.id,
+                approved,
+                reason: current.reason,
+              });
+              await store.recordAudit({
+                runId: run.id,
+                threadId: thread.id,
+                actor: "user",
+                action: approved ? "approval.granted" : "approval.denied",
+                toolName,
+                args,
+                decision: approved ? "allow" : "deny",
+                reason: current.reason ?? undefined,
+              });
+              return {
+                approved,
+                reason: current.reason ?? (approved ? undefined : "用户拒绝了本次工具调用"),
+              };
+            }
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+
+          await store.expireApproval(approval.id, "审批超时");
+          await store.appendEvent(run.id, {
+            type: "approval.decided",
+            approvalId: approval.id,
+            approved: false,
+            reason: "审批超时",
+          });
+          return { approved: false, reason: "审批超时，已拒绝" };
+        },
+      };
+
       const loop = new AgentLoop({
         provider,
         tools: router,
@@ -379,6 +485,7 @@ export class RunWorker {
         primaryDeviceId: primaryDevice?.deviceId,
         signal: controller.signal,
         persistence,
+        permissions,
         emit: async (event: AgentLoopEvent) => {
           if (event.type === "message.delta") {
             partialText += event.delta;

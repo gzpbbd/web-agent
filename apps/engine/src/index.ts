@@ -10,6 +10,7 @@ import { EngineStore } from "./infrastructure/persistence/store.ts";
 import { buildBuiltinTools } from "./infrastructure/tools/builtin.ts";
 import { buildMemoryTools } from "./infrastructure/tools/memory.ts";
 import { buildToolOutputTools } from "./infrastructure/tools/tool-outputs.ts";
+import { buildTodoTools } from "./infrastructure/tools/todo.ts";
 import { HttpLogRecorder } from "./infrastructure/logging/http-log.ts";
 import { createRedisPair, closeRedisPair } from "./infrastructure/redis.ts";
 import { RedisDeviceClient } from "./infrastructure/devices/redis-device-client.ts";
@@ -40,6 +41,7 @@ const tools = new ToolRegistry([
   ...buildBuiltinTools(),
   ...buildMemoryTools(store),
   ...buildToolOutputTools(store),
+  ...buildTodoTools(store),
 ]);
 const compaction = new CompactionService({
   store,
@@ -70,6 +72,7 @@ const worker = new RunWorker({
     jitterRatio: env.modelRetryJitter,
   },
   toolOutputSpillChars: env.toolOutputSpillChars,
+  approvalTimeoutMs: env.approvalTimeoutMs,
   leaseSeconds: env.runLeaseSeconds,
   heartbeatMs: env.runHeartbeatMs,
   reapIntervalMs: env.runReapIntervalMs,

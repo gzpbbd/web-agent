@@ -1,12 +1,15 @@
 import { computed, reactive } from "vue";
 import type {
+  ApprovalDto,
   BootstrapDto,
   ConversationDto,
   DeviceDto,
   DeviceSetupDto,
   MessageDto,
   ModelDto,
+  PermissionMode,
   RunEvent,
+  TodoItem,
   ToolTrace,
   ThreadDeviceDto,
   UserDto,
@@ -76,6 +79,8 @@ interface ChatState {
   pendingDevice: { device: DeviceDto; token: string; setup?: DeviceSetupDto } | null;
   notice: Notice | null;
   focusTick: number;
+  pendingApprovals: ApprovalDto[];
+  plan: TodoItem[] | null;
 }
 
 export const state = reactive<ChatState>({
@@ -107,6 +112,8 @@ export const state = reactive<ChatState>({
   pendingDevice: null,
   notice: null,
   focusTick: 0,
+  pendingApprovals: [],
+  plan: null,
 });
 
 export const currentConversation = computed<ConversationDto | null>(
@@ -286,6 +293,7 @@ let streamGeneration = 0;
 let selectGeneration = 0;
 let healthInFlight = false;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+let approvalTimer: ReturnType<typeof setInterval> | null = null;
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiClientError) return error.message;
@@ -347,6 +355,50 @@ export function clearNotice(): void {
   if (noticeTimer) {
     clearTimeout(noticeTimer);
     noticeTimer = null;
+  }
+}
+
+async function refreshApprovals(): Promise<void> {
+  if (!state.ready) return;
+  try {
+    const { approvals } = await api.listApprovals();
+    state.pendingApprovals = approvals;
+  } catch {
+    // Polling is best-effort; the next tick retries.
+  }
+}
+
+function startApprovalPolling(): void {
+  if (approvalTimer) return;
+  approvalTimer = setInterval(() => void refreshApprovals(), 1500);
+}
+
+export async function decideApproval(
+  approvalId: string,
+  approved: boolean,
+  reason?: string,
+): Promise<void> {
+  state.pendingApprovals = state.pendingApprovals.filter((item) => item.id !== approvalId);
+  try {
+    await api.decideApproval(approvalId, { approved, reason });
+  } catch (error) {
+    notify(`审批失败：${errorMessage(error)}`, "error");
+    await refreshApprovals();
+  }
+}
+
+export async function setPermissionMode(mode: PermissionMode): Promise<void> {
+  if (!state.currentId) {
+    notify("请先选择或创建会话", "error");
+    return;
+  }
+  try {
+    const { conversation } = await api.updateConversation(state.currentId, {
+      permissionMode: mode,
+    });
+    upsertConversation(conversation);
+  } catch (error) {
+    notify(`权限模式修改失败：${errorMessage(error)}`, "error");
   }
 }
 
@@ -468,6 +520,7 @@ async function finalizeRun(
     const data = await api.getMessages(conversationId);
     if (state.currentId === conversationId) {
       state.messages = data.messages;
+      state.plan = data.plan ?? null;
     }
   } catch (error) {
     if (state.currentId === conversationId) {
@@ -526,6 +579,7 @@ export async function selectConversation(
   state.reconnecting = false;
   state.runError = null;
   state.sidebarOpen = false;
+  state.plan = null;
   syncConversationUrl(id, options.url ?? "push");
 
   const conversation = state.conversations.find((item) => item.id === id);
@@ -545,6 +599,7 @@ export async function selectConversation(
     const data = await api.getMessages(id);
     if (generation !== selectGeneration || state.currentId !== id) return;
     state.messages = data.messages;
+    state.plan = data.plan ?? null;
     state.messagesLoading = false;
     void loadThreadDevices(id, generation);
     if (data.activeRun) {
@@ -619,6 +674,8 @@ export async function bootstrap(): Promise<void> {
     const data = await api.bootstrap();
     state.ready = true;
     await applyBootstrap(data);
+    startApprovalPolling();
+    void refreshApprovals();
   } catch (error) {
     state.ready = false;
     state.bootError = errorMessage(error);
@@ -667,6 +724,7 @@ export function startNewChat(
   state.sidebarOpen = false;
   state.workspaceDialogOpen = false;
   state.threadDevices = [];
+  state.plan = null;
   syncConversationUrl(null, options.url ?? "push");
 
   if (workspaceId && state.workspaces.some((workspace) => workspace.id === workspaceId)) {

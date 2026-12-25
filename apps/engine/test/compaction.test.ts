@@ -182,7 +182,7 @@ test("buildCompactionMessages replays tool calls and results with their roles", 
 test("buildSystemPrompt is stable and buildContextMessage carries summary/memories", () => {
   const prompt = buildSystemPrompt({ workspacePath: "D:/ws", platform: "win32" });
   assert.doesNotMatch(prompt, /<compacted-summary>/);
-  assert.doesNotMatch(prompt, /长期记忆/);
+  assert.doesNotMatch(prompt, /当前计划/);
 
   const context = buildContextMessage({
     conversationSummary: "we were building X",
