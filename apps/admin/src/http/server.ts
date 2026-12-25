@@ -1,9 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import Fastify from "fastify";
+import multipart from "@fastify/multipart";
 import {
   createConversationSchema,
   createDeviceSchema,
   createWorkspaceSchema,
+  forkConversationSchema,
   approvalDecisionSchema,
   enrollDeviceSchema,
   sendMessageSchema,
@@ -12,9 +14,12 @@ import {
   type ErrorBody,
   type HealthDto,
   type HttpLogsResponse,
+  type ConversationTraceDto,
+  type AttachmentDto,
   type UserDto,
 } from "@web-agent/contracts";
 import type { ChatService } from "../application/chat-service.ts";
+import { sanitizeFilename } from "../application/chat-service.ts";
 import type { AdminEnv } from "../env.ts";
 import { AppError, EngineApiError, EngineUnavailableError } from "../domain/errors.ts";
 import type { EngineClient } from "../infrastructure/engine-client.ts";
@@ -92,6 +97,9 @@ async function pipeSse(
 export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInstance> {
   const { env, store, chats, engine } = deps;
   const app = Fastify({ logger: { level: "warn" } });
+  await app.register(multipart, {
+    limits: { fileSize: 20 * 1024 * 1024, files: 10, fields: 2 },
+  });
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
@@ -220,6 +228,51 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     };
   });
 
+  /** 执行轨迹：运行、消息（含工具步骤）、事件、LLM 请求体、子智能体。 */
+  app.get("/api/conversations/:conversationId/trace", async (request): Promise<ConversationTraceDto> => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    const query = request.query as Record<string, string | string[] | undefined>;
+    return chats.conversationTrace(user.id, conversationId, headerValue(query.runId));
+  });
+
+  /** 会话分叉：复制到某个消息为止的历史到新会话。 */
+  app.post("/api/conversations/:conversationId/fork", async (request, reply) => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    const input = parseInput(forkConversationSchema, request.body);
+    return reply.code(201).send({ conversation: await chats.forkConversation(user.id, conversationId, input) });
+  });
+
+  app.get("/api/conversations/:conversationId/attachments", async (request) => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    return { attachments: await chats.listAttachments(user.id, conversationId) };
+  });
+
+  /** multipart 上传（字段名 file，可多个）；文件写入工作区 .web-agent/uploads/<会话>/。 */
+  app.post("/api/conversations/:conversationId/attachments", async (request, reply) => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    const files: Array<{ filename: string; mimeType: string | null; data: Buffer }> = [];
+    for await (const part of request.files()) {
+      if (part.fieldname !== "file") {
+        await part.toBuffer();
+        continue;
+      }
+      files.push({
+        filename: sanitizeFilename(part.filename),
+        mimeType: part.mimetype || null,
+        data: await part.toBuffer(),
+      });
+    }
+    if (files.length === 0) {
+      throw new AppError(400, "UPLOAD_EMPTY", "没有收到文件（字段名应为 file）");
+    }
+    const attachments: AttachmentDto[] = await chats.uploadAttachments(user.id, conversationId, files);
+    return reply.code(201).send({ attachments });
+  });
+
   app.get("/api/approvals", async (request) => {
     const user = await currentUser(chats, request);
     return { approvals: await chats.listPendingApprovals(user.id) };
@@ -249,7 +302,13 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     const user = await currentUser(chats, request);
     const { conversationId } = request.params as { conversationId: string };
     const input = parseInput(sendMessageSchema, request.body);
-    return chats.sendMessage(user.id, conversationId, input.content, input.modelId);
+    return chats.sendMessage(
+      user.id,
+      conversationId,
+      input.content,
+      input.modelId,
+      input.attachmentIds ?? [],
+    );
   });
 
   app.get(

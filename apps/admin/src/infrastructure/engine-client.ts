@@ -1,8 +1,12 @@
 import type {
+  AddAttachmentInput,
+  AttachmentDto,
   CreateRunInput,
   CreateThreadInput,
+  ConversationTraceDto,
   DeviceCreatedDto,
   DeviceDto,
+  ForkThreadDto,
   MountDeviceInput,
   RunDto,
   ThreadDeviceDto,
@@ -146,6 +150,42 @@ export class EngineClient {
       },
     );
     return data.run;
+  }
+
+  async threadTrace(threadId: string, runId?: string | null): Promise<ConversationTraceDto> {
+    const query = runId ? `?runId=${encodeURIComponent(runId)}` : "";
+    return this.json<ConversationTraceDto>(
+      `/v1/threads/${encodeURIComponent(threadId)}/trace${query}`,
+    );
+  }
+
+  async forkThread(
+    threadId: string,
+    newThreadId: string,
+    throughOrdinal: number | null,
+  ): Promise<ForkThreadDto> {
+    return this.json<ForkThreadDto>(`/v1/threads/${encodeURIComponent(threadId)}/fork`, {
+      method: "POST",
+      body: JSON.stringify({
+        newThreadId,
+        ...(throughOrdinal === null ? {} : { throughOrdinal }),
+      }),
+    });
+  }
+
+  async listAttachments(threadId: string): Promise<AttachmentDto[]> {
+    const data = await this.json<{ attachments: AttachmentDto[] }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/attachments`,
+    );
+    return data.attachments;
+  }
+
+  async addAttachment(threadId: string, input: AddAttachmentInput): Promise<AttachmentDto> {
+    const data = await this.json<{ attachment: AttachmentDto }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/attachments`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+    return data.attachment;
   }
 
   async getRun(runId: string): Promise<RunDto> {

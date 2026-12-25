@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@fastify/multipart": "^10.1.10",
     "@web-agent/contracts": "workspace:*",
     "@web-agent/database": "workspace:*",
     "fastify": "^5.2.1",

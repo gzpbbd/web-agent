@@ -1,18 +1,27 @@
 import type { FastifyInstance } from "fastify";
 import Fastify from "fastify";
+import { z } from "zod";
 import {
   TERMINAL_EVENT_TYPES,
+  addAttachmentSchema,
   createRunSchema,
   createThreadSchema,
   createDeviceSchema,
+  forkConversationSchema,
   mountDeviceSchema,
   userIdQuerySchema,
   type RunDto,
+  type ForkThreadDto,
 } from "@web-agent/contracts";
 import type { ThreadService } from "../application/thread-service.ts";
+import type { TraceService } from "../application/trace-service.ts";
 import type { EngineEnv } from "../env.ts";
 import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
-import { ThreadBusyError } from "../infrastructure/persistence/store.ts";
+import {
+  AttachmentNotAvailableError,
+  ForkBoundaryError,
+  ThreadBusyError,
+} from "../infrastructure/persistence/store.ts";
 import {
   DeviceNotAccessibleError,
   ThreadNotFoundError,
@@ -23,7 +32,12 @@ export interface EngineHttpDeps {
   env: EngineEnv;
   store: EngineStore;
   threadService: ThreadService;
+  trace: TraceService;
 }
+
+const forkThreadSchema = forkConversationSchema.extend({
+  newThreadId: z.string().uuid(),
+});
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -60,7 +74,7 @@ function errorCode(error: unknown): string | undefined {
  * never directly by a browser.
  */
 export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyInstance> {
-  const { env, store, threadService } = deps;
+  const { env, store, threadService, trace } = deps;
   const app = Fastify({ logger: { level: "warn" } });
 
   app.setErrorHandler((error, request, reply) => {
@@ -195,6 +209,65 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     return { deleted: true };
   });
 
+  /** Full execution trace of a conversation (runs, messages, events, LLM bodies, subagents). */
+  app.get("/v1/threads/:threadId/trace", async (request) => {
+    const { threadId } = request.params as { threadId: string };
+    const query = request.query as Record<string, string | undefined>;
+    const traceDto = await trace.build(threadId, query.runId);
+    if (!traceDto) throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+    return traceDto;
+  });
+
+  app.post("/v1/threads/:threadId/fork", async (request, reply) => {
+    const { threadId } = request.params as { threadId: string };
+    const parsed = parseInput(forkThreadSchema, request.body);
+    if (await store.getThread(parsed.newThreadId)) {
+      throw new HttpError(409, "THREAD_EXISTS", "目标会话已存在");
+    }
+    try {
+      const forked: ForkThreadDto = await threadService.forkThread(
+        threadId,
+        parsed.newThreadId,
+        parsed.throughOrdinal ?? null,
+      );
+      return reply.code(201).send(forked);
+    } catch (error) {
+      if (error instanceof ThreadNotFoundError) {
+        throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在或不能分叉");
+      }
+      if (error instanceof ThreadBusyError) {
+        throw new HttpError(409, "THREAD_BUSY", "会话正在回复中，请等待完成后再分叉");
+      }
+      if (error instanceof ForkBoundaryError) {
+        throw new HttpError(400, "FORK_BOUNDARY_INVALID", error.message);
+      }
+      throw error;
+    }
+  });
+
+  app.get("/v1/threads/:threadId/attachments", async (request) => {
+    const { threadId } = request.params as { threadId: string };
+    if (!(await store.getThread(threadId))) {
+      throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+    }
+    return { attachments: await threadService.listAttachments(threadId) };
+  });
+
+  /** Registers an uploaded file; the admin service writes the bytes into the workspace. */
+  app.post("/v1/threads/:threadId/attachments", async (request, reply) => {
+    const { threadId } = request.params as { threadId: string };
+    const parsed = parseInput(addAttachmentSchema, request.body);
+    try {
+      const attachment = await threadService.addAttachment(threadId, parsed);
+      return reply.code(201).send({ attachment });
+    } catch (error) {
+      if (error instanceof ThreadNotFoundError) {
+        throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+      }
+      throw error;
+    }
+  });
+
   app.post("/v1/threads/:threadId/runs", async (request, reply) => {
     const { threadId } = request.params as { threadId: string };
     const parsed = parseInput(createRunSchema, request.body);
@@ -204,6 +277,7 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
         parsed.content,
         parsed.model,
         parsed.permissionMode,
+        parsed.attachmentIds ?? [],
       );
       return reply.code(202).send({ run: asRunDto(run) });
     } catch (error) {
@@ -212,6 +286,9 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
       }
       if (error instanceof ThreadNotFoundError) {
         throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+      }
+      if (error instanceof AttachmentNotAvailableError) {
+        throw new HttpError(400, "ATTACHMENT_NOT_AVAILABLE", error.message);
       }
       throw error;
     }

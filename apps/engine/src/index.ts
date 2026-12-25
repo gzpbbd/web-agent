@@ -5,6 +5,7 @@ import { RunWorker } from "./application/run-worker.ts";
 import { CompactionService } from "./application/compaction-service.ts";
 import { SubagentService } from "./application/subagent-service.ts";
 import { ThreadService } from "./application/thread-service.ts";
+import { TraceService } from "./application/trace-service.ts";
 import { ToolRegistry } from "./domain/tools.ts";
 import { createModelProvider } from "./infrastructure/models/index.ts";
 import { EngineStore } from "./infrastructure/persistence/store.ts";
@@ -107,7 +108,8 @@ const threadService = new ThreadService(store, worker, {
   client: deviceClient,
   tokenSecret: env.deviceTokenSecret,
 });
-const app = await buildEngineServer({ env, store, threadService });
+const trace = new TraceService(store);
+const app = await buildEngineServer({ env, store, threadService, trace });
 
 worker.start();
 await app.listen({ host: env.host, port: env.port });

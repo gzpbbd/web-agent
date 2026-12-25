@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AddAttachmentInput,
+  AttachmentDto,
   DeviceCreatedDto,
   DeviceDto,
   EngineModelConfig,
+  ForkThreadDto,
   PermissionMode,
   ThreadDeviceDto,
   ThreadMessagesDto,
@@ -15,6 +18,7 @@ import type {
   RunRecord,
   ThreadRecord,
 } from "../infrastructure/persistence/store.ts";
+import { ThreadBusyError } from "../infrastructure/persistence/store.ts";
 import type { RunWorker } from "./run-worker.ts";
 import type { DeviceInvokePort } from "./device-router.ts";
 
@@ -47,15 +51,60 @@ export class ThreadService {
     content: string,
     model: EngineModelConfig,
     permissionMode: PermissionMode = "auto",
+    attachmentIds: string[] = [],
   ): Promise<RunRecord> {
     const { run } = await this.store.createRunWithUserMessage(
       threadId,
       content,
       model,
       permissionMode,
+      attachmentIds,
     );
     this.worker.wake();
     return run;
+  }
+
+  /** Copies a conversation up to `throughOrdinal` into `newThreadId`. */
+  async forkThread(
+    threadId: string,
+    newThreadId: string,
+    throughOrdinal: number | null,
+  ): Promise<ForkThreadDto> {
+    const active = await this.store.findActiveRun(threadId);
+    if (active) throw new ThreadBusyError();
+    const forked = await this.store.forkThread({
+      fromThreadId: threadId,
+      toThreadId: newThreadId,
+      throughOrdinal,
+    });
+    return {
+      threadId: forked.thread.id,
+      throughOrdinal: forked.throughOrdinal,
+      messageCount: forked.messageCount,
+    };
+  }
+
+  /* ---------------------------- attachments ------------------------ */
+
+  listAttachments(threadId: string): Promise<AttachmentDto[]> {
+    return this.store.listAttachments(threadId);
+  }
+
+  async addAttachment(threadId: string, input: AddAttachmentInput): Promise<AttachmentDto> {
+    const thread = await this.store.getThread(threadId);
+    if (!thread) throw new ThreadNotFoundError();
+    const filename = input.path.split("/").pop() ?? "";
+    if (input.path !== `.web-agent/uploads/${threadId}/${filename}`) {
+      throw new Error("附件路径必须位于 .web-agent/uploads/<threadId>/ 下");
+    }
+    return this.store.addAttachment({
+      id: `att_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+      threadId,
+      filename: input.filename,
+      path: input.path,
+      mimeType: input.mimeType ?? null,
+      sizeBytes: input.sizeBytes,
+    });
   }
 
   async cancelRun(runId: string): Promise<RunRecord | null> {

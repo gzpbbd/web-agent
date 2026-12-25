@@ -3,6 +3,8 @@ import type {
   ActiveRunDto,
   AssistantMeta,
   ApprovalStatus,
+  AttachmentDto,
+  HttpLogDto,
   EngineModelConfig,
   MessageDto,
   PermissionMode,
@@ -50,6 +52,20 @@ export class ThreadNotFoundError extends Error {
 export class RunNotFoundError extends StoreError {
   constructor() {
     super("RUN_NOT_FOUND", "运行不存在");
+  }
+}
+
+export class AttachmentNotAvailableError extends Error {
+  constructor() {
+    super("附件不存在、已被使用或不属于当前会话");
+    this.name = "AttachmentNotAvailableError";
+  }
+}
+
+export class ForkBoundaryError extends Error {
+  constructor() {
+    super("分叉点之前没有可用的消息");
+    this.name = "ForkBoundaryError";
   }
 }
 
@@ -361,6 +377,44 @@ function toMemoryRecord(row: MemoryRow): MemoryRecord {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     lastUsedAt: isoOrNull(row.last_used_at),
+  };
+}
+
+interface HttpLogRow {
+  id: string;
+  kind: string;
+  run_id: string | null;
+  thread_id: string | null;
+  method: string;
+  url: string;
+  request_headers: Record<string, string>;
+  request_body: string | null;
+  response_status: number | null;
+  response_headers: Record<string, string> | null;
+  response_body: string | null;
+  duration_ms: number | null;
+  truncated: boolean;
+  error: string | null;
+  created_at: Date;
+}
+
+function toHttpLogDto(row: HttpLogRow): HttpLogDto {
+  return {
+    id: Number(row.id),
+    kind: row.kind,
+    runId: row.run_id,
+    threadId: row.thread_id,
+    method: row.method,
+    url: row.url,
+    requestHeaders: row.request_headers,
+    requestBody: row.request_body,
+    responseStatus: row.response_status,
+    responseHeaders: row.response_headers,
+    responseBody: row.response_body,
+    durationMs: row.duration_ms,
+    truncated: row.truncated,
+    error: row.error,
+    createdAt: iso(row.created_at),
   };
 }
 
@@ -803,6 +857,7 @@ export class EngineStore {
     content: string,
     modelConfig: EngineModelConfig,
     permissionMode: PermissionMode = "auto",
+    attachmentIds: string[] = [],
   ): Promise<{ run: RunRecord; userMessageId: string }> {
     const runId = randomUUID();
     const userMessageId = randomUUID();
@@ -821,10 +876,29 @@ export class EngineStore {
          RETURNING *`,
         [runId, threadId, JSON.stringify(modelConfig), permissionMode],
       );
+      // Attachments are consumed by the run that first mentions them: the
+      // path list is appended to the user message so it stays in context.
+      let finalContent = content;
+      if (attachmentIds.length > 0) {
+        const uniqueIds = [...new Set(attachmentIds)];
+        const attached = await client.query<{ filename: string; path: string }>(
+          `UPDATE engine_attachments
+           SET run_id = $2
+           WHERE thread_id = $1 AND run_id IS NULL AND id = ANY($3::text[])
+           RETURNING filename, path`,
+          [threadId, runId, uniqueIds],
+        );
+        if ((attached.rowCount ?? 0) !== uniqueIds.length) {
+          throw new AttachmentNotAvailableError();
+        }
+        finalContent += `\n\n[附件]\n${attached.rows
+          .map((row) => `- ${row.filename}（工作区路径：${row.path}）`)
+          .join("\n")}`;
+      }
       await client.query(
         `INSERT INTO engine_messages (id, thread_id, role, content, run_id)
          VALUES ($1, $2, 'user', $3, $4)`,
-        [userMessageId, threadId, content, runId],
+        [userMessageId, threadId, finalContent, runId],
       );
       await client.query(
         "UPDATE engine_threads SET updated_at = now() WHERE id = $1",
@@ -839,6 +913,7 @@ export class EngineStore {
         throw new ThreadBusyError();
       }
       if (code === "23503") throw new ThreadNotFoundError();
+      if (error instanceof AttachmentNotAvailableError) throw error;
       throw error;
     } finally {
       client.release();
@@ -1145,6 +1220,173 @@ export class EngineStore {
         type: row.type,
       } as RunEvent,
     }));
+  }
+
+  /* ---------------------- trace / fork / attachments ---------------- */
+
+  async listRuns(threadId: string): Promise<RunRecord[]> {
+    const result = await this.pool.query<RunRow>(
+      "SELECT * FROM engine_runs WHERE thread_id = $1 ORDER BY created_at ASC",
+      [threadId],
+    );
+    return result.rows.map(toRunRecord);
+  }
+
+  async listHttpLogsForRun(runId: string, limit = 500): Promise<HttpLogDto[]> {
+    const result = await this.pool.query<HttpLogRow>(
+      `SELECT id, kind, run_id, thread_id, method, url, request_headers, request_body,
+              response_status, response_headers, response_body, duration_ms, truncated,
+              error, created_at
+       FROM infra_http_logs
+       WHERE run_id = $1 AND kind = 'llm'
+       ORDER BY id ASC
+       LIMIT $2`,
+      [runId, limit],
+    );
+    return result.rows.map(toHttpLogDto);
+  }
+
+  async listChildThreads(parentThreadId: string): Promise<ThreadRecord[]> {
+    const result = await this.pool.query<ThreadRow>(
+      "SELECT * FROM engine_threads WHERE parent_thread_id = $1 ORDER BY created_at ASC",
+      [parentThreadId],
+    );
+    return result.rows.map(toThreadRecord);
+  }
+
+  async addAttachment(input: {
+    id: string;
+    threadId: string;
+    filename: string;
+    path: string;
+    mimeType: string | null;
+    sizeBytes: number;
+  }): Promise<AttachmentDto> {
+    await this.pool.query(
+      `INSERT INTO engine_attachments (id, thread_id, filename, path, mime_type, size_bytes)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [input.id, input.threadId, input.filename, input.path, input.mimeType, input.sizeBytes],
+    );
+    return {
+      id: input.id,
+      threadId: input.threadId,
+      runId: null,
+      filename: input.filename,
+      path: input.path,
+      mimeType: input.mimeType,
+      sizeBytes: input.sizeBytes,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  async listAttachments(threadId: string): Promise<AttachmentDto[]> {
+    const result = await this.pool.query<{
+      id: string;
+      thread_id: string;
+      run_id: string | null;
+      filename: string;
+      path: string;
+      mime_type: string | null;
+      size_bytes: number;
+      created_at: Date;
+    }>(
+      `SELECT id, thread_id, run_id, filename, path, mime_type, size_bytes, created_at
+       FROM engine_attachments WHERE thread_id = $1 ORDER BY created_at ASC`,
+      [threadId],
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      threadId: row.thread_id,
+      runId: row.run_id,
+      filename: row.filename,
+      path: row.path,
+      mimeType: row.mime_type,
+      sizeBytes: row.size_bytes,
+      createdAt: iso(row.created_at),
+    }));
+  }
+
+  /**
+   * Copies a thread (devices, plan, compaction checkpoint) and its messages
+   * up to a safe boundary into a new thread. The boundary snaps back to the
+   * last user message / final assistant answer so the fork never starts in
+   * the middle of a tool_call ↔ tool_result pair. Copied messages keep their
+   * content / tool_calls / meta but lose run_id (they belong to no run).
+   */
+  async forkThread(input: {
+    fromThreadId: string;
+    toThreadId: string;
+    /** Inclusive ordinal; null = copy the whole answered history. */
+    throughOrdinal: number | null;
+  }): Promise<{ thread: ThreadRecord; throughOrdinal: number; messageCount: number }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const sourceResult = await client.query<ThreadRow & { max_ordinal: string | null }>(
+        `SELECT t.*, (SELECT max(ordinal) FROM engine_messages WHERE thread_id = t.id) AS max_ordinal
+         FROM engine_threads t WHERE t.id = $1 AND t.hidden = false FOR UPDATE`,
+        [input.fromThreadId],
+      );
+      const source = sourceResult.rows[0];
+      if (!source) throw new ThreadNotFoundError();
+      const requested =
+        input.throughOrdinal === null ? Number(source.max_ordinal ?? 0) : input.throughOrdinal;
+
+      const candidates = await client.query<MessageRow>(
+        `SELECT * FROM engine_messages WHERE thread_id = $1 AND ordinal <= $2 ORDER BY ordinal ASC`,
+        [input.fromThreadId, requested],
+      );
+      let boundary: MessageRow | null = null;
+      for (const row of candidates.rows) {
+        if (row.role === "user" || (row.role === "assistant" && !row.tool_calls)) boundary = row;
+      }
+      if (!boundary) throw new ForkBoundaryError();
+      const effective = Number(boundary.ordinal);
+      const sourceBoundary = Number(source.compacted_through_ordinal ?? 0);
+      const keepSummary = sourceBoundary > 0 && effective >= sourceBoundary;
+
+      const inserted = await client.query<ThreadRow>(
+        `INSERT INTO engine_threads
+           (id, workspace_id, workspace_name, workspace_path, compaction_summary,
+            compacted_through_ordinal, plan)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+         RETURNING *`,
+        [
+          input.toThreadId,
+          source.workspace_id,
+          source.workspace_name,
+          source.workspace_path,
+          keepSummary ? source.compaction_summary : null,
+          keepSummary ? sourceBoundary : 0,
+          JSON.stringify(source.plan ?? null),
+        ],
+      );
+      await client.query(
+        `INSERT INTO engine_thread_devices
+           (thread_id, device_id, workspace_id, workspace_name, workspace_path, is_primary)
+         SELECT $2, device_id, workspace_id, workspace_name, workspace_path, is_primary
+         FROM engine_thread_devices WHERE thread_id = $1`,
+        [input.fromThreadId, input.toThreadId],
+      );
+      const copied = await client.query(
+        `INSERT INTO engine_messages
+           (id, thread_id, role, content, run_id, tool_calls, tool_call_id, name, usage, meta, created_at)
+         SELECT gen_random_uuid()::text, $2, role, content, NULL, tool_calls, tool_call_id, name, usage, meta, created_at
+         FROM engine_messages WHERE thread_id = $1 AND ordinal <= $3 ORDER BY ordinal ASC`,
+        [input.fromThreadId, input.toThreadId, effective],
+      );
+      await client.query("COMMIT");
+      return {
+        thread: toThreadRecord(inserted.rows[0]!),
+        throughOrdinal: effective,
+        messageCount: copied.rowCount ?? 0,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   /* ---------------------------- approvals --------------------------- */

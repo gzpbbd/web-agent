@@ -41,14 +41,28 @@ export const createConversationSchema = z.object({
   modelId: z.string().min(1),
 });
 
-export const sendMessageSchema = z.object({
-  content: z
-    .string()
-    .trim()
-    .min(1, "消息不能为空")
-    .max(MAX_MESSAGE_CHARS, `消息最多 ${MAX_MESSAGE_CHARS} 个字符`),
-  modelId: z.string().min(1, "请选择模型"),
-});
+// A message needs text, or at least one uploaded attachment (consumed by this run).
+const messageContentSchema = z
+  .string()
+  .trim()
+  .max(MAX_MESSAGE_CHARS, `消息最多 ${MAX_MESSAGE_CHARS} 个字符`);
+const attachmentIdsSchema = z.array(z.string().min(1)).max(10).optional();
+function requireContentOrAttachments(
+  value: { content: string; attachmentIds?: string[] },
+  ctx: z.RefinementCtx,
+): void {
+  if (!value.content && !value.attachmentIds?.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["content"], message: "消息不能为空" });
+  }
+}
+
+export const sendMessageSchema = z
+  .object({
+    content: messageContentSchema,
+    modelId: z.string().min(1, "请选择模型"),
+    attachmentIds: attachmentIdsSchema,
+  })
+  .superRefine(requireContentOrAttachments);
 
 export const workspaceSnapshotSchema = z.object({
   id: z.string().min(1),
@@ -77,14 +91,11 @@ export const modelConfigSchema = z.object({
 });
 
 export const createRunSchema = z.object({
-  content: z
-    .string()
-    .trim()
-    .min(1, "消息不能为空")
-    .max(MAX_MESSAGE_CHARS, `消息最多 ${MAX_MESSAGE_CHARS} 个字符`),
+  content: messageContentSchema,
   model: modelConfigSchema,
   permissionMode: z.enum(["full-access", "auto", "manual"]).default("auto"),
-});
+  attachmentIds: attachmentIdsSchema,
+}).superRefine(requireContentOrAttachments);
 
 export const permissionModeSchema = z.enum(["full-access", "auto", "manual"]);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
@@ -100,6 +111,22 @@ export const approvalDecisionSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 export type ApprovalDecisionInput = z.infer<typeof approvalDecisionSchema>;
+
+export const forkConversationSchema = z.object({
+  /** Inclusive engine_messages.ordinal; omitted = fork the whole answered history. */
+  throughOrdinal: z.coerce.number().int().min(0).optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+});
+export type ForkConversationInput = z.infer<typeof forkConversationSchema>;
+
+export const addAttachmentSchema = z.object({
+  filename: z.string().trim().min(1).max(255),
+  /** Workspace-relative path under .web-agent/uploads/. */
+  path: z.string().trim().min(1).max(500),
+  mimeType: z.string().trim().max(120).nullable().optional(),
+  sizeBytes: z.coerce.number().int().min(0).max(50 * 1024 * 1024),
+});
+export type AddAttachmentInput = z.infer<typeof addAttachmentSchema>;
 
 export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
 export type EnrollDeviceInput = z.infer<typeof enrollDeviceSchema>;
@@ -325,6 +352,63 @@ export interface AttachmentDto {
   mimeType: string | null;
   sizeBytes: number;
   createdAt: string;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Execution trace (view + export)                                    */
+/* ------------------------------------------------------------------ */
+
+/** OpenAI-compatible message shape used for LLM request export. */
+export interface LlmMessageLike {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface LlmRequestPreview {
+  /** "http-log" = the real recorded body; "reconstructed" = rebuilt from DB messages. */
+  source: "http-log" | "reconstructed";
+  logId?: number;
+  url: string | null;
+  model: string;
+  messages: LlmMessageLike[];
+  tools: unknown[];
+}
+
+export interface TraceChildDto {
+  threadId: string;
+  label: string | null;
+  runId: string | null;
+  status: RunStatus | null;
+}
+
+export interface ConversationTraceDto {
+  threadId: string;
+  /** The run whose events / http logs are included (latest run by default). */
+  runId: string | null;
+  agentLabel: string | null;
+  permissionMode: PermissionMode;
+  plan: TodoItem[] | null;
+  compactionSummary: string | null;
+  compactedThroughOrdinal: number;
+  runs: RunDto[];
+  /** Full history including tool steps. */
+  messages: MessageDto[];
+  /** Events of the selected run, without message.delta frames (counted separately). */
+  events: RunEvent[];
+  deltaEventCount: number;
+  httpLogs: HttpLogDto[];
+  children: TraceChildDto[];
+  /** Last model request of the selected run: real body when logging is on, else rebuilt. */
+  llmRequest: LlmRequestPreview | null;
+}
+
+export interface ForkThreadDto {
+  threadId: string;
+  throughOrdinal: number;
+  messageCount: number;
 }
 
 /* ------------------------------------------------------------------ */

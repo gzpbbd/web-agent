@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {
+  AttachmentDto,
   BootstrapDto,
   ApprovalDto,
+  ConversationTraceDto,
   ConversationDto,
   CreateWorkspaceInput,
   DeviceCreatedDto,
@@ -11,6 +13,7 @@ import type {
   DeviceSetupDto,
   DeviceTokenDto,
   EngineModelConfig,
+  ForkConversationInput,
   ThreadDeviceDto,
   HttpLogDto,
   ModelDto,
@@ -46,6 +49,17 @@ function toPublicConversation(record: ConversationRecord): ConversationDto {
 
 function toPublicModel(model: ModelDto): ModelDto {
   return model;
+}
+
+/** Keeps the base name, drops path separators / control chars / leading dots. */
+export function sanitizeFilename(filename: string): string {
+  const base = path.basename(filename.replace(/\\/g, "/"));
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[<>:"|?*]/g, "_")
+    .replace(/^\.+/, "")
+    .trim();
+  return cleaned.slice(0, 120);
 }
 
 /**
@@ -178,6 +192,84 @@ export class ChatService {
     }
   }
 
+  /**
+   * Forks a conversation: the engine copies devices / plan / messages up to a
+   * safe boundary into a new thread, then the admin row points at it with
+   * forked_from_id so the UI can show the lineage.
+   */
+  async forkConversation(
+    userId: string,
+    conversationId: string,
+    input: ForkConversationInput,
+  ): Promise<ConversationDto> {
+    const source = await this.requireConversation(userId, conversationId);
+    const id = randomUUID();
+    const forked = await this.engine.forkThread(conversationId, id, input.throughOrdinal ?? null);
+    const created = await this.store.createConversation({
+      id,
+      userId,
+      workspaceId: source.workspaceId,
+      modelId: source.modelId,
+      title: input.title ?? `${source.title}（分叉）`,
+      permissionMode: source.permissionMode,
+      forkedFromId: conversationId,
+      forkedAtOrdinal: forked.throughOrdinal,
+    });
+    return toPublicConversation(created);
+  }
+
+  async conversationTrace(
+    userId: string,
+    conversationId: string,
+    runId?: string | null,
+  ): Promise<ConversationTraceDto> {
+    await this.requireConversation(userId, conversationId);
+    return this.engine.threadTrace(conversationId, runId);
+  }
+
+  /* ---------------------------- attachments ------------------------ */
+
+  async listAttachments(userId: string, conversationId: string): Promise<AttachmentDto[]> {
+    await this.requireConversation(userId, conversationId);
+    return this.engine.listAttachments(conversationId);
+  }
+
+  /** One uploaded file as received by the multipart parser. */
+  async uploadAttachments(
+    userId: string,
+    conversationId: string,
+    files: Array<{ filename: string; mimeType: string | null; data: Buffer }>,
+  ): Promise<AttachmentDto[]> {
+    const conversation = await this.requireConversation(userId, conversationId);
+    const workspace = await this.store.getWorkspace(userId, conversation.workspaceId);
+    if (!workspace) throw new AppError(404, "WORKSPACE_NOT_FOUND", "工作区不存在");
+    if (workspace.deviceId !== localDeviceId(userId)) {
+      throw new AppError(
+        400,
+        "UPLOAD_REMOTE_UNSUPPORTED",
+        "暂不支持向远程设备上的工作区上传文件，请使用本机工作区",
+      );
+    }
+    const uploadDir = path.join(workspace.path, ".web-agent", "uploads", conversationId);
+    await fs.mkdir(uploadDir, { recursive: true });
+    const saved: AttachmentDto[] = [];
+    const stamp = Date.now();
+    for (const [index, file] of files.entries()) {
+      const safeName = sanitizeFilename(file.filename) || `file-${index}`;
+      const storedName = `${stamp}-${index}-${safeName}`;
+      await fs.writeFile(path.join(uploadDir, storedName), file.data);
+      saved.push(
+        await this.engine.addAttachment(conversationId, {
+          filename: safeName,
+          path: `.web-agent/uploads/${conversationId}/${storedName}`,
+          mimeType: file.mimeType,
+          sizeBytes: file.data.byteLength,
+        }),
+      );
+    }
+    return saved;
+  }
+
   /* ------------------------------ devices --------------------------- */
 
   async listDevices(userId: string): Promise<DeviceDto[]> {
@@ -252,15 +344,17 @@ export class ChatService {
     conversationId: string,
     content: string,
     modelId: string,
+    attachmentIds: string[] = [],
   ): Promise<SendMessageResponse> {
     const conversation = await this.requireConversation(userId, conversationId);
     const model: EngineModelConfig | null = await this.store.getModelConfig(userId, modelId);
     if (!model) throw new AppError(404, "MODEL_NOT_FOUND", "模型配置不存在或无权访问");
 
     const run = await this.engine.createRun(conversationId, {
-      content,
+      content: content.trim() || "请查看我上传的附件。",
       model,
       permissionMode: conversation.permissionMode,
+      attachmentIds,
     });
     const nextTitle =
       conversation.title === NEW_CONVERSATION_TITLE

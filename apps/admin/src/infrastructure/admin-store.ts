@@ -373,10 +373,13 @@ export class AdminStore {
     modelId: string;
     title: string;
     permissionMode?: PermissionMode;
+    forkedFromId?: string | null;
+    forkedAtOrdinal?: number | null;
   }): Promise<ConversationRecord> {
     await this.pool.query(
-      `INSERT INTO admin_conversations (id, user_id, workspace_id, model_id, title, permission_mode)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+      `INSERT INTO admin_conversations
+         (id, user_id, workspace_id, model_id, title, permission_mode, forked_from_id, forked_at_ordinal)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         input.id,
         input.userId,
@@ -384,6 +387,8 @@ export class AdminStore {
         input.modelId,
         input.title,
         input.permissionMode ?? "auto",
+        input.forkedFromId ?? null,
+        input.forkedAtOrdinal ?? null,
       ],
     );
     const created = await this.getConversation(input.userId, input.id);
