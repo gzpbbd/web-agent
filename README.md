@@ -119,6 +119,12 @@
   - 电脑 / 服务器：`npx -y web-agent-runner --server <网关地址> --token dvt_...`（Node.js ≥ 18，不需要克隆仓库；公网 npm 包 [`web-agent-runner`](https://www.npmjs.com/package/web-agent-runner)，源码在 `apps/runner`，`pnpm runner:build` / `pnpm runner:pack` 构建打包）
   - Linux 容器：对话框里给出「① 构建镜像（只需一次）② 启动」两条命令（`docker build -t web-agent-runner -f apps/runner/Dockerfile .`，拉不到 Docker Hub 时加 `--build-arg NODE_IMAGE=node:22-slim`）；容器里的 `/data` 就是这台设备的工作目录。
   - 网关地址：本地开发是 `ws://127.0.0.1:4200/runner`；公网部署配置 `GATEWAY_PUBLIC_URL=wss://<域名>/runner`，对话框会自动使用，见 [docs/deployment.md](docs/deployment.md)。
+- **发布 Runner 新版本**（GitHub Actions Trusted Publishing，不需要 npm token）：
+  1. 改 `apps/runner/package.json` 的 `version`（如 `0.1.1`），提交并推送到 `master`
+  2. 打同名 tag：`git tag runner-v0.1.1 && git push origin runner-v0.1.1`
+  3. [`.github/workflows/release-runner.yml`](.github/workflows/release-runner.yml) 自动构建、校验 tag 与版本一致、用 OIDC 身份 `npm publish --provenance`
+
+  npm 包的 Settings → Trusted publishing 需登记：`gzpbbd/web-agent`，workflow 文件名 `release-runner.yml`（一次性配置）。只想验证流水线不发布：Actions → Run workflow，不勾 `publish`。
 - **跨节点调用**：网关把 `device:route:<id> → 网关实例` 写进 Redis（带 TTL 心跳续期）；引擎查路由后把请求 PUBLISH 到该网关的收件箱，网关转给 Runner，结果回到引擎实例的收件箱。因此引擎节点与设备连接可以各自独立扩展，同一用户的设备也不必落在同一节点。
 - **Agent 怎么选设备**：系统提示列出设备（名称、id、平台、目录）；四个设备工具多了一个可选参数 `device`（名称或 id），省略时用主设备。未知设备、设备离线、调用超时都以**工具错误**返回，模型可以换设备或询问用户，整个 run 不会因此失败。
 - **所有权**：管理端校验会话、工作区、设备属于同一用户；网关校验 token（HMAC）并拒绝已吊销设备；`DELETE /api/devices/:id` 吊销。

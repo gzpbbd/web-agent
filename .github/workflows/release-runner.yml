@@ -1,0 +1,70 @@
+# Publish apps/runner to npm through Trusted Publishing (OIDC).
+#
+# No npm token lives in GitHub or npm: the npm CLI exchanges this job's
+# short-lived OIDC token for a publish credential, and the package on npm
+# lists this exact workflow as its trusted publisher (Settings → Trusted publishing).
+#
+# Real release — tag must equal `runner-v<version in apps/runner/package.json>`:
+#   git tag runner-v0.1.1 && git push origin runner-v0.1.1
+#
+# Smoke test without publishing: Actions → "Release web-agent-runner" → Run workflow,
+# leave "publish" unchecked (builds, verifies and runs `npm publish --dry-run`).
+name: Release web-agent-runner
+
+on:
+  push:
+    tags:
+      - "runner-v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Really publish to npm (unchecked = dry run)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      # Required by `npm publish --provenance`; the OIDC token is only valid
+      # for this job and this workflow, which is what npm verifies.
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # Installs the pnpm version pinned in package.json#packageManager.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Tag must match the Runner version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          expected="runner-v$(node -p "require('./apps/runner/package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match $expected (apps/runner/package.json)"
+            exit 1
+          fi
+
+      # Builds dist/ (single-file bundle + its public package.json) and runs
+      # the bundle with plain node to prove it needs neither tsx nor the monorepo.
+      - name: Build and verify the bundle
+        run: pnpm --filter @web-agent/runner test
+
+      - name: Publish (dry run)
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        run: npm publish ./apps/runner/dist --dry-run --registry https://registry.npmjs.org/
+
+      - name: Publish to npm (Trusted Publishing + provenance)
+        if: github.event_name == 'push' || inputs.publish
+        run: npm publish ./apps/runner/dist --provenance --access public --registry https://registry.npmjs.org/

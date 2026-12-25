@@ -43,3 +43,5 @@ pnpm runner:build          # esbuild 打包到 apps/runner/dist（单文件 + �
 pnpm runner:pack           # 打包并 npm pack 到 .local-artifacts/
 pnpm --filter @web-agent/runner test   # 构建并验证产物可独立运行
 ```
+
+发新版走 GitHub Actions Trusted Publishing：改本包 `version` → 推送 → 打 `runner-v<version>` tag，CI 用 OIDC 身份发布并附带 provenance，不需要任何 npm token。详见仓库根目录 README。
