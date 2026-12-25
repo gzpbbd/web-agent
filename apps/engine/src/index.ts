@@ -3,12 +3,15 @@ import { createPool, migrate } from "@web-agent/database";
 import { loadEngineEnv } from "./env.ts";
 import { RunWorker } from "./application/run-worker.ts";
 import { CompactionService } from "./application/compaction-service.ts";
+import { SubagentService } from "./application/subagent-service.ts";
 import { ThreadService } from "./application/thread-service.ts";
 import { ToolRegistry } from "./domain/tools.ts";
 import { createModelProvider } from "./infrastructure/models/index.ts";
 import { EngineStore } from "./infrastructure/persistence/store.ts";
 import { buildBuiltinTools } from "./infrastructure/tools/builtin.ts";
+import { buildAskUserTool } from "./infrastructure/tools/ask-user.ts";
 import { buildMemoryTools } from "./infrastructure/tools/memory.ts";
+import { buildSubagentTools, type SubagentPort } from "./infrastructure/tools/subagent.ts";
 import { buildToolOutputTools } from "./infrastructure/tools/tool-outputs.ts";
 import { buildTodoTools } from "./infrastructure/tools/todo.ts";
 import { HttpLogRecorder } from "./infrastructure/logging/http-log.ts";
@@ -37,11 +40,26 @@ const httpLog = new HttpLogRecorder({
   enabled: env.httpLogEnabled,
   maxBodyChars: env.httpLogMaxBodyChars,
 });
+// The worker needs the tool registry and the subagent service needs the
+// worker; the port is late-bound so both can be constructed in one pass.
+let subagentService: SubagentService | null = null;
+const subagentPort: SubagentPort = {
+  spawn: (input) => requireSubagents().spawn(input),
+  wait: (agentId, timeoutMs, signal) => requireSubagents().wait(agentId, timeoutMs, signal),
+  sendInput: (agentId, message) => requireSubagents().sendInput(agentId, message),
+  close: (agentId) => requireSubagents().close(agentId),
+};
+function requireSubagents(): SubagentService {
+  if (!subagentService) throw new Error("subagent service not initialised");
+  return subagentService;
+}
 const tools = new ToolRegistry([
   ...buildBuiltinTools(),
   ...buildMemoryTools(store),
   ...buildToolOutputTools(store),
   ...buildTodoTools(store),
+  ...buildSubagentTools(subagentPort),
+  buildAskUserTool(store, { timeoutMs: env.approvalTimeoutMs }),
 ]);
 const compaction = new CompactionService({
   store,
@@ -76,6 +94,14 @@ const worker = new RunWorker({
   leaseSeconds: env.runLeaseSeconds,
   heartbeatMs: env.runHeartbeatMs,
   reapIntervalMs: env.runReapIntervalMs,
+  onRunSettled: async (run) => {
+    await subagentService?.onParentRunSettled(run.threadId);
+  },
+});
+subagentService = new SubagentService({
+  store,
+  worker,
+  leaseSeconds: env.runLeaseSeconds,
 });
 const threadService = new ThreadService(store, worker, {
   client: deviceClient,

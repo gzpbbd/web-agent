@@ -101,6 +101,7 @@ export class CompactionService {
           systemPrompt: buildSystemPrompt({
             workspacePath: thread.workspacePath,
             platform: process.platform,
+            agentLabel: thread.agentLabel,
           }),
           previousSummary: thread.compactionSummary,
           toCompact: plan.toCompact,

@@ -864,6 +864,32 @@ export class EngineStore {
     return result.rows[0] ? toRunRecord(result.rows[0]) : null;
   }
 
+  async findLatestRun(threadId: string): Promise<RunRecord | null> {
+    const result = await this.pool.query<RunRow>(
+      `SELECT * FROM engine_runs
+       WHERE thread_id = $1
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [threadId],
+    );
+    return result.rows[0] ? toRunRecord(result.rows[0]) : null;
+  }
+
+  /** Marks a queued run running for in-process subagent execution. */
+  async startRunInProcess(runId: string, leaseSeconds: number): Promise<RunRecord | null> {
+    const result = await this.pool.query<RunRow>(
+      `UPDATE engine_runs
+       SET status = 'running',
+           started_at = now(),
+           heartbeat_at = now(),
+           lease_expires_at = now() + ($2::int * interval '1 second')
+       WHERE id = $1 AND status = 'queued'
+       RETURNING *`,
+      [runId, leaseSeconds],
+    );
+    return result.rows[0] ? toRunRecord(result.rows[0]) : null;
+  }
+
   /** Atomically claims the oldest queued run for this engine process. */
   async claimNextRun(leaseSeconds: number): Promise<RunRecord | null> {
     const result = await this.pool.query<RunRow>(

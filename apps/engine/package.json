@@ -11,7 +11,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "smoke:devices": "tsx scripts/smoke-devices.ts",
-    "test": "tsx --test test/agent-loop.test.ts test/tools.test.ts test/openai-provider.test.ts test/delta-batcher.test.ts test/compaction.test.ts test/http-log.test.ts test/memory-tools.test.ts test/retry.test.ts test/tool-parallel.test.ts test/tool-timeout.test.ts test/tool-output-spill.test.ts test/realpath.test.ts test/permissions.test.ts test/edit-tools.test.ts test/todo.test.ts",
+    "test": "tsx --test test/agent-loop.test.ts test/tools.test.ts test/openai-provider.test.ts test/delta-batcher.test.ts test/compaction.test.ts test/http-log.test.ts test/memory-tools.test.ts test/retry.test.ts test/tool-parallel.test.ts test/tool-timeout.test.ts test/tool-output-spill.test.ts test/realpath.test.ts test/permissions.test.ts test/edit-tools.test.ts test/todo.test.ts test/subagent-tools.test.ts test/subagent-service.test.ts test/ask-user.test.ts test/shell-background.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

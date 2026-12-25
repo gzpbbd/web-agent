@@ -365,6 +365,13 @@ export type RunEvent =
       approved: boolean;
       reason: string | null;
     }
+  | {
+      type: "subagent.spawned";
+      runId: string;
+      childThreadId: string;
+      label: string;
+      task: string;
+    }
   | { type: "message.delta"; runId: string; delta: string }
   | {
       type: "tool.started";

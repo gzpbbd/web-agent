@@ -22,7 +22,7 @@ const envSchema = z.object({
   REMOTE_TOOL_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
   ENGINE_INTERNAL_TOKEN: z.string().min(1).default("dev-internal-token"),
   MODEL_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
-  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(20).default(10),
+  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(1000).default(50),
   ENGINE_WORKER_POLL_MS: z.coerce.number().int().min(10).default(80),
   ENGINE_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(1),
   COMPACT_THRESHOLD_RATIO: z.coerce.number().min(0.1).max(0.95).default(0.8),

@@ -48,6 +48,8 @@ export interface RunWorkerOptions {
   heartbeatMs: number;
   reapIntervalMs: number;
   approvalTimeoutMs: number;
+  /** Called after every run settles (completed / failed / cancelled). */
+  onRunSettled?: (run: RunRecord) => Promise<void>;
 }
 
 const emptyUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -152,6 +154,11 @@ export class RunWorker {
   /** Abort the in-process worker task immediately after a cancel request. */
   abortActive(runId: string): void {
     this.active.get(runId)?.abort();
+  }
+
+  /** Executes a run on this process without going through the claim queue. */
+  executeInProcess(run: RunRecord): Promise<void> {
+    return this.execute(run);
   }
 
   /** Wake idle pollers so a newly queued run starts right away. */
@@ -335,6 +342,7 @@ export class RunWorker {
               platform: process.platform,
               devices: deviceTargets,
               primaryDeviceId: primaryDevice?.deviceId,
+              agentLabel: thread.agentLabel,
             }),
           },
           ...(contextMessage ? [contextMessage] : []),
@@ -595,6 +603,8 @@ export class RunWorker {
       if (watcher) clearInterval(watcher);
       await deltas.dispose();
       this.active.delete(run.id);
+      const settled = this.options.onRunSettled?.(run);
+      await settled?.catch((error) => console.error("[worker] onRunSettled failed:", error));
     }
   }
 }

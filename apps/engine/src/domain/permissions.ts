@@ -40,7 +40,16 @@ const READ_TOOLS = new Set([
   "read_tool_output",
   "search_memories",
 ]);
-const PLAN_TOOLS = new Set(["todo_write", "ask_user"]);
+// Orchestration tools run without approval: subagents inherit the parent's
+// permission mode, so every write they make is still gated by the same policy.
+const PLAN_TOOLS = new Set([
+  "todo_write",
+  "ask_user",
+  "spawn_agent",
+  "wait_agent",
+  "send_input",
+  "close_agent",
+]);
 const NETWORK_TOOLS = new Set(["web_fetch"]);
 
 export function classifyToolRisk(toolName: string, args: Record<string, unknown>): ToolRisk {

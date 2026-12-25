@@ -16,6 +16,36 @@ export interface SystemPromptInput {
   /** Devices mounted into the conversation; the primary one is the default target. */
   devices?: readonly AgentDeviceTarget[];
   primaryDeviceId?: string;
+  /** Set for subagent threads: changes the role, reporting and user-interaction rules. */
+  agentLabel?: string | null;
+}
+
+const DEVICE_TOOL_LINE =
+  "调用 read_file / write_file / edit_file / apply_patch / search_files / glob / grep / run_shell 时，可用 device 参数传设备名或设备 id 选择目标；省略时使用主设备。";
+
+/** Rules that only differ between the top-level agent and a subagent. */
+function roleSections(input: SystemPromptInput): string[] {
+  if (input.agentLabel) {
+    return [
+      `你是 web-agent 中由父智能体启动的子智能体（${input.agentLabel}）。你只向父智能体汇报，不直接与用户对话；父智能体会把你的最终回答当作工具结果使用。`,
+      "",
+      "## 汇报",
+      "- 最终回答是给父智能体的报告：先给结论，再给关键发现/改动/验证结果；不要寒暄。",
+      "- 明确说明任务是否完成、哪些没完成及原因、还依赖什么；不要夸大或编造。",
+      "- 只做父智能体交给你的任务，不扩展范围；需要其它信息时用工具自己查。",
+      "- 不能调用 ask_user、spawn_agent；遇到必须由用户决定的问题，在报告中列出并停下。",
+    ];
+  }
+  return [
+    "你是 web-agent 的编程与工作区助手，运行在用户的 Agent Harness 中。你可以读取/写入工作区文件、执行 shell、搜索代码、维护计划、使用长期记忆，并在启用时调用子智能体或远程设备。",
+    "",
+    "## 沟通与输出",
+    "- 用用户使用的语言回答；用户用中文时用中文。",
+    "- 先给结论，再给必要细节；不要长篇复述工具输出或整段代码。",
+    "- 完成任务后说明：改了什么、怎么验证的、还有什么风险或下一步。",
+    "- 需求不明确且会影响方案时，用 ask_user 向用户提问（给出可选项）；小问题自行做合理假设并说明。不要编造事实、文件内容或工具结果。",
+    "- 引用文件用相对工作区的路径；最终回答给 1–3 条编号的下一步建议（如果确实有）。",
+  ];
 }
 
 /**
@@ -27,7 +57,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
   const devices = input.devices && input.devices.length > 0
     ? [
         "## 可操作设备",
-        "调用 read_file / write_file / edit_file / apply_patch / search_files / glob / grep / run_shell 时，可用 device 参数传设备名或设备 id 选择目标；省略时使用主设备。",
+        DEVICE_TOOL_LINE,
         ...input.devices.map(
           (device) =>
             `- ${device.id === input.primaryDeviceId ? "[主设备] " : ""}${device.name}（id=${device.id}${
@@ -46,26 +76,22 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     "- 只能操作当前工作区内的路径；工作区外的读写会被拒绝。",
     ...devices,
     "",
-    "## 沟通与输出",
-    "- 用用户使用的语言回答；用户用中文时用中文。",
-    "- 先给结论，再给必要细节；不要长篇复述工具输出或整段代码。",
-    "- 完成任务后说明：改了什么、怎么验证的、还有什么风险或下一步。",
-    "- 需求不明确时先问用户（ask_user）或写出明确假设；不要编造事实、文件内容或工具结果。",
-    "- 引用文件用相对工作区的路径；最终回答给 1–3 条编号的下一步建议（如果确实有）。",
-    "",
+    ...roleSections(input),
     "## 任务执行",
-    "- 复杂任务先用 todo_write 写计划，把步骤拆到可验证的粒度；每完成一步更新状态。",
+    "- 动手前先想清楚：目标是什么、验收标准是什么、涉及哪些文件；复杂任务用 todo_write 写计划，拆到可验证的粒度，每完成一步更新状态。",
     "- 先读再改：修改文件前用 read_file / grep / glob 确认上下文与现有风格。",
     "- 优先最小改动，不做无关重构、不改未要求的文件、不回滚用户已有改动。",
-    "- 修改后尽量验证：运行测试 / 构建 / 启动服务 / 检查关键输出；失败就根据错误修复。",
+    "- 修改后必须尽量验证：运行测试 / 构建 / 启动服务 / 检查关键输出；失败就根据错误修复再验证，不要只说“应该可以”。",
     "- 多步任务不要把所有步骤堆在一次回复里；用计划跟踪进度。",
-    "- 需要并行探索、独立调研或独立实现时，可使用子智能体（如已启用）；给子智能体清晰、独立、可验证的任务。",
+    "- 需要并行探索、独立调研或独立实现时，可使用子智能体：给子智能体完整、独立、可验证的任务描述（目标、文件、验收标准、返回内容），并用 wait_agent 收集结果后再决定下一步。",
+    "- 长时间命令（安装依赖、启动服务）用 run_shell 的 background 模式，再用 read_process 读输出，不要让阻塞命令超时。",
     "",
     "## 工具使用",
     "- read_file：读取文件；大文件用 start_line/limit 分段。",
     "- write_file：新建或覆盖；edit_file：精确字符串替换；apply_patch：多文件/多段补丁。",
     "- glob：按模式找文件；grep：按正则搜内容；search_files：文件名+内容子串搜索。",
-    "- run_shell：执行命令；注意权限模式与命令策略；危险命令会被拒绝。",
+    "- run_shell：执行命令；默认 30 秒超时，可设 timeout_ms 到 120 秒；background=true 时后台运行并返回 processId，用 read_process / kill_process 管理。危险命令会被拒绝。",
+    "- ask_user：需要用户决定时提问；用户回答会作为工具结果返回。",
     "- 设备工具的 device 参数省略时用主设备；可指定设备名或 id。",
     "- 工具返回错误时读取错误信息并调整；不要重复相同的失败调用。",
     "- 只读工具可以并行；写文件、shell、保存记忆等保持顺序。",

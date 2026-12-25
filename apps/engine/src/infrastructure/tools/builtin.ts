@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { promises as fs, existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
@@ -452,8 +453,45 @@ const grep: ToolDefinition = {
 };
 
 /* ------------------------------------------------------------------ */
-/*  run_shell                                                          */
+/*  run_shell（前台命令 + 后台进程）                                    */
 /* ------------------------------------------------------------------ */
+
+const MAX_SHELL_TIMEOUT_MS = 120_000;
+const MAX_BACKGROUND_PROCESSES = 16;
+const BACKGROUND_TTL_MS = 60 * 60_000;
+const FINISHED_PROCESS_RETENTION_MS = 10 * 60_000;
+const MAX_PROCESS_BUFFER_CHARS = 64_000;
+const MAX_PROCESS_WAIT_MS = 30_000;
+
+interface ShellProcess {
+  id: string;
+  threadId: string;
+  runId: string;
+  command: string;
+  cwd: string;
+  child: ChildProcess;
+  stdout: string;
+  stderr: string;
+  /** Output beyond this was dropped because the buffer was full. */
+  truncated: boolean;
+  /** Read cursors: read_process returns only output since the last read. */
+  readOut: number;
+  readErr: number;
+  exitCode: number | null;
+  exitSignal: NodeJS.Signals | null;
+  spawnError: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+/**
+ * Background shells started with run_shell(background=true), keyed by a random
+ * id. They live in the executing process (engine host or Runner) and outlive
+ * the run that started them, so a dev server stays up for the user until it is
+ * killed, expires (TTL) or the process exits. The id is only meaningful to the
+ * process that spawned it, which is also the only one that can read its pipes.
+ */
+const backgroundProcesses = new Map<string, ShellProcess>();
 
 function killTree(child: ChildProcess): void {
   if (child.exitCode !== null) return;
@@ -470,6 +508,42 @@ function killTree(child: ChildProcess): void {
 function truncateOutput(value: string): { text: string; truncated: boolean } {
   if (value.length <= MAX_SHELL_OUTPUT) return { text: value, truncated: false };
   return { text: `${value.slice(0, MAX_SHELL_OUTPUT)}\n[输出过长，已截断]`, truncated: true };
+}
+
+function appendBounded(record: ShellProcess, stream: "stdout" | "stderr", chunk: string): void {
+  const current = record[stream];
+  if (current.length >= MAX_PROCESS_BUFFER_CHARS) {
+    record.truncated = true;
+    return;
+  }
+  record[stream] = current + chunk.slice(0, MAX_PROCESS_BUFFER_CHARS - current.length);
+}
+
+interface ShellHandlers {
+  onStdout(chunk: string): void;
+  onStderr(chunk: string): void;
+  onClose(code: number | null, signal: NodeJS.Signals | null): void;
+  onError(message: string): void;
+}
+
+function spawnShell(command: string, cwd: string, handlers: ShellHandlers): ChildProcess {
+  const child = spawn(command, {
+    cwd,
+    shell: true,
+    windowsHide: true,
+    env: { ...process.env, WORKSPACE_DIR: cwd },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout?.on("data", (chunk: Buffer) => handlers.onStdout(chunk.toString("utf8")));
+  child.stderr?.on("data", (chunk: Buffer) => handlers.onStderr(chunk.toString("utf8")));
+  child.on("error", (error) => handlers.onError(messageOf(error)));
+  child.on("close", (code, signal) => handlers.onClose(code, signal));
+  return child;
+}
+
+function shellExitLine(code: number | null, signal: NodeJS.Signals | null): string {
+  if (code === 0) return "退出码 0";
+  return `退出码 ${code ?? signal ?? "unknown"}`;
 }
 
 function runShellCommand(
@@ -500,12 +574,26 @@ function runShellCommand(
 
     let child: ChildProcess;
     try {
-      child = spawn(command, {
-        cwd,
-        shell: true,
-        windowsHide: true,
-        env: { ...process.env, WORKSPACE_DIR: cwd },
-        stdio: ["ignore", "pipe", "pipe"],
+      child = spawnShell(command, cwd, {
+        onStdout: (chunk) => {
+          stdout = (stdout + chunk).slice(0, MAX_SHELL_OUTPUT + 1);
+        },
+        onStderr: (chunk) => {
+          stderr = (stderr + chunk).slice(0, MAX_SHELL_OUTPUT + 1);
+        },
+        onError: (message) => finish(false, `执行 shell 失败：${message}`),
+        onClose: (code, exitSignal) => {
+          const out = truncateOutput(stdout.trimEnd());
+          const err = truncateOutput(stderr.trimEnd());
+          const sections: string[] = [];
+          if (stopReason === "timeout") sections.push(`命令超时（${timeoutMs} ms）`);
+          else if (stopReason === "aborted") sections.push("命令已取消");
+          else sections.push(shellExitLine(code, exitSignal));
+          if (out.text) sections.push(out.text);
+          if (err.text) sections.push(`[stderr]\n${err.text}`);
+          if (!out.text && !err.text) sections.push("(无输出)");
+          finish(stopReason === null && code === 0, sections.join("\n"));
+        },
       });
     } catch (error) {
       finish(false, `启动 shell 失败：${messageOf(error)}`);
@@ -518,32 +606,17 @@ function runShellCommand(
       graceTimer = setTimeout(() => finish(false, "命令已取消"), 2000);
     };
 
-    child.stdout?.on("data", (chunk: Buffer) => {
-      stdout = (stdout + chunk.toString("utf8")).slice(0, MAX_SHELL_OUTPUT + 1);
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString("utf8")).slice(0, MAX_SHELL_OUTPUT + 1);
-    });
-    child.on("error", (error) => finish(false, `执行 shell 失败：${messageOf(error)}`));
-    child.on("close", (code, exitSignal) => {
-      const out = truncateOutput(stdout.trimEnd());
-      const err = truncateOutput(stderr.trimEnd());
-      const sections: string[] = [];
-      if (stopReason === "timeout") sections.push(`命令超时（${timeoutMs} ms）`);
-      else if (stopReason === "aborted") sections.push("命令已取消");
-      else if (code === 0) sections.push("退出码 0");
-      else sections.push(`退出码 ${code ?? exitSignal ?? "unknown"}`);
-      if (out.text) sections.push(out.text);
-      if (err.text) sections.push(`[stderr]\n${err.text}`);
-      if (!out.text && !err.text) sections.push("(无输出)");
-      finish(stopReason === null && code === 0, sections.join("\n"));
-    });
-
     timer = setTimeout(() => {
       stopReason = "timeout";
       killTree(child);
       graceTimer = setTimeout(
-        () => finish(false, `命令超时（${timeoutMs} ms）\n${stdout || stderr ? truncateOutput((stdout + stderr).trim()).text : "(无输出)"}`),
+        () =>
+          finish(
+            false,
+            `命令超时（${timeoutMs} ms）\n${
+              stdout || stderr ? truncateOutput((stdout + stderr).trim()).text : "(无输出)"
+            }`,
+          ),
         2000,
       );
     }, timeoutMs);
@@ -553,11 +626,134 @@ function runShellCommand(
   });
 }
 
+/** Drops long-finished records and kills records past their TTL. */
+function pruneBackgroundProcesses(): void {
+  const now = Date.now();
+  for (const [id, record] of backgroundProcesses) {
+    if (record.finishedAt !== null && now - record.finishedAt > FINISHED_PROCESS_RETENTION_MS) {
+      backgroundProcesses.delete(id);
+    } else if (record.finishedAt === null && now - record.startedAt > BACKGROUND_TTL_MS) {
+      killTree(record.child);
+      backgroundProcesses.delete(id);
+    }
+  }
+}
+
+function startBackgroundProcess(command: string, ctx: ToolContext): ToolExecutionResult {
+  workspaceRoot(ctx.workspacePath);
+  pruneBackgroundProcesses();
+  const mine = [...backgroundProcesses.values()].filter(
+    (record) => record.threadId === ctx.threadId,
+  ).length;
+  if (mine >= MAX_BACKGROUND_PROCESSES) {
+    return textResult(
+      false,
+      `后台进程过多（每个会话最多 ${MAX_BACKGROUND_PROCESSES} 个）。先用 kill_process 结束不再需要的进程。`,
+    );
+  }
+  const record: ShellProcess = {
+    id: randomUUID().slice(0, 8),
+    threadId: ctx.threadId,
+    runId: ctx.runId,
+    command,
+    cwd: ctx.workspacePath,
+    child: null as unknown as ChildProcess,
+    stdout: "",
+    stderr: "",
+    truncated: false,
+    readOut: 0,
+    readErr: 0,
+    exitCode: null,
+    exitSignal: null,
+    spawnError: null,
+    startedAt: Date.now(),
+    finishedAt: null,
+  };
+  try {
+    record.child = spawnShell(command, ctx.workspacePath, {
+      onStdout: (chunk) => appendBounded(record, "stdout", chunk),
+      onStderr: (chunk) => appendBounded(record, "stderr", chunk),
+      onError: (message) => {
+        record.spawnError = message;
+      },
+      onClose: (code, signal) => {
+        record.exitCode = code;
+        record.exitSignal = signal;
+        record.finishedAt = Date.now();
+      },
+    });
+  } catch (error) {
+    return textResult(false, `启动后台进程失败：${messageOf(error)}`);
+  }
+  backgroundProcesses.set(record.id, record);
+  return textResult(
+    true,
+    `后台进程已启动：processId=${record.id}（pid=${record.child.pid ?? "?"}）。用 read_process 读取新输出 / 等待结束，用 kill_process 终止。`,
+  );
+}
+
+function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function readProcessOutput(
+  id: string,
+  waitMs: number,
+  signal: AbortSignal,
+): Promise<ToolExecutionResult> {
+  const record = backgroundProcesses.get(id);
+  if (!record) {
+    return textResult(false, `后台进程不存在：${id}（可能已被清理；每个会话的后台进程列表不会跨进程保留）`);
+  }
+  const deadline = Date.now() + waitMs;
+  while (record.finishedAt === null && Date.now() < deadline) {
+    if (!(await sleepUnlessAborted(200, signal))) break;
+  }
+  const out = record.stdout.slice(record.readOut);
+  const err = record.stderr.slice(record.readErr);
+  record.readOut = record.stdout.length;
+  record.readErr = record.stderr.length;
+  const elapsed = Math.round(((record.finishedAt ?? Date.now()) - record.startedAt) / 1000);
+  const sections: string[] = [];
+  if (record.spawnError) sections.push(`启动失败：${record.spawnError}`);
+  else if (record.finishedAt === null) sections.push(`状态：运行中（已运行 ${elapsed}s）`);
+  else sections.push(`状态：已结束（${shellExitLine(record.exitCode, record.exitSignal)}，耗时 ${elapsed}s）`);
+  if (record.truncated) sections.push("[输出缓冲已满，更早的输出被丢弃]");
+  sections.push(out ? `[stdout]\n${truncateOutput(out).text}` : "[stdout] (没有新输出)");
+  if (err) sections.push(`[stderr]\n${truncateOutput(err).text}`);
+  return textResult(record.finishedAt === null || record.exitCode === 0, sections.join("\n"));
+}
+
+function killBackgroundProcess(id: string): ToolExecutionResult {
+  const record = backgroundProcesses.get(id);
+  if (!record) return textResult(false, `后台进程不存在：${id}`);
+  backgroundProcesses.delete(id);
+  if (record.finishedAt !== null) {
+    return textResult(true, `进程 ${id} 已结束（${shellExitLine(record.exitCode, record.exitSignal)}），记录已清理。`);
+  }
+  killTree(record.child);
+  return textResult(true, `进程 ${id} 已终止。`);
+}
+
 const runShell: ToolDefinition = {
   name: "run_shell",
-  timeoutMs: 35_000,
+  timeoutMs: MAX_SHELL_TIMEOUT_MS + 5_000,
   description:
-    "在当前工作区目录下执行一条 shell 命令，返回退出码、stdout 与 stderr。Windows 上由 cmd.exe 执行；默认超时 30 秒。",
+    "在当前工作区目录下执行一条 shell 命令，返回退出码、stdout 与 stderr。Windows 上由 cmd.exe 执行；默认超时 30 秒，最长 120 秒。安装依赖、启动开发服务器等长时间命令请用 background=true 后台运行，再用 read_process 读取输出。",
   parameters: {
     type: "object",
     properties: {
@@ -565,8 +761,12 @@ const runShell: ToolDefinition = {
       timeout_ms: {
         type: "integer",
         minimum: 1000,
-        maximum: 120_000,
+        maximum: MAX_SHELL_TIMEOUT_MS,
         description: "超时毫秒数，默认 30000",
+      },
+      background: {
+        type: "boolean",
+        description: "true 时后台运行并立即返回 processId；用 read_process / kill_process 管理",
       },
     },
     required: ["command"],
@@ -575,14 +775,59 @@ const runShell: ToolDefinition = {
   async execute(args, ctx) {
     const command = typeof args.command === "string" ? args.command.trim() : "";
     if (!command) return textResult(false, "command 不能为空");
-    const timeoutMs = clampInteger(args.timeout_ms, SHELL_TIMEOUT_MS, 1000, 120_000);
+    if (args.background === true) return startBackgroundProcess(command, ctx);
+    const timeoutMs = clampInteger(args.timeout_ms, SHELL_TIMEOUT_MS, 1000, MAX_SHELL_TIMEOUT_MS);
     return runShellCommand(command, ctx.workspacePath, timeoutMs, ctx.signal);
+  },
+};
+
+const readProcess: ToolDefinition = {
+  name: "read_process",
+  timeoutMs: MAX_PROCESS_WAIT_MS + 5_000,
+  description:
+    "读取后台进程（run_shell background=true）自上次读取以来的新输出与状态。wait_ms 可等待进程结束或新输出，适合轮询安装/构建进度。",
+  parameters: {
+    type: "object",
+    properties: {
+      processId: { type: "string", description: "run_shell 返回的 processId" },
+      wait_ms: {
+        type: "integer",
+        minimum: 0,
+        maximum: MAX_PROCESS_WAIT_MS,
+        description: "最多等待多少毫秒让进程结束；默认 0（立即返回当前输出）",
+      },
+    },
+    required: ["processId"],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    const id = typeof args.processId === "string" ? args.processId.trim() : "";
+    if (!id) return textResult(false, "processId 不能为空");
+    const waitMs = clampInteger(args.wait_ms, 0, 0, MAX_PROCESS_WAIT_MS);
+    return readProcessOutput(id, waitMs, ctx.signal);
+  },
+};
+
+const killProcess: ToolDefinition = {
+  name: "kill_process",
+  timeoutMs: 10_000,
+  description: "终止后台进程（及其子进程），并清理记录。已完成则只清理记录。",
+  parameters: {
+    type: "object",
+    properties: { processId: { type: "string", description: "run_shell 返回的 processId" } },
+    required: ["processId"],
+    additionalProperties: false,
+  },
+  async execute(args) {
+    const id = typeof args.processId === "string" ? args.processId.trim() : "";
+    if (!id) return textResult(false, "processId 不能为空");
+    return killBackgroundProcess(id);
   },
 };
 
 /* ------------------------------------------------------------------ */
 
-/** The four tools available to the first-version agent loop. */
+/** File / shell tools executed on a device (engine host or Runner). */
 export function buildBuiltinTools(): ToolDefinition[] {
   return [
     readFile,
@@ -593,6 +838,8 @@ export function buildBuiltinTools(): ToolDefinition[] {
     glob,
     grep,
     runShell,
+    readProcess,
+    killProcess,
   ];
 }
 

@@ -45,4 +45,16 @@ test("classifies tool risk", () => {
   assert.equal(classifyToolRisk("todo_write", {}), "plan");
   assert.equal(classifyToolRisk("run_shell", {}), "shell");
   assert.equal(classifyToolRisk("write_file", {}), "write");
+  assert.equal(classifyToolRisk("read_process", {}), "write");
+  assert.equal(classifyToolRisk("kill_process", {}), "write");
+});
+
+test("orchestration tools (ask_user, subagents) never need approval in any mode", () => {
+  for (const mode of ["full-access", "auto", "manual"] as const) {
+    for (const tool of ["ask_user", "spawn_agent", "wait_agent", "send_input", "close_agent"]) {
+      assert.equal(decidePermission(mode, tool, {}).action, "allow", `${mode}:${tool}`);
+    }
+  }
+  // Children inherit the parent's mode, so their own writes stay gated.
+  assert.equal(decidePermission("manual", "run_shell", { command: "pnpm install" }).action, "ask");
 });
