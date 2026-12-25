@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Folder, Menu, Monitor, Plus } from "lucide-vue-next";
+import { Folder, GitFork, ListTree, LoaderCircle, Menu, Monitor, Plus } from "lucide-vue-next";
 import {
   currentConversation,
   deviceById,
   deviceLabel,
   enrollDevice,
+  forkCurrent,
   mountableWorkspaces,
+  openTrace,
   openSidebar,
   selectedWorkspace,
   setPermissionMode,
@@ -99,12 +101,72 @@ async function onMount(event: Event): Promise<void> {
             <option value="manual">手动审批</option>
           </select>
         </label>
+        <div v-if="state.currentId" class="header-actions">
+          <button
+            class="icon-action"
+            type="button"
+            title="查看执行轨迹：每一步工具调用、LLM 请求体、子智能体"
+            aria-label="查看执行轨迹"
+            :disabled="Boolean(state.streaming)"
+            @click="openTrace()"
+          >
+            <ListTree :size="14" />
+            <span>轨迹</span>
+          </button>
+          <button
+            class="icon-action"
+            type="button"
+            title="把当前对话复制为一个新会话（分叉）"
+            aria-label="分叉会话"
+            :disabled="Boolean(state.streaming) || state.forking || state.messages.length === 0"
+            @click="forkCurrent()"
+          >
+            <LoaderCircle v-if="state.forking" :size="13" class="spin" />
+            <GitFork v-else :size="14" />
+            <span>分叉</span>
+          </button>
+        </div>
       </div>
     </div>
   </header>
 </template>
 
 <style scoped>
+.header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.icon-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  transition:
+    background 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.icon-action:hover:not(:disabled) {
+  background: rgba(27, 29, 27, 0.055);
+  color: var(--ink);
+}
+
+.icon-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
 .chat-header {
   flex: 0 0 auto;
   padding: 19px 28px 6px;

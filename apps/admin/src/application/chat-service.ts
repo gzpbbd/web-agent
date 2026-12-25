@@ -227,11 +227,38 @@ export class ChatService {
     return this.engine.threadTrace(conversationId, runId);
   }
 
+  /** Trace of a subagent thread; ownership is derived from its parent conversation. */
+  async subagentTrace(
+    userId: string,
+    conversationId: string,
+    childThreadId: string,
+  ): Promise<ConversationTraceDto> {
+    await this.requireConversation(userId, conversationId);
+    const trace = await this.engine.threadTrace(childThreadId);
+    if (trace.parentThreadId !== conversationId) {
+      throw new AppError(404, "SUBAGENT_NOT_FOUND", "子智能体不存在或不属于当前会话");
+    }
+    return trace;
+  }
+
   /* ---------------------------- attachments ------------------------ */
 
   async listAttachments(userId: string, conversationId: string): Promise<AttachmentDto[]> {
     await this.requireConversation(userId, conversationId);
     return this.engine.listAttachments(conversationId);
+  }
+
+  async removeAttachment(userId: string, conversationId: string, attachmentId: string): Promise<void> {
+    const conversation = await this.requireConversation(userId, conversationId);
+    const attachments = await this.engine.listAttachments(conversationId);
+    const target = attachments.find((item) => item.id === attachmentId);
+    if (!target) throw new AppError(404, "ATTACHMENT_NOT_FOUND", "附件不存在");
+    if (target.runId) throw new AppError(409, "ATTACHMENT_IN_USE", "附件已随消息发送，无法移除");
+    const workspace = await this.store.getWorkspace(userId, conversation.workspaceId);
+    if (workspace) {
+      await fs.rm(path.join(workspace.path, target.path), { force: true }).catch(() => undefined);
+    }
+    await this.engine.deleteAttachment(conversationId, attachmentId);
   }
 
   /** One uploaded file as received by the multipart parser. */

@@ -6,6 +6,7 @@ import BrandMark from "./components/BrandMark.vue";
 import ChatHeader from "./components/ChatHeader.vue";
 import ChatView from "./components/ChatView.vue";
 import ApprovalDialog from "./components/ApprovalDialog.vue";
+import TraceDrawer from "./components/TraceDrawer.vue";
 import DeviceDialog from "./components/DeviceDialog.vue";
 import {
   bootstrap,
@@ -161,6 +162,7 @@ onBeforeUnmount(() => {
     </Transition>
 
     <ApprovalDialog />
+    <TraceDrawer />
 
     <Transition name="fade">
       <div v-if="state.workspaceDialogOpen" class="modal-backdrop" @click.self="closeDialog">

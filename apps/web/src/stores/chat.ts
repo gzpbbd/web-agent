@@ -1,7 +1,9 @@
 import { computed, reactive } from "vue";
 import type {
+  AttachmentDto,
   ApprovalDto,
   BootstrapDto,
+  ConversationTraceDto,
   ConversationDto,
   DeviceDto,
   DeviceSetupDto,
@@ -81,6 +83,17 @@ interface ChatState {
   focusTick: number;
   pendingApprovals: ApprovalDto[];
   plan: TodoItem[] | null;
+  /** Uploaded but not yet sent with a message (runId is null on the server). */
+  pendingAttachments: AttachmentDto[];
+  uploading: boolean;
+  traceOpen: boolean;
+  trace: ConversationTraceDto | null;
+  traceLoading: boolean;
+  /** Selected run inside the trace drawer (null = latest). */
+  traceRunId: string | null;
+  /** Non-null while the drawer shows a subagent's trace instead of the parent's. */
+  traceChildId: string | null;
+  forking: boolean;
 }
 
 export const state = reactive<ChatState>({
@@ -114,6 +127,14 @@ export const state = reactive<ChatState>({
   focusTick: 0,
   pendingApprovals: [],
   plan: null,
+  pendingAttachments: [],
+  uploading: false,
+  traceOpen: false,
+  trace: null,
+  traceLoading: false,
+  traceRunId: null,
+  traceChildId: null,
+  forking: false,
 });
 
 export const currentConversation = computed<ConversationDto | null>(
@@ -129,6 +150,10 @@ export const selectedModel = computed<ModelDto | null>(
 );
 
 export const isBusy = computed(() => state.streaming !== null);
+
+export const hasDraftContent = computed(
+  () => state.pendingAttachments.length > 0,
+);
 
 /* ------------------------------------------------------------------ */
 /*  Devices                                                            */
@@ -580,6 +605,9 @@ export async function selectConversation(
   state.runError = null;
   state.sidebarOpen = false;
   state.plan = null;
+  state.pendingAttachments = [];
+  state.trace = null;
+  state.traceRunId = null;
   syncConversationUrl(id, options.url ?? "push");
 
   const conversation = state.conversations.find((item) => item.id === id);
@@ -602,6 +630,7 @@ export async function selectConversation(
     state.plan = data.plan ?? null;
     state.messagesLoading = false;
     void loadThreadDevices(id, generation);
+    void loadPendingAttachments(id, generation);
     if (data.activeRun) {
       state.streaming = {
         runId: data.activeRun.id,
@@ -725,6 +754,10 @@ export function startNewChat(
   state.workspaceDialogOpen = false;
   state.threadDevices = [];
   state.plan = null;
+  state.pendingAttachments = [];
+  state.trace = null;
+  state.traceRunId = null;
+  state.traceOpen = false;
   syncConversationUrl(null, options.url ?? "push");
 
   if (workspaceId && state.workspaces.some((workspace) => workspace.id === workspaceId)) {
@@ -851,9 +884,137 @@ export async function refreshHealth(): Promise<void> {
  * composer then clears its draft); returns false so the draft can be kept
  * when validation / transport failed.
  */
+/**
+ * Uploads files into the current conversation (creating one when this is a
+ * fresh draft) and queues them for the next message.
+ */
+export async function attachFiles(files: File[]): Promise<void> {
+  if (files.length === 0 || state.uploading || state.streaming) return;
+  if (!state.engineOnline) {
+    notify("Harness 引擎离线，暂时无法上传文件", "error");
+    return;
+  }
+  if (!state.selectedWorkspaceId || !state.selectedModelId) {
+    notify("请先选择工作区和模型，再上传文件", "error");
+    return;
+  }
+  state.uploading = true;
+  try {
+    let conversationId = state.currentId;
+    if (!conversationId) {
+      const { conversation } = await api.createConversation({
+        workspaceId: state.selectedWorkspaceId,
+        modelId: state.selectedModelId,
+      });
+      upsertConversation(conversation);
+      state.currentId = conversation.id;
+      conversationId = conversation.id;
+      syncConversationUrl(conversation.id, "push");
+      safeLocalSet("wa.lastConversation", conversation.id);
+      persistConversation(conversation.id);
+      selectGeneration += 1;
+    }
+    const { attachments } = await api.uploadAttachments(conversationId, files);
+    if (state.currentId === conversationId) {
+      state.pendingAttachments.push(...attachments);
+    }
+    state.focusTick += 1;
+  } catch (error) {
+    notify(`上传失败：${errorMessage(error)}`, "error");
+  } finally {
+    state.uploading = false;
+  }
+}
+
+export async function removeAttachment(attachmentId: string): Promise<void> {
+  const conversationId = state.currentId;
+  const target = state.pendingAttachments.find((item) => item.id === attachmentId);
+  if (!conversationId || !target) return;
+  state.pendingAttachments = state.pendingAttachments.filter((item) => item.id !== attachmentId);
+  try {
+    await api.removeAttachment(conversationId, attachmentId);
+  } catch (error) {
+    notify(`移除附件失败：${errorMessage(error)}`, "error");
+  }
+}
+
+async function loadPendingAttachments(conversationId: string, generation: number): Promise<void> {
+  try {
+    const { attachments } = await api.listAttachments(conversationId);
+    if (generation !== selectGeneration || state.currentId !== conversationId) return;
+    const queued = new Set(state.pendingAttachments.map((item) => item.id));
+    for (const attachment of attachments) {
+      if (attachment.runId === null && !queued.has(attachment.id)) {
+        state.pendingAttachments.push(attachment);
+      }
+    }
+  } catch {
+    // Attachments are optional; a failure here must not block the chat.
+  }
+}
+
+/** Forks the open conversation (optionally up to one message) into a new one. */
+export async function forkCurrent(throughOrdinal?: number): Promise<void> {
+  const conversationId = state.currentId;
+  if (!conversationId || state.forking) return;
+  state.forking = true;
+  try {
+    const { conversation } = await api.forkConversation(conversationId, { throughOrdinal });
+    upsertConversation(conversation);
+    notify(`已分叉为「${conversation.title}」`, "success");
+    await selectConversation(conversation.id);
+  } catch (error) {
+    notify(`分叉失败：${errorMessage(error)}`, "error");
+  } finally {
+    state.forking = false;
+  }
+}
+
+export async function openTrace(runId: string | null = null): Promise<void> {
+  const conversationId = state.currentId;
+  if (!conversationId) return;
+  state.traceOpen = true;
+  state.traceRunId = runId;
+  state.traceChildId = null;
+  state.traceLoading = true;
+  try {
+    const trace = await api.trace(conversationId, runId);
+    if (state.currentId === conversationId && state.traceRunId === runId) state.trace = trace;
+  } catch (error) {
+    notify(`读取执行轨迹失败：${errorMessage(error)}`, "error");
+  } finally {
+    state.traceLoading = false;
+  }
+}
+
+export async function openSubagentTrace(childThreadId: string): Promise<void> {
+  const conversationId = state.currentId;
+  if (!conversationId) return;
+  state.traceOpen = true;
+  state.traceChildId = childThreadId;
+  state.traceLoading = true;
+  try {
+    const trace = await api.subagentTrace(conversationId, childThreadId);
+    if (state.currentId === conversationId && state.traceChildId === childThreadId) state.trace = trace;
+  } catch (error) {
+    notify(`读取子智能体轨迹失败：${errorMessage(error)}`, "error");
+  } finally {
+    state.traceLoading = false;
+  }
+}
+
+export function closeTrace(): void {
+  state.traceOpen = false;
+}
+
+export async function selectTraceRun(runId: string | null): Promise<void> {
+  await openTrace(runId);
+}
+
 export async function sendMessage(rawText: string): Promise<boolean> {
   const content = rawText.trim();
-  if (!content || state.streaming) return false;
+  const attachmentIds = state.pendingAttachments.map((item) => item.id);
+  if ((!content && attachmentIds.length === 0) || state.streaming) return false;
   state.runError = null;
 
   if (!state.engineOnline) {
@@ -891,21 +1052,24 @@ export async function sendMessage(rawText: string): Promise<boolean> {
 
   const targetId = conversationId;
   const optimisticId = `local_user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const attachmentsForMessage = [...state.pendingAttachments];
   state.messages.push({
     id: optimisticId,
     ordinal: 0,
     role: "user",
-    content,
+    content: content || "请查看我上传的附件。",
     runId: null,
     createdAt: new Date().toISOString(),
     usage: null,
     meta: null,
   });
+  state.pendingAttachments = [];
   state.streaming = { runId: null, text: "", tools: [], startedAt: Date.now() };
   state.reconnecting = false;
+  void attachmentsForMessage;
 
   try {
-    const response = await api.sendMessage(targetId, content, modelId);
+    const response = await api.sendMessage(targetId, content, modelId, attachmentIds);
     upsertConversation(response.conversation);
 
     if (state.currentId !== targetId) {
@@ -924,6 +1088,7 @@ export async function sendMessage(rawText: string): Promise<boolean> {
     const message = errorMessage(error);
     if (state.currentId === targetId) {
       state.messages = state.messages.filter((item) => item.id !== optimisticId);
+      state.pendingAttachments = attachmentsForMessage;
       state.streaming = null;
       state.reconnecting = false;
       state.runError = message;

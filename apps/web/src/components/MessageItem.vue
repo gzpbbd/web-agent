@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Check, Copy } from "lucide-vue-next";
+import { Check, Copy, GitFork, LoaderCircle, Paperclip } from "lucide-vue-next";
 import type { MessageDto, ToolTrace } from "@web-agent/contracts";
 import BrandMark from "./BrandMark.vue";
 import MarkdownContent from "./MarkdownContent.vue";
 import ToolTraceList, { type DisplayTool } from "./ToolTraceList.vue";
 import { copyText } from "../lib/markdown";
-import { deviceLabel } from "../stores/chat";
+import { deviceLabel, forkCurrent, isBusy, openTrace, state } from "../stores/chat";
 
 const props = defineProps<{
   message: MessageDto;
@@ -17,6 +17,32 @@ const props = defineProps<{
 
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * The server appends uploaded file paths to the user message as a
+ * "[附件]" block; split it off so the bubble shows text + chips.
+ */
+const userParts = computed(() => {
+  const raw = props.message.content;
+  const marker = "\n\n[附件]\n";
+  const index = raw.indexOf(marker);
+  if (index < 0) return { text: raw, attachments: [] as Array<{ name: string; path: string }> };
+  const lines = raw
+    .slice(index + marker.length)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("- "));
+  const attachments = lines.map((line) => {
+    const body = line.slice(2);
+    const match = /^(.*?)（工作区路径：(.*?)）$/.exec(body);
+    return match
+      ? { name: match[1]!, path: match[2]! }
+      : { name: body, path: "" };
+  });
+  return { text: raw.slice(0, index), attachments };
+});
+
+const isUserTextOnly = computed(() => props.message.role === "user" && userParts.value.attachments.length === 0);
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
@@ -55,6 +81,20 @@ async function copyMessage(): Promise<void> {
     copied.value = false;
   }, 1600);
 }
+
+async function copyUserMessage(): Promise<void> {
+  const ok = await copyText(userParts.value.text);
+  if (!ok) return;
+  copied.value = true;
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => {
+    copied.value = false;
+  }, 1600);
+}
+
+function openRunTrace(runId: string | null | undefined): void {
+  if (runId) void openTrace(runId);
+}
 </script>
 
 <template>
@@ -64,7 +104,45 @@ async function copyMessage(): Promise<void> {
   >
     <template v-if="message.role === 'user'">
       <div class="user-row">
-        <div class="user-bubble">{{ message.content }}</div>
+        <div class="user-cluster">
+          <div v-if="userParts.attachments.length" class="user-attachments">
+            <span
+              v-for="(file, index) in userParts.attachments"
+              :key="`${file.path}-${index}`"
+              class="user-file"
+              :title="file.path"
+            >
+              <Paperclip :size="11" />
+              {{ file.name }}
+            </span>
+          </div>
+          <div v-if="userParts.text" class="user-bubble">{{ userParts.text }}</div>
+          <div class="user-actions">
+            <button
+              v-if="userParts.text"
+              class="copy-button"
+              type="button"
+              :aria-label="copied ? '已复制消息' : '复制消息'"
+              :title="copied ? '已复制' : '复制'"
+              @click="copyUserMessage"
+            >
+              <Check v-if="copied" :size="12" />
+              <Copy v-else :size="12" />
+              <span>{{ copied ? "已复制" : "复制" }}</span>
+            </button>
+            <button
+              v-if="message.ordinal > 0 && !isBusy"
+              class="copy-button"
+              type="button"
+              title="复制这条消息之前的对话到新会话，从这里继续"
+              @click="forkCurrent(message.ordinal)"
+            >
+              <LoaderCircle v-if="state.forking" :size="12" class="spin" />
+              <GitFork v-else :size="12" />
+              <span>从此分叉</span>
+            </button>
+          </div>
+        </div>
       </div>
     </template>
 
@@ -116,6 +194,16 @@ async function copyMessage(): Promise<void> {
               <Copy v-else :size="13" />
               <span>{{ copied ? "已复制" : "复制" }}</span>
             </button>
+            <button
+              v-if="message.runId && !live"
+              class="copy-button"
+              type="button"
+              title="查看这次运行的执行轨迹"
+              @click="openRunTrace(message.runId)"
+            >
+              <GitFork :size="12" />
+              <span>轨迹</span>
+            </button>
           </footer>
         </div>
       </div>
@@ -132,6 +220,45 @@ async function copyMessage(): Promise<void> {
   display: flex;
   justify-content: flex-end;
   padding-left: 12%;
+}
+
+.user-cluster {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: min(78%, 660px);
+}
+
+.user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.user-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid rgba(49, 94, 231, 0.12);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--bubble-ink);
+  font-size: 11.5px;
+}
+
+.user-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  min-height: 20px;
+  margin-top: 2px;
+}
+
+.user-actions .copy-button {
+  margin-right: 0;
 }
 
 .user-bubble {

@@ -229,6 +229,12 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   });
 
   /** 执行轨迹：运行、消息（含工具步骤）、事件、LLM 请求体、子智能体。 */
+  app.get("/api/conversations/:conversationId/subagents/:childThreadId/trace", async (request): Promise<ConversationTraceDto> => {
+    const user = await currentUser(chats, request);
+    const { conversationId, childThreadId } = request.params as { conversationId: string; childThreadId: string };
+    return chats.subagentTrace(user.id, conversationId, childThreadId);
+  });
+
   app.get("/api/conversations/:conversationId/trace", async (request): Promise<ConversationTraceDto> => {
     const user = await currentUser(chats, request);
     const { conversationId } = request.params as { conversationId: string };
@@ -248,6 +254,13 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     const user = await currentUser(chats, request);
     const { conversationId } = request.params as { conversationId: string };
     return { attachments: await chats.listAttachments(user.id, conversationId) };
+  });
+
+  app.delete("/api/conversations/:conversationId/attachments/:attachmentId", async (request, reply) => {
+    const user = await currentUser(chats, request);
+    const { conversationId, attachmentId } = request.params as { conversationId: string; attachmentId: string };
+    await chats.removeAttachment(user.id, conversationId, attachmentId);
+    return reply.code(204).send();
   });
 
   /** multipart 上传（字段名 file，可多个）；文件写入工作区 .web-agent/uploads/<会话>/。 */

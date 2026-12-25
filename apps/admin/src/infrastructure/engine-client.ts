@@ -188,6 +188,12 @@ export class EngineClient {
     return data.attachment;
   }
 
+  async deleteAttachment(threadId: string, attachmentId: string): Promise<void> {
+    await this.json(`/v1/threads/${encodeURIComponent(threadId)}/attachments/${encodeURIComponent(attachmentId)}`, {
+      method: "DELETE",
+    });
+  }
+
   async getRun(runId: string): Promise<RunDto> {
     const data = await this.json<{ run: RunDto }>(`/v1/runs/${encodeURIComponent(runId)}`);
     return data.run;

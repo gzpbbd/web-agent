@@ -1,7 +1,9 @@
 import type {
+  AttachmentDto,
   ApprovalDto,
   ApprovalDecisionInput,
   BootstrapDto,
+  ConversationTraceDto,
   ConversationDto,
   DeviceCreatedDto,
   DeviceDto,
@@ -11,6 +13,7 @@ import type {
   RunEvent,
   SendMessageResponse,
   ThreadMessagesDto,
+  ForkConversationInput,
   ThreadDeviceDto,
   UpdateConversationInput,
   WorkspaceDto,
@@ -39,6 +42,15 @@ export function getApiUserId(): string | null {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return requestRaw<T>(method, path, body === undefined ? undefined : JSON.stringify(body), body === undefined ? undefined : "application/json");
+}
+
+async function requestRaw<T>(
+  method: string,
+  path: string,
+  body: BodyInit | undefined,
+  bodyContentType: string | undefined,
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -46,9 +58,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       credentials: "same-origin",
       headers: {
         ...(currentUserId ? { "x-user-id": currentUserId } : {}),
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(bodyContentType ? { "content-type": bodyContentType } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body,
     });
   } catch {
     throw new ApiClientError("无法连接本地服务，请确认管理端已经启动", "NETWORK_ERROR", 0);
@@ -143,11 +155,57 @@ export const api = {
       `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
     ),
 
-  sendMessage: (conversationId: string, content: string, modelId: string) =>
+  sendMessage: (conversationId: string, content: string, modelId: string, attachmentIds: string[] = []) =>
     request<SendMessageResponse>(
       "POST",
       `/api/conversations/${encodeURIComponent(conversationId)}/runs`,
-      { content, modelId },
+      { content, modelId, attachmentIds },
+    ),
+
+  /* --------------------------- trace / fork ------------------------ */
+
+  trace: (conversationId: string, runId?: string | null) =>
+    request<ConversationTraceDto>(
+      "GET",
+      `/api/conversations/${encodeURIComponent(conversationId)}/trace${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`,
+    ),
+
+  subagentTrace: (conversationId: string, childThreadId: string) =>
+    request<ConversationTraceDto>(
+      "GET",
+      `/api/conversations/${encodeURIComponent(conversationId)}/subagents/${encodeURIComponent(childThreadId)}/trace`,
+    ),
+
+  forkConversation: (conversationId: string, input: ForkConversationInput) =>
+    request<{ conversation: ConversationDto }>(
+      "POST",
+      `/api/conversations/${encodeURIComponent(conversationId)}/fork`,
+      input,
+    ),
+
+  /* --------------------------- attachments ------------------------- */
+
+  listAttachments: (conversationId: string) =>
+    request<{ attachments: AttachmentDto[] }>(
+      "GET",
+      `/api/conversations/${encodeURIComponent(conversationId)}/attachments`,
+    ),
+
+  uploadAttachments: (conversationId: string, files: File[]) => {
+    const form = new FormData();
+    for (const file of files) form.append("file", file, file.name);
+    return requestRaw<{ attachments: AttachmentDto[] }>(
+      "POST",
+      `/api/conversations/${encodeURIComponent(conversationId)}/attachments`,
+      form,
+      undefined,
+    );
+  },
+
+  removeAttachment: (conversationId: string, attachmentId: string) =>
+    request<void>(
+      "DELETE",
+      `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`,
     ),
 
   cancelRun: (conversationId: string, runId: string) =>

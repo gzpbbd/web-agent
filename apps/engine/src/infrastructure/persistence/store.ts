@@ -1306,6 +1306,16 @@ export class EngineStore {
     }));
   }
 
+  /** Removes an attachment that no run has consumed yet; returns whether a row was deleted. */
+  async deleteUnconsumedAttachment(threadId: string, attachmentId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `DELETE FROM engine_attachments
+       WHERE id = $1 AND thread_id = $2 AND run_id IS NULL`,
+      [attachmentId, threadId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
   /**
    * Copies a thread (devices, plan, compaction checkpoint) and its messages
    * up to a safe boundary into a new thread. The boundary snaps back to the

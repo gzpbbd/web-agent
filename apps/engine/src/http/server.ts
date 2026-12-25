@@ -268,6 +268,13 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     }
   });
 
+  app.delete("/v1/threads/:threadId/attachments/:attachmentId", async (request, reply) => {
+    const { threadId, attachmentId } = request.params as { threadId: string; attachmentId: string };
+    const deleted = await store.deleteUnconsumedAttachment(threadId, attachmentId);
+    if (!deleted) throw new HttpError(409, "ATTACHMENT_IN_USE", "附件已被某次运行使用或不存在，无法移除");
+    return reply.code(204).send();
+  });
+
   app.post("/v1/threads/:threadId/runs", async (request, reply) => {
     const { threadId } = request.params as { threadId: string };
     const parsed = parseInput(createRunSchema, request.body);

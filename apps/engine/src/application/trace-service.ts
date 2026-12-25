@@ -100,6 +100,7 @@ export class TraceService {
 
     return {
       threadId,
+      parentThreadId: thread.parentThreadId,
       runId: selected?.id ?? null,
       agentLabel: thread.agentLabel,
       permissionMode: selected?.permissionMode ?? "auto",

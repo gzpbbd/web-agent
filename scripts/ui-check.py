@@ -226,7 +226,7 @@ def main() -> None:
         assert page.url.endswith(f"/c/{conversation['id']}")
         ok("URL carries the conversation id; reload restores the same conversation")
 
-        page.get_by_role("button", name="新会话").click()
+        page.locator(".new-chat").first.click()
         page.locator(".chat-view.is-home").wait_for(state="visible")
         assert page.url.rstrip("/") == BASE, page.url
         page.reload(wait_until="networkidle")

@@ -6,12 +6,15 @@ import {
   ChevronDown,
   Folder,
   LoaderCircle,
+  Paperclip,
   Square,
   X,
 } from "lucide-vue-next";
 import {
+  attachFiles,
   cancelCurrentRun,
   dismissRunError,
+  hasDraftContent,
   isBusy,
   openWorkspaceDialog,
   selectModel,
@@ -19,13 +22,17 @@ import {
   selectedModel,
   selectedWorkspace,
   sendMessage,
+  removeAttachment,
   state,
 } from "../stores/chat";
+import type { AttachmentDto } from "@web-agent/contracts";
 
 const draft = ref("");
 const focused = ref(false);
 const stopping = ref(false);
 const textarea = ref<HTMLTextAreaElement | null>(null);
+const fileInput = ref<HTMLInputElement | null>(null);
+const dragging = ref(false);
 
 const canChat = computed(
   () => state.engineOnline && Boolean(selectedWorkspace.value) && Boolean(selectedModel.value),
@@ -56,8 +63,40 @@ const footerSummary = computed(() => {
 });
 
 const canSend = computed(
-  () => draft.value.trim().length > 0 && !isBusy.value && canChat.value,
+  () => (draft.value.trim().length > 0 || hasDraftContent.value) && !isBusy.value && canChat.value,
 );
+
+function pickFiles(): void {
+  if (isBusy.value || state.uploading) return;
+  fileInput.value?.click();
+}
+
+function onFilesPicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  input.value = "";
+  return attachFiles(files);
+}
+
+function onDrop(event: DragEvent): Promise<void> {
+  dragging.value = false;
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  return attachFiles(files);
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function attachmentIcon(file: AttachmentDto): string {
+  const type = file.mimeType ?? "";
+  if (type.startsWith("image/")) return "IMG";
+  if (type.includes("pdf")) return "PDF";
+  if (type.includes("text") || /\.(md|txt|json|ts|js|vue|py|csv|log)$/i.test(file.filename)) return "TXT";
+  return "FILE";
+}
 
 function resize(): void {
   const element = textarea.value;
@@ -74,9 +113,9 @@ function focusInput(): void {
 
 async function submit(): Promise<void> {
   const text = draft.value.trim();
-  if (!text || isBusy.value || !canChat.value) return;
+  if ((!text && !hasDraftContent.value) || isBusy.value || !canChat.value) return;
   const ok = await sendMessage(text);
-  if (ok && draft.value.trim() === text) {
+  if (ok && (draft.value.trim() === text || !text)) {
     draft.value = "";
     await nextTick();
     resize();
@@ -172,9 +211,33 @@ defineExpose({ focusInput });
 
       <form
         class="composer"
-        :class="{ focused, active: Boolean(state.streaming) }"
+        :class="{ focused, active: Boolean(state.streaming), dragging }"
         @submit.prevent="submit"
+        @dragover.prevent="dragging = true"
+        @dragleave="dragging = false"
+        @drop.prevent="onDrop"
       >
+        <div v-if="state.pendingAttachments.length" class="attachment-row">
+          <span
+            v-for="file in state.pendingAttachments"
+            :key="file.id"
+            class="attachment-chip"
+            :title="`${file.filename} · ${formatSize(file.sizeBytes)}\n${file.path}`"
+          >
+            <span class="attachment-kind">{{ attachmentIcon(file) }}</span>
+            <span class="attachment-name">{{ file.filename }}</span>
+            <span class="attachment-size">{{ formatSize(file.sizeBytes) }}</span>
+            <button
+              class="attachment-remove"
+              type="button"
+              aria-label="移除附件"
+              :disabled="state.uploading || isBusy"
+              @click="removeAttachment(file.id)"
+            >
+              <X :size="12" />
+            </button>
+          </span>
+        </div>
         <textarea
           ref="textarea"
           v-model="draft"
@@ -191,7 +254,29 @@ defineExpose({ focusInput });
           @keydown="onKeydown"
         ></textarea>
 
+        <input
+          ref="fileInput"
+          class="file-input"
+          type="file"
+          multiple
+          aria-hidden="true"
+          tabindex="-1"
+          @change="onFilesPicked"
+        />
+
         <div class="composer-toolbar">
+          <button
+            class="attach-button"
+            type="button"
+            :title="state.currentId ? '上传文件（随下一条消息发送给 Agent）' : '上传文件（会先创建会话）'"
+            aria-label="上传文件"
+            :disabled="!canChat || isBusy || state.uploading"
+            @click="pickFiles"
+          >
+            <LoaderCircle v-if="state.uploading" :size="13" class="spin" />
+            <Paperclip v-else :size="14" />
+          </button>
+
           <label class="picker" title="选择工作区（切换工作区会开始一个新会话）">
             <Folder :size="13" />
             <span class="picker-kind">工作区</span>
@@ -254,8 +339,8 @@ defineExpose({ focusInput });
             type="submit"
             class="send-button"
             :disabled="!canSend"
-            aria-label="发送消息"
-            title="发送"
+            :aria-label="hasDraftContent && !draft.trim() ? '发送附件' : '发送消息'"
+            :title="hasDraftContent && !draft.trim() ? '发送附件' : '发送'"
           >
             <ArrowUp :size="18" :stroke-width="2.2" />
           </button>
@@ -263,7 +348,7 @@ defineExpose({ focusInput });
       </form>
 
       <div class="composer-foot">
-        <span class="foot-hint">Enter 发送 · Shift + Enter 换行</span>
+        <span class="foot-hint">Enter 发送 · Shift + Enter 换行 · 可拖入文件</span>
         <span v-if="footerSummary" class="foot-summary">{{ footerSummary }}</span>
       </div>
     </div>
@@ -271,6 +356,97 @@ defineExpose({ focusInput });
 </template>
 
 <style scoped>
+.composer.dragging {
+  border-color: #b8c4ea;
+  border-style: dashed;
+}
+
+.file-input {
+  display: none;
+}
+
+.attachment-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 2px 8px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 4px 5px 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fafaf7;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.attachment-kind {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+}
+
+.attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-size {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+.attachment-remove {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+
+.attachment-remove:hover:not(:disabled) {
+  background: #fbece9;
+  color: var(--danger);
+}
+
+.attach-button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid #e8e9e0;
+  border-radius: 999px;
+  background: #f5f5f0;
+  color: var(--muted);
+  transition:
+    border-color 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.attach-button:hover:not(:disabled) {
+  border-color: #d5d8ca;
+  color: var(--ink-soft);
+}
+
+.attach-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .composer-zone {
   flex: 0 0 auto;
   padding: 0 28px 13px;

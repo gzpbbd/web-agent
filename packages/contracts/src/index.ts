@@ -386,6 +386,8 @@ export interface TraceChildDto {
 
 export interface ConversationTraceDto {
   threadId: string;
+  /** Set when this is a subagent thread. */
+  parentThreadId: string | null;
   /** The run whose events / http logs are included (latest run by default). */
   runId: string | null;
   agentLabel: string | null;
