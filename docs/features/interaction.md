@@ -31,6 +31,8 @@ GET /api/conversations/:id/trace[?runId=]
 
 ![执行轨迹：步骤时间线](../screenshots/trace-steps.png)
 
+> 界面截图易变，仅供参考，以实际运行界面为准。
+
 ![执行轨迹：LLM 请求体与 curl](../screenshots/trace-llm-request.png)
 
 ### 为什么 delta 不直接进 events

@@ -189,7 +189,7 @@ def main() -> None:
             "() => fetch('/api/bootstrap', {headers: {'x-user-id': 'usr_alice'}}).then(r => r.json())"
         )
         assert next(w for w in renamed_boot["workspaces"] if w["id"] == workspace["id"])["name"] == renamed_a
-        assert page.locator(".header-inner .workspace-chip").inner_text().strip() == renamed_a
+        assert page.locator(".header-inner .workspace-label").inner_text().strip() == renamed_a
         dismiss_toast(page)
         shot(page, "04-renamed.png")
         ok("inline sidebar rename: Esc cancels, Enter saves through API and updates header/composer")

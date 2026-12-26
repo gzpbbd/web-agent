@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Check, Copy, GitFork, LoaderCircle, Paperclip } from "lucide-vue-next";
+import { Check, Copy, GitFork, ListTree, LoaderCircle, Paperclip } from "lucide-vue-next";
 import type { MessageDto, ToolTrace } from "@web-agent/contracts";
 import BrandMark from "./BrandMark.vue";
 import MarkdownContent from "./MarkdownContent.vue";
@@ -198,11 +198,11 @@ function openRunTrace(runId: string | null | undefined): void {
               v-if="message.runId && !live"
               class="copy-button"
               type="button"
+              aria-label="查看这次运行的执行轨迹"
               title="查看这次运行的执行轨迹"
               @click="openRunTrace(message.runId)"
             >
-              <GitFork :size="12" />
-              <span>轨迹</span>
+              <ListTree :size="13" />
             </button>
           </footer>
         </div>
@@ -213,7 +213,7 @@ function openRunTrace(runId: string | null | undefined): void {
 
 <style scoped>
 .message {
-  padding-bottom: 25px;
+  padding-bottom: 22px;
 }
 
 .user-row {
@@ -253,12 +253,14 @@ function openRunTrace(runId: string | null | undefined): void {
   display: flex;
   justify-content: flex-end;
   gap: 2px;
-  min-height: 20px;
-  margin-top: 2px;
+  min-height: 18px;
+  margin-top: -2px;
 }
 
 .user-actions .copy-button {
   margin-right: 0;
+  padding-top: 1px;
+  padding-bottom: 1px;
 }
 
 .user-bubble {
@@ -415,6 +417,16 @@ function openRunTrace(runId: string | null | undefined): void {
   color: var(--ink-soft);
 }
 
+/* 用户消息的操作只在 hover 时出现，避免每条消息下方常驻一排按钮。 */
+.user-actions .copy-button {
+  opacity: 0;
+}
+
+.message:hover .user-actions .copy-button,
+.user-actions .copy-button:focus-visible {
+  opacity: 1;
+}
+
 @media (max-width: 620px) {
   .user-row {
     padding-left: 8%;
@@ -430,6 +442,10 @@ function openRunTrace(runId: string | null | undefined): void {
   }
 
   .copy-button {
+    opacity: 1;
+  }
+
+  .user-actions .copy-button {
     opacity: 1;
   }
 }

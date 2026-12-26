@@ -34,7 +34,7 @@ function formatArguments(value: unknown): string {
       class="tool-card"
       :class="{ running: tool.running, failed: !tool.running && !tool.ok }"
     >
-      <summary class="tool-summary">
+      <summary class="tool-summary" :title="tool.deviceName ? `在「${tool.deviceName}」上执行` : undefined">
         <span class="tool-state">
           <LoaderCircle v-if="tool.running" :size="13" class="spin" />
           <Check v-else-if="tool.ok" :size="13" :stroke-width="2.4" />
@@ -51,7 +51,9 @@ function formatArguments(value: unknown): string {
           }}<template v-if="tool.durationMs !== undefined">
             · {{ tool.durationMs }} ms</template
           >
-          <template v-if="tool.deviceName"> · 在「{{ tool.deviceName }}」</template>
+          <template v-if="tool.deviceName">
+            <span class="tool-device"> · 在「{{ tool.deviceName }}」</span>
+          </template>
         </span>
         <ChevronDown :size="13" class="tool-chevron" />
       </summary>
@@ -139,6 +141,13 @@ function formatArguments(value: unknown): string {
   color: var(--muted);
   font-size: 10.5px;
   white-space: nowrap;
+}
+
+@media (max-width: 620px) {
+  /* 窄屏下优先保证工具名可读，设备名收进 title。 */
+  .tool-device {
+    display: none;
+  }
 }
 
 .tool-chevron {

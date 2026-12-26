@@ -221,7 +221,7 @@ onMounted(() => {
 
 .chat-column {
   width: 100%;
-  max-width: 900px;
+  max-width: 820px;
   min-height: 100%;
   margin: 0 auto;
   padding: 4px 0 22px;

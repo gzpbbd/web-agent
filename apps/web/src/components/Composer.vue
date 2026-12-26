@@ -7,12 +7,14 @@ import {
   Folder,
   LoaderCircle,
   Paperclip,
+  Shield,
   Square,
   X,
 } from "lucide-vue-next";
 import {
   attachFiles,
   cancelCurrentRun,
+  currentConversation,
   dismissRunError,
   hasDraftContent,
   isBusy,
@@ -23,8 +25,10 @@ import {
   selectedWorkspace,
   sendMessage,
   removeAttachment,
+  setPermissionMode,
   state,
 } from "../stores/chat";
+import type { PermissionMode } from "@web-agent/contracts";
 import type { AttachmentDto } from "@web-agent/contracts";
 
 const draft = ref("");
@@ -51,6 +55,21 @@ const modelTitle = computed(() => {
   if (!model) return "还没有选择模型";
   return `${model.name} · ${model.model} · ${model.baseUrl}`;
 });
+
+/* 权限模式跟随会话；放在输入区而不是头部，和 Codex 的底部模式选择一致。 */
+const permissionMode = computed<PermissionMode>(
+  () => currentConversation.value?.permissionMode ?? "auto",
+);
+
+const permissionTitle = computed(() => {
+  if (!state.currentId) return "发送第一条消息后可以切换权限模式";
+  return "完全访问：不审批；自动审批：安全操作自动、危险命令拒绝；手动审批：非读操作逐次确认";
+});
+
+async function onPermissionChange(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement;
+  await setPermissionMode(select.value as PermissionMode);
+}
 
 const footerSummary = computed(() => {
   const turns = state.messages.filter((message) => message.role === "user").length;
@@ -279,7 +298,6 @@ defineExpose({ focusInput });
 
           <label class="picker" title="选择工作区（切换工作区会开始一个新会话）">
             <Folder :size="13" />
-            <span class="picker-kind">工作区</span>
             <select
               aria-label="选择工作区"
               :value="state.selectedWorkspaceId ?? ''"
@@ -295,9 +313,30 @@ defineExpose({ focusInput });
             <ChevronDown :size="12" class="pick-chevron" />
           </label>
 
+          <label
+            v-if="state.currentId"
+            class="picker permission-picker"
+            :class="`mode-${permissionMode}`"
+            :title="permissionTitle"
+          >
+            <Shield :size="13" />
+            <select
+              aria-label="选择权限模式"
+              :value="permissionMode"
+              :disabled="isBusy"
+              @change="onPermissionChange"
+            >
+              <option value="full-access">完全访问</option>
+              <option value="auto">自动审批</option>
+              <option value="manual">手动审批</option>
+            </select>
+            <ChevronDown :size="12" class="pick-chevron" />
+          </label>
+
+          <span class="toolbar-spacer"></span>
+
           <label class="picker model-picker" :title="modelTitle">
             <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
-            <span class="picker-kind">模型</span>
             <select
               aria-label="选择模型"
               :value="state.selectedModelId ?? ''"
@@ -311,8 +350,6 @@ defineExpose({ focusInput });
             </select>
             <ChevronDown :size="12" class="pick-chevron" />
           </label>
-
-          <span class="toolbar-spacer"></span>
 
           <button
             v-if="state.streaming && state.streaming.runId"
@@ -428,17 +465,17 @@ defineExpose({ focusInput });
   place-items: center;
   width: 30px;
   height: 30px;
-  border: 1px solid #e8e9e0;
-  border-radius: 999px;
-  background: #f5f5f0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--muted);
   transition:
-    border-color 0.14s var(--ease),
+    background 0.14s var(--ease),
     color 0.14s var(--ease);
 }
 
 .attach-button:hover:not(:disabled) {
-  border-color: #d5d8ca;
+  background: rgba(27, 29, 27, 0.055);
   color: var(--ink-soft);
 }
 
@@ -455,7 +492,7 @@ defineExpose({ focusInput });
 
 .composer-wrap {
   width: 100%;
-  max-width: 900px;
+  max-width: 820px;
   margin: 0 auto;
 }
 
@@ -560,56 +597,50 @@ defineExpose({ focusInput });
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
-  min-height: 34px;
+  gap: 2px;
+  min-height: 32px;
 }
 
+/* Codex 风格的无边框 chip：图标 + 当前值 + 下拉箭头，hover 才出现底色。 */
 .picker {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
-  padding: 4px 6px 4px 9px;
-  border: 1px solid #e8e9e0;
-  border-radius: 999px;
-  background: #f5f5f0;
+  padding: 4px 6px 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   cursor: pointer;
   transition:
-    border-color 0.14s var(--ease),
     background 0.14s var(--ease);
 }
 
 .picker:hover {
-  border-color: #d5d8ca;
-  background: #f8f8f4;
+  background: rgba(27, 29, 27, 0.055);
 }
 
 .picker:focus-within {
-  border-color: #b8c4ea;
   box-shadow: 0 0 0 3px rgba(49, 94, 231, 0.07);
 }
 
-.picker-kind {
-  color: var(--faint);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
 .picker select {
-  max-width: 168px;
+  max-width: 180px;
   min-width: 0;
+  /* 让 select 按当前选中项的宽度收缩，而不是按最长 option 撑开（Chrome 123+）。 */
+  field-sizing: content;
   padding: 0 1px;
   border: 0;
   outline: 0;
   appearance: none;
   -webkit-appearance: none;
   background: transparent;
-  color: var(--ink-soft);
+  color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
   line-height: 1.5;
   white-space: nowrap;
@@ -620,7 +651,7 @@ defineExpose({ focusInput });
 
 .picker select:disabled {
   cursor: not-allowed;
-  opacity: 0.7;
+  opacity: 0.55;
 }
 
 .picker select option {
@@ -631,6 +662,17 @@ defineExpose({ focusInput });
 .pick-chevron {
   flex: 0 0 auto;
   color: var(--faint);
+}
+
+/* 权限模式用颜色区分风险等级：完全访问 = 警示色，自动 = 中性，手动 = 强调色。 */
+.permission-picker.mode-full-access,
+.permission-picker.mode-full-access select {
+  color: var(--warn);
+}
+
+.permission-picker.mode-manual,
+.permission-picker.mode-manual select {
+  color: var(--accent-ink);
 }
 
 .model-dot {
@@ -725,7 +767,7 @@ defineExpose({ focusInput });
   }
 
   .picker select {
-    max-width: 120px;
+    max-width: 140px;
   }
 }
 
@@ -734,12 +776,8 @@ defineExpose({ focusInput });
     display: none;
   }
 
-  .picker-kind {
-    display: none;
-  }
-
   .picker select {
-    max-width: 100px;
+    max-width: 110px;
   }
 
   .composer-foot {

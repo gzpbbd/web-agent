@@ -15,7 +15,7 @@
 | `manual` 手动审批 | 直接执行 | 弹窗确认 | 弹窗确认 | 直接拒绝 |
 
 - 模式保存在 `admin_conversations.permission_mode`，创建 run 时快照到 `engine_runs.permission_mode`。
-- 前端在会话头部切换；切换只影响后续 run，不追溯已完成的 run。
+- 前端在输入区底部（工作区旁边）切换；切换只影响后续 run，不追溯已完成的 run。完全访问用警示色、手动审批用强调色区分风险。
 - 危险命令在 auto/manual 下始终拒绝；full-access 是显式选择“无护栏”。
 
 ## 决策流程
@@ -39,7 +39,7 @@ tool call
 - 策略：`apps/engine/src/domain/permissions.ts`（`decidePermission` / `isDangerousCommand` / `classifyToolRisk`）。
 - 执行：`AgentLoop` 在执行非读工具前调用 `permissions.request`；worker 用 `engine_approvals` 落库并轮询。
 - 管理 API：`GET /api/approvals`、`POST /api/approvals/:id/decision`、`PATCH /api/conversations/:id {permissionMode}`。
-- UI：`ChatHeader` 的权限下拉 + `ApprovalDialog` 弹窗（轮询 pending 列表）。
+- UI：`Composer` 底部的权限下拉（按当前会话权限着色）+ `ApprovalDialog` 弹窗（轮询 pending 列表）。
 
 ## 审计
 
