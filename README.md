@@ -232,8 +232,8 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 | `TOOL_OUTPUT_SPILL_CHARS` | `8192` | 工具输出落盘阈值 |
 | `APPROVAL_TIMEOUT_MS` | `300000` | 手动审批等待超时，超时按拒绝处理 |
 | `HTTP_LOG_ENABLED` | `false` | HTTP 请求日志总开关 |
-| `HTTP_LOG_MAX_BODY_CHARS` | `65536` | 请求体/响应体各自截断上限 |
-| `HTTP_LOG_RETENTION_DAYS` | `7` | 日志保留天数（启动时 + 每 6 小时清理） |
+| `HTTP_LOG_MAX_BODY_CHARS` | `5000000` | 请求体/响应体各自截断上限（字符数；按 1M token 上下文折算 ≈ 4M 字符 + 余量，最大 10M） |
+| `HTTP_LOG_RETENTION_DAYS` | `3` | 日志保留天数（启动时 + 每 6 小时分批清理；0 = 不清理） |
 
 provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `apiKeyEnv` 时对应 provider 会被跳过并打印提示。启动时管理端会 seed：Alice / Bob 两个用户 + 每个用户每个可用模型一行 `admin_models`。修改 `.env` 或 `config/providers.json` 后重启管理端即可同步。
 

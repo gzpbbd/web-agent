@@ -50,8 +50,15 @@ export interface HttpLogRecorderOptions {
   enabled: boolean;
   maxBodyChars: number;
   queueLimit?: number;
+  /** Total characters of request/response bodies kept in memory before the oldest entries are dropped. */
+  queueMaxChars?: number;
   flushIntervalMs?: number;
   batchSize?: number;
+}
+
+/** Characters this entry holds in memory while it waits to be flushed. */
+function entryChars(entry: HttpLogEntry): number {
+  return (entry.requestBody?.length ?? 0) + (entry.responseBody?.length ?? 0);
 }
 
 /**
@@ -66,9 +73,11 @@ export class HttpLogRecorder {
   private readonly enabled: boolean;
   private readonly maxBodyChars: number;
   private readonly queueLimit: number;
+  private readonly queueMaxChars: number;
   private readonly flushIntervalMs: number;
   private readonly batchSize: number;
   private readonly queue: HttpLogEntry[] = [];
+  private queuedChars = 0;
   private timer: NodeJS.Timeout | null = null;
   private flushing: Promise<void> | null = null;
   private dropped = 0;
@@ -78,6 +87,9 @@ export class HttpLogRecorder {
     this.enabled = options.enabled;
     this.maxBodyChars = options.maxBodyChars;
     this.queueLimit = options.queueLimit ?? 200;
+    // 200 entries × 10M chars would be ~4GB of strings (UTF-16) on a 2GB server,
+    // so the queue is also bounded by total characters (~48M chars ≈ 48–96MB).
+    this.queueMaxChars = options.queueMaxChars ?? 48_000_000;
     this.flushIntervalMs = options.flushIntervalMs ?? 200;
     this.batchSize = options.batchSize ?? 20;
   }
@@ -96,11 +108,16 @@ export class HttpLogRecorder {
 
   record(entry: HttpLogEntry): void {
     if (!this.enabled) return;
-    if (this.queue.length >= this.queueLimit) {
-      this.queue.shift();
+    this.queue.push(entry);
+    this.queuedChars += entryChars(entry);
+    while (
+      this.queue.length > 1 &&
+      (this.queue.length > this.queueLimit || this.queuedChars > this.queueMaxChars)
+    ) {
+      const oldest = this.queue.shift()!;
+      this.queuedChars -= entryChars(oldest);
       this.dropped += 1;
     }
-    this.queue.push(entry);
     if (this.queue.length >= this.batchSize) {
       void this.flush();
       return;
@@ -130,15 +147,32 @@ export class HttpLogRecorder {
     await this.flush();
   }
 
-  /** Deletes logs older than `retentionDays`; returns the number removed. */
-  async prune(retentionDays: number): Promise<number> {
-    if (!this.enabled || retentionDays <= 0) return 0;
-    const result = await this.options.pool.query(
-      `DELETE FROM infra_http_logs
-       WHERE created_at < now() - ($1::int * interval '1 day')`,
-      [retentionDays],
-    );
-    return result.rowCount ?? 0;
+  /**
+   * Deletes logs older than `retentionDays` in small batches; returns the
+   * number removed. Batched so a large backlog never becomes one long DELETE
+   * (row locks + WAL burst), which matters on a small server. Stops after
+   * `maxBatches` rounds; the next scheduled run continues where it left off.
+   * Runs regardless of `enabled`: turning logging off should not keep old rows.
+   */
+  async prune(retentionDays: number, batchSize = 500, maxBatches = 200): Promise<number> {
+    if (retentionDays <= 0) return 0;
+    let removed = 0;
+    for (let round = 0; round < maxBatches; round += 1) {
+      const result = await this.options.pool.query(
+        `DELETE FROM infra_http_logs
+         WHERE id IN (
+           SELECT id FROM infra_http_logs
+           WHERE created_at < now() - ($1::int * interval '1 day')
+           ORDER BY created_at
+           LIMIT $2
+         )`,
+        [retentionDays, batchSize],
+      );
+      const count = result.rowCount ?? 0;
+      removed += count;
+      if (count < batchSize) break;
+    }
+    return removed;
   }
 
   private async flushQueue(): Promise<void> {
@@ -148,6 +182,7 @@ export class HttpLogRecorder {
     }
     while (this.queue.length > 0) {
       const batch = this.queue.splice(0, 100);
+      this.queuedChars -= batch.reduce((sum, entry) => sum + entryChars(entry), 0);
       try {
         await this.insertBatch(batch);
         this.written += batch.length;
