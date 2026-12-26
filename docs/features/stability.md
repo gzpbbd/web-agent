@@ -48,9 +48,13 @@
 
 ## 4. maxSteps 优雅停止
 
-**问题**：达到 `AGENT_MAX_STEPS` 时直接 `throw`，已生成的回答、usage、工具轨迹全部丢失，run 变 failed。
+**问题**：v1 的 `AGENT_MAX_STEPS` 硬上限在触顶时直接 `throw`，已生成的回答、usage、工具轨迹全部丢失，run 变 failed；而且 Codex / dsh 的主循环根本没有步数上限（它们只受上下文窗口、单步 token 上限、用户中断约束），默认 10/50 步会让复杂任务被误杀。
 
-**实现**：`AgentLoop` 返回 `stopReason: "max_steps"`；worker 把部分回答 + `meta.stopReason` 作为正常 assistant 消息落库，run 状态为 `completed`。前端在消息下方显示“已达到最大推理步数”。
+**实现**：
+
+- 默认**不限制**：`AGENT_MAX_STEPS=0`（默认值）时 `AgentLoop` 的循环条件是 `maxSteps <= 0 || steps < maxSteps`，模型不再调用工具就结束；防跑飞交给上下文压缩、重复调用提醒（3/5/8 次）、停止按钮与租约回收。
+- 仍保留可选的**成本闸门**：`AGENT_MAX_STEPS>0` 时到上限优雅停止——`AgentLoop` 返回 `stopReason: "max_steps"`，worker 把部分回答 + `meta.stopReason` 作为正常 assistant 消息落库，run 状态为 `completed`，前端显示“已达到最大推理步数”。
+- 基准脚本仍可用 `AGENT_MAX_STEPS=1000` 给基准运行设一个宽预算；脚本本身强制 30 分钟时间上限。
 
 ## 5. 工具执行管线
 
@@ -116,7 +120,7 @@ v4 新增的确定性单测（不依赖真实模型）：
 | worker 崩溃后会话卡死 | run 租约 + 心跳 + reaper 标 failed | 不重新入队：工具副作用不能盲目重放 |
 | 一次 429/5xx 就失败 | step 边界重试 + 指数退避 + `Retry-After` | 只重试“零输出”的尝试，避免半截文本重复 |
 | 下一轮看不到上一轮工具调用 | assistant `tool_calls` + `tool` 结果即时入库 | UI 过滤中间步骤；加载时 sanitize 悬空调用 |
-| 达到 maxSteps 丢答案 | 优雅停止 + `meta.stopReason` | 状态用 `completed`，不新增状态枚举 |
+| 达到 maxSteps 丢答案 | 默认不限步数；设了上限则优雅停止 + `meta.stopReason` | 状态用 `completed`，不新增状态枚举 |
 | 工具挂死 / 忽略取消 | `ToolRegistry` 用 `Promise.race` 兜底超时 | 超时是结构化错误，不是进程崩溃 |
 | 工具输出撑爆上下文 | 超过阈值落盘 `engine_tool_outputs`，模型只看头尾 + id | 阈值必须大于 head+tail，避免重复内容 |
 | 串行工具慢 | 只读工具并行，结果按调用顺序回填 | 写文件 / shell / 记忆保持串行 |

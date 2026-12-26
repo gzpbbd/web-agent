@@ -18,7 +18,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 步数上限 | 1000（`AGENT_MAX_STEPS`） |
+| 步数上限 | 默认不限制（`AGENT_MAX_STEPS=0`，同 Codex / dsh）；基准环境可设 `AGENT_MAX_STEPS=1000` 作为宽预算，脚本只强制 30 分钟 |
 | 时间上限 | 30 分钟（脚本超时后 cancel run，记为 `timeout`） |
 | 模型 | GLM-5.4（1M 上下文，`config/providers.json` 中的 `glm` provider） |
 | 权限 | `full-access`（基准在本机临时目录运行，不需要人工审批） |
@@ -83,7 +83,7 @@
 ## 复现
 
 ```powershell
-# 1. 启动 v5 测试栈（或改用默认端口），确保 .env 里 AGENT_MAX_STEPS=1000、HTTP_LOG_ENABLED=true
+# 1. 启动 v5 测试栈（或改用默认端口），确保 .env 里 HTTP_LOG_ENABLED=true；想给基准设步数闸门可加 AGENT_MAX_STEPS=1000
 # 2. 运行基准（真实模型，最长 30 分钟）
 pnpm tsx scripts/benchmark-blog.ts --max-minutes 30
 # 3. 在 UI 里打开会话「Benchmark · 个人博客 …」查看执行轨迹 / LLM 请求体

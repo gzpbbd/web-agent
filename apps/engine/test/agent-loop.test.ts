@@ -168,6 +168,22 @@ test("stops gracefully when the model keeps calling tools beyond maxSteps", asyn
   assert.equal(requests.length, 3);
 });
 
+test("maxSteps = 0 means no step cap: the loop ends when the model stops calling tools", async () => {
+  const call: ModelStreamPart[] = [
+    { type: "tool_call", id: "call_more", name: "echo", arguments: "{\"text\":\"a\"}" },
+    { type: "done" },
+  ];
+  const calls: ModelStreamPart[][] = Array.from({ length: 8 }, () => call);
+  calls.push([{ type: "text_delta", delta: "终于答完了" }, { type: "done" }]);
+  const { provider, requests } = scriptedProvider(calls);
+  const { result } = await run(makeLoop(provider, 0));
+  assert.equal(result.stopReason, undefined);
+  assert.equal(result.steps, 9);
+  assert.equal(result.tools.length, 8);
+  assert.equal(requests.length, 9);
+  assert.match(result.content, /终于答完了/);
+});
+
 test("an aborted signal stops the loop with RunCancelledError", async () => {
   const controller = new AbortController();
   const provider: ModelProvider = {

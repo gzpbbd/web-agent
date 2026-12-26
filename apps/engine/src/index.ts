@@ -128,7 +128,7 @@ console.log(
   `[engine] listening on http://${env.host}:${env.port} · tools=${tools
     .list()
     .map((tool) => tool.name)
-    .join(", ")} · maxSteps=${env.agentMaxSteps} · httpLog=${env.httpLogEnabled ? "on" : "off"}`,
+    .join(", ")} · maxSteps=${env.agentMaxSteps > 0 ? env.agentMaxSteps : "unlimited"} · httpLog=${env.httpLogEnabled ? "on" : "off"}`,
 );
 
 let shuttingDown = false;

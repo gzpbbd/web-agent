@@ -19,7 +19,7 @@
 - **工作区**：`admin_workspaces` 保存名称和本机目录。创建时只填一个**已存在文件夹的绝对路径**（不填名称、不自动建目录）；名称默认取文件夹名，创建后可在左侧工作区行内重命名（悬停/选中时点铅笔，Enter 保存、Esc 取消）。侧栏按工作区分组展示会话。
 - **首页 = 纯输入框新会话入口**：打开或刷新页面后主区域只有居中的输入框（没有大标题、示例卡片，也不自动打开旧会话）；输入框内嵌**工作区**与**模型**下拉。工作区下拉包含 `＋ 新建工作区…`，选模型后每条消息按当前模型配置执行（模型快照存到本次 run 上）。旧会话只从左侧点开。
 - **会话 URL**：`/` 是新会话首页，`/c/<conversationId>` 直达会话。选中/新建会话同步 `history.pushState`，后退/前进由 `popstate` 恢复，链接可分享、可收藏。
-- **真正的 ReAct loop**：`AgentLoop` → 真实模型返回 `tool_calls` → `ToolRegistry` 执行工具 → 工具结果作为 `tool` 消息回填 → 模型下一步继续，直到最终文本或达到 `AGENT_MAX_STEPS`。
+- **真正的 ReAct loop**：`AgentLoop` → 真实模型返回 `tool_calls` → `ToolRegistry` 执行工具 → 工具结果作为 `tool` 消息回填 → 模型下一步继续，直到最终文本。和 Codex / dsh 一样默认**不设步数上限**；`AGENT_MAX_STEPS>0` 时才作为可选的成本闸门（到上限优雅停止）。
 - **四个工作区工具**：
   - `read_file`：带行号读取工作区内文本文件，支持 `start_line` / `limit`
   - `write_file`：创建 / 覆盖 / 追加文件，自动建父目录
@@ -40,7 +40,7 @@
 - **Run 租约与僵尸回收**：`engine_runs.heartbeat_at` / `lease_expires_at`，worker 每 10s 续租；过期的 running run 由 reaper 标 `failed` 并追加 `run.failed`，避免 worker 崩溃后会话永久卡死。
 - **模型 step 边界重试**：结构化 `ModelRequestError`（429/5xx/超时/传输/空响应/上下文超限），指数退避 + jitter + `Retry-After`；半截输出不重试；重试事件 `model.retry` 可观测。
 - **步骤级工具消息落库**：`engine_messages` 支持 `tool` 角色与 `tool_calls`，assistant 步骤与工具结果即时入库，下一轮模型能看到上一轮的工具调用与结果；UI 默认过滤中间步骤。
-- **maxSteps 优雅停止**：到上限不再 throw，保留部分回答 + `meta.stopReason="max_steps"`，run 正常完成。
+- **maxSteps 优雅停止（可选）**：`AGENT_MAX_STEPS` 默认 `0`（不限制）；设为正数时到上限不再 throw，保留部分回答 + `meta.stopReason="max_steps"`，run 正常完成。
 - **工具执行管线**：通用超时（`Promise.race` 兜底）、结构化错误码、`realpath` 符号链接守卫、只读工具并行、超大输出落盘（`engine_tool_outputs` + `read_tool_output`）、重复调用提醒（3/5/8）。
 - **压缩补强**：`CONTEXT_WINDOW_EXCEEDED` 强制压缩重试一次、摘要失败 3 次熔断、工具结果剪枝；system prompt 与摘要/记忆分离以稳定 prefix cache。
 - 详情见 [docs/features/stability.md](docs/features/stability.md)。
@@ -214,7 +214,7 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 | `GATEWAY_PUBLIC_URL` | 空 | 公网部署时网关对外地址 `wss://<域名>/runner`（反向代理终止 TLS）；设备对话框里的 `npx` 命令用它作为 `--server`。留空 = 本地开发 |
 | `DEEPSEEK_API_KEY` | 按需 | `config/providers.json` 里 deepseek 的 `apiKeyEnv`；只写入 `.env` 与 `admin_models` |
 | `GLM_API_KEY` | 按需 | `config/providers.json` 里 glm 的 `apiKeyEnv`（智谱 Coding Plan） |
-| `AGENT_MAX_STEPS` | `10` | ReAct 循环最大步数 |
+| `AGENT_MAX_STEPS` | `0` | ReAct 循环最大步数；`0` = 不限制（与 Codex / dsh 一致），正数是可选成本闸门 |
 | `MODEL_TIMEOUT_MS` | `180000` | 单次模型请求超时支持 |
 | `ENGINE_WORKER_CONCURRENCY` | `1` | 单引擎进程并发 worker 数 |
 | `COMPACT_THRESHOLD_RATIO` | `0.8` | 上下文压缩触发比例 |

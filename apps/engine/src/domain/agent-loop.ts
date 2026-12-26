@@ -109,6 +109,12 @@ export interface AgentLoopResult {
 export interface AgentLoopDeps {
   provider: ModelProvider;
   tools: ToolExecutor;
+  /**
+   * Hard cap on assistant steps per run. 0 (or negative) = no cap — the loop
+   * ends when the model stops calling tools, like Codex / dsh; bound runaway
+   * runs with context compaction, repeat-call reminders, cancellation and
+   * (optionally) this budget for cost-sensitive deployments.
+   */
   maxSteps: number;
   retry?: Partial<AgentLoopRetryOptions>;
   /** Tool results longer than this are spilled and replaced by head + tail. */
@@ -212,7 +218,7 @@ export class AgentLoop {
     const primaryDevice =
       input.devices?.find((device) => device.id === input.primaryDeviceId) ?? input.devices?.[0];
 
-    while (steps < maxSteps) {
+    while (maxSteps <= 0 || steps < maxSteps) {
       steps += 1;
       if (input.signal.aborted) throw new RunCancelledError();
 
@@ -496,6 +502,6 @@ export class AgentLoop {
       }
     }
 
-    return { content, usage, tools: traces, steps, stopReason: "max_steps" };
+    return { content, usage, tools: traces, steps, stopReason: maxSteps > 0 ? "max_steps" : undefined };
   }
 }
