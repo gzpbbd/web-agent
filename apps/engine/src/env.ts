@@ -46,8 +46,10 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => value === "true" || value === "1"),
-  HTTP_LOG_MAX_BODY_CHARS: z.coerce.number().int().min(256).max(1_000_000).default(65_536),
-  HTTP_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).max(365).default(7),
+  // 按 1M token 上下文折算成字符：英文/代码最坏约 4 字符/token → ~4M 字符，留 20% 余量取 5M；
+  // 中文实测约 2.5 字符/token（含 JSON 包装），5M 字符可容纳约 2M token。上限 10M。
+  HTTP_LOG_MAX_BODY_CHARS: z.coerce.number().int().min(256).max(10_000_000).default(5_000_000),
+  HTTP_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).max(365).default(3),
 });
 
 export interface EngineEnv {

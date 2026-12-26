@@ -114,11 +114,17 @@ const app = await buildEngineServer({ env, store, threadService, trace });
 worker.start();
 await app.listen({ host: env.host, port: env.port });
 
-if (env.httpLogEnabled) {
+// 清理与开关无关：关闭日志后历史数据仍按保留天数删除；RETENTION_DAYS=0 表示不清理。
+if (env.httpLogRetentionDays > 0) {
   const prune = () =>
-    httpLog.prune(env.httpLogRetentionDays).catch((error) => {
-      console.error("[engine] http log prune failed:", error);
-    });
+    httpLog
+      .prune(env.httpLogRetentionDays)
+      .then((removed) => {
+        if (removed > 0) console.log(`[engine] http log prune removed ${removed} rows`);
+      })
+      .catch((error) => {
+        console.error("[engine] http log prune failed:", error);
+      });
   void prune();
   const pruneTimer = setInterval(() => void prune(), 6 * 60 * 60 * 1000);
   pruneTimer.unref?.();
