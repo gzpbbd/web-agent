@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import type { MessageDto } from "@web-agent/contracts";
+import type { MessageDto, ToolTrace } from "@web-agent/contracts";
 import { ArrowDown, LoaderCircle, WifiOff } from "lucide-vue-next";
 import Composer from "./Composer.vue";
 import MessageItem from "./MessageItem.vue";
 import PlanPanel from "./PlanPanel.vue";
-import type { DisplayTool } from "./ToolTraceList.vue";
+import type { AssistantStepView, DisplayTool } from "./ToolTraceList.vue";
 import {
   deviceLabel,
   refreshHealth,
@@ -13,6 +13,7 @@ import {
   state,
   toToolTraces,
   type LiveTool,
+  type StreamingStep,
 } from "../stores/chat";
 
 const scrollEl = ref<HTMLElement | null>(null);
@@ -35,27 +36,105 @@ function toDisplayTools(tools: LiveTool[]): DisplayTool[] {
   });
 }
 
-const displayMessages = computed<MessageDto[]>(() => {
-  const list = [...state.messages];
+export type DisplayEntry =
+  | { kind: "user"; key: string; message: MessageDto }
+  | {
+      kind: "assistant";
+      key: string;
+      /** Final message of the turn (usage / meta / stopReason); synthetic while live. */
+      message: MessageDto;
+      steps: AssistantStepView[];
+      live: boolean;
+    };
+
+function liveSteps(steps: StreamingStep[]): AssistantStepView[] {
+  return steps.map((step) => ({ text: step.text, tools: toDisplayTools(step.tools) }));
+}
+
+/** Tool traces by callId; step meta wins, the run's final message meta is the fallback (older rows). */
+function collectTraces(messages: MessageDto[]): Map<string, ToolTrace> {
+  const map = new Map<string, ToolTrace>();
+  for (const message of messages) {
+    for (const trace of message.meta?.tools ?? []) map.set(trace.callId, trace);
+  }
+  return map;
+}
+
+function stepView(message: MessageDto, traces: Map<string, ToolTrace>): AssistantStepView {
+  const tools: DisplayTool[] = (message.toolCalls ?? []).map((call) => {
+    const trace = message.meta?.tools?.find((item) => item.callId === call.id) ?? traces.get(call.id);
+    return {
+      callId: call.id,
+      name: call.name,
+      arguments: trace?.arguments ?? call.arguments,
+      ok: trace?.ok ?? true,
+      resultPreview: trace?.resultPreview,
+      durationMs: trace?.durationMs,
+      running: false,
+      deviceName: deviceLabel(trace?.deviceId),
+    };
+  });
+  return { text: message.content ?? "", tools };
+}
+
+/**
+ * The transcript is a sequence of user messages and assistant turns. A turn
+ * groups consecutive assistant rows of one run in ordinal order: every step
+ * keeps its own narration + tool calls, so the UI reads text → tools → text …
+ * exactly like the agent produced it.
+ */
+const displayEntries = computed<DisplayEntry[]>(() => {
+  const messages = state.messages;
+  const traces = collectTraces(messages);
+  const entries: DisplayEntry[] = [];
+  let turn: MessageDto[] = [];
+  const flushTurn = (): void => {
+    if (turn.length === 0) return;
+    entries.push({
+      kind: "assistant",
+      key: `assistant-${turn[0]!.id}`,
+      message: turn[turn.length - 1]!,
+      steps: turn.map((message) => stepView(message, traces)),
+      live: false,
+    });
+    turn = [];
+  };
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      turn.push(message);
+      continue;
+    }
+    flushTurn();
+    if (message.role === "user") entries.push({ kind: "user", key: message.id, message });
+  }
+  flushTurn();
+
   const streaming = state.streaming;
   if (streaming) {
-    list.push({
-      id: "__streaming__",
-      ordinal: 0,
-      role: "assistant",
-      content: streaming.text,
-      runId: streaming.runId,
-      createdAt: new Date(streaming.startedAt).toISOString(),
-      usage: null,
-      meta: { model: selectedModel.value?.name },
+    entries.push({
+      kind: "assistant",
+      key: "__streaming__",
+      message: {
+        id: "__streaming__",
+        ordinal: 0,
+        role: "assistant",
+        content: "",
+        runId: streaming.runId,
+        createdAt: new Date(streaming.startedAt).toISOString(),
+        usage: null,
+        meta: { model: selectedModel.value?.name },
+      },
+      steps: liveSteps(streaming.steps),
+      live: true,
     });
   }
-  return list;
+  return entries;
 });
 
-const liveTools = computed<DisplayTool[]>(() =>
-  state.streaming ? toDisplayTools(state.streaming.tools) : [],
-);
+const streamingProgress = computed(() => {
+  const steps = state.streaming?.steps ?? [];
+  return steps.reduce((total, step) => total + step.text.length + step.tools.length, 0);
+});
 
 // 首页 = 纯输入框的新会话入口：不显示大标题、示例卡片，也不自动打开旧会话。
 const showHome = computed(
@@ -103,9 +182,8 @@ function onScroll(): void {
 watch(
   () => [
     state.currentId,
-    displayMessages.value.length,
-    state.streaming?.text.length ?? 0,
-    state.streaming?.tools.length ?? 0,
+    displayEntries.value.length,
+    streamingProgress.value,
     state.streaming?.runId ?? "",
     state.messagesLoading,
   ],
@@ -153,7 +231,7 @@ onMounted(() => {
         </Transition>
 
         <div
-          v-if="state.messagesLoading && displayMessages.length === 0"
+          v-if="state.messagesLoading && displayEntries.length === 0"
           class="loading-state"
           role="status"
         >
@@ -163,11 +241,11 @@ onMounted(() => {
 
         <div v-else class="message-list">
           <MessageItem
-            v-for="message in displayMessages"
-            :key="message.id"
-            :message="message"
-            :live="message.id === '__streaming__' && Boolean(state.streaming)"
-            :live-tools="message.id === '__streaming__' ? liveTools : undefined"
+            v-for="entry in displayEntries"
+            :key="entry.key"
+            :message="entry.message"
+            :steps="entry.kind === 'assistant' ? entry.steps : undefined"
+            :live="entry.kind === 'assistant' && entry.live"
             :model-label="selectedModel?.name"
           />
         </div>
@@ -175,7 +253,7 @@ onMounted(() => {
 
       <Transition name="fade">
         <button
-          v-if="!stickToBottom && displayMessages.length > 0"
+          v-if="!stickToBottom && displayEntries.length > 0"
           class="jump-button"
           type="button"
           aria-label="回到底部"

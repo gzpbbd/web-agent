@@ -144,6 +144,15 @@ function textOf(frames: SseFrame[]): string {
     .join("");
 }
 
+/** Text streamed after the last tool result: the final answer of the run (deltas include step narration too). */
+function finalStepText(frames: SseFrame[]): string {
+  let lastTool = -1;
+  frames.forEach((frame, index) => {
+    if (frame.event.type === "tool.finished") lastTool = index;
+  });
+  return textOf(frames.slice(lastTool + 1));
+}
+
 function assertIds(frames: SseFrame[]): void {
   const ids = frames.map((frame) => Number(frame.id));
   assert.ok(ids.every((id) => Number.isSafeInteger(id) && id > 0), "SSE ids must be numeric");
@@ -356,12 +365,28 @@ async function main(): Promise<void> {
       "GET",
       `/api/conversations/${conversation.id}/messages`,
     );
-    assert.equal(history1.messages.length, 2);
     assert.equal(history1.messages[0]!.role, "user");
     assert.equal(history1.messages[0]!.content, prompt1);
-    const assistant1 = history1.messages[1]!;
+    // Transcript = user + one row per assistant step (narration + tool calls) + final answer.
+    const stepRows1 = history1.messages.filter((message) => message.role === "assistant" && message.toolCalls?.length);
+    assert.ok(stepRows1.length >= 1, "assistant step rows with tool calls should be kept in the transcript");
+    assert.equal(
+      history1.messages.filter((message) => message.role === "tool").length,
+      0,
+      "raw tool result rows stay out of the transcript",
+    );
+    assert.equal(history1.messages.length, 1 + stepRows1.length + 1, "user + steps + final answer");
+    const ordinals1 = history1.messages.map((message) => message.ordinal);
+    assert.deepEqual(ordinals1, [...ordinals1].sort((a, b) => a - b), "transcript is in ordinal order");
+    assert.ok(
+      stepRows1.every((row) => (row.meta?.tools?.length ?? 0) === row.toolCalls!.length),
+      "each step carries its own tool traces",
+    );
+    const assistant1 = history1.messages[history1.messages.length - 1]!;
     assert.equal(assistant1.role, "assistant");
-    assert.equal(assistant1.content, answer1);
+    // The final assistant message carries only the last step's text; earlier steps' narration
+    // lives on their step rows (and is part of the streamed deltas).
+    assert.equal(assistant1.content, finalStepText(frames1));
     assert.ok((assistant1.usage?.totalTokens ?? 0) > 0, "usage should be recorded");
     assert.ok((assistant1.meta?.steps ?? 0) >= 2, "ReAct loop should use at least 2 model steps");
     assert.ok(
@@ -458,7 +483,12 @@ async function main(): Promise<void> {
       "GET",
       `/api/conversations/${conversation.id}/messages`,
     );
-    assert.equal(history2.messages.length, 4);
+    assert.equal(history2.messages.filter((message) => message.role === "user").length, 2);
+    assert.equal(
+      history2.messages.filter((message) => message.role === "assistant" && !message.toolCalls).length,
+      2,
+      "two final answers, one per run",
+    );
     ok(
       "REAL ReAct loop: search_files + run_shell",
       `${finished2.map((event) => event.name).join(" → ")}`,

@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Check, Copy, GitFork, ListTree, LoaderCircle, Paperclip } from "lucide-vue-next";
-import type { MessageDto, ToolTrace } from "@web-agent/contracts";
+import type { MessageDto } from "@web-agent/contracts";
 import BrandMark from "./BrandMark.vue";
 import MarkdownContent from "./MarkdownContent.vue";
-import ToolTraceList, { type DisplayTool } from "./ToolTraceList.vue";
+import ToolTraceList, { type AssistantStepView } from "./ToolTraceList.vue";
 import { copyText } from "../lib/markdown";
-import { deviceLabel, forkCurrent, isBusy, openTrace, state } from "../stores/chat";
+import { forkCurrent, isBusy, openTrace, state } from "../stores/chat";
 
 const props = defineProps<{
   message: MessageDto;
+  /** Ordered steps of an assistant turn: text → tools → text → tools … */
+  steps?: AssistantStepView[];
   live?: boolean;
-  liveTools?: DisplayTool[];
   modelLabel?: string;
 }>();
 
@@ -46,23 +47,37 @@ const isUserTextOnly = computed(() => props.message.role === "user" && userParts
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
-const tools = computed<DisplayTool[]>(() => {
-  if (props.live && props.liveTools) return props.liveTools;
-  const traces: ToolTrace[] = props.message.meta?.tools ?? [];
-  return traces.map((trace) => ({
-    ...trace,
-    running: false,
-    deviceName: deviceLabel(trace.deviceId),
-  }));
-});
+const steps = computed<AssistantStepView[]>(() => props.steps ?? []);
+
+const hasSteps = computed(() =>
+  steps.value.some((step) => step.text.trim().length > 0 || step.tools.length > 0),
+);
 
 const showThinking = computed(
-  () => Boolean(props.live) && !props.message.content && tools.value.length === 0,
+  () => Boolean(props.live) && !hasSteps.value,
 );
 
-const thinkingLabel = computed(() =>
-  tools.value.length > 0 ? "正在处理工具结果…" : "正在思考…",
-);
+/** While live: after tools finished and before the next step's text arrives. */
+const waitingAfterTools = computed(() => {
+  if (!props.live) return false;
+  const last = steps.value[steps.value.length - 1];
+  return Boolean(last && last.tools.length > 0 && last.tools.every((tool) => !tool.running));
+});
+
+const thinkingLabel = computed(() => {
+  const last = steps.value[steps.value.length - 1];
+  return last && last.tools.some((tool) => tool.running)
+    ? "正在处理工具结果…"
+    : "正在思考…";
+});
+
+/** Cursor only on the latest text block. */
+const lastTextIndex = computed(() => {
+  for (let index = steps.value.length - 1; index >= 0; index -= 1) {
+    if (steps.value[index]!.text.trim().length > 0) return index;
+  }
+  return -1;
+});
 
 const modelText = computed(() => props.message.meta?.model ?? props.modelLabel ?? "");
 
@@ -152,16 +167,14 @@ function openRunTrace(runId: string | null | undefined): void {
           <BrandMark :size="22" />
         </div>
         <div class="assistant-main">
-          <ToolTraceList v-if="tools.length" :tools="tools" />
+          <template v-for="(step, index) in steps" :key="index">
+            <div v-if="step.text.trim()" class="assistant-content">
+              <MarkdownContent :source="step.text" :streaming="Boolean(live) && index === lastTextIndex" />
+            </div>
+            <ToolTraceList v-if="step.tools.length" :tools="step.tools" />
+          </template>
 
-          <div v-if="message.content" class="assistant-content">
-            <MarkdownContent :source="message.content" :streaming="live" />
-          </div>
-          <div v-else-if="showThinking" class="thinking-row" role="status">
-            <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span>{{ thinkingLabel }}</span>
-          </div>
-          <div v-else-if="live && tools.length" class="thinking-row" role="status">
+          <div v-if="showThinking || waitingAfterTools" class="thinking-row" role="status">
             <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
             <span>{{ thinkingLabel }}</span>
           </div>
@@ -308,6 +321,11 @@ function openRunTrace(runId: string | null | undefined): void {
 
 .assistant-content {
   color: var(--ink);
+}
+
+/* 步骤之间：工具卡片之后的新一段文字留出间距，读起来是「说完 → 调工具 → 再说」。 */
+.tools + .assistant-content {
+  margin-top: 14px;
 }
 
 .thinking-row {

@@ -37,10 +37,19 @@ export interface LiveTool {
   deviceId?: string;
 }
 
-export interface StreamingState {
-  runId: string | null;
+/**
+ * One assistant step in flight: the narration streamed so far and the tool
+ * calls requested in that step. Steps are appended in event order, so the
+ * live view reads text → tools → text → tools … like the persisted transcript.
+ */
+export interface StreamingStep {
   text: string;
   tools: LiveTool[];
+}
+
+export interface StreamingState {
+  runId: string | null;
+  steps: StreamingStep[];
   startedAt: number;
 }
 
@@ -471,57 +480,96 @@ function handleRunEvent(event: RunEvent, generation: number): void {
 
   switch (event.type) {
     case "run.started":
-      state.reconnecting = false;
-      break;
     case "message.delta":
-      streaming.text += event.delta;
       state.reconnecting = false;
       break;
+    case "run.completed":
+    case "run.failed":
+    case "run.cancelled":
+      void finalizeRun(event, generation);
+      return;
+  }
+  applyStreamEvent(streaming.steps, event);
+}
+
+/**
+ * Applies one streaming event to the ordered step list (mutates `steps`).
+ * Text deltas continue the current step while it has no tool calls; a tool
+ * started joins the current step when it has no tools yet or still has a
+ * running call (parallel read-only batch), otherwise it opens the next step.
+ */
+export function applyStreamEvent(steps: StreamingStep[], event: RunEvent): void {
+  switch (event.type) {
+    case "message.delta": {
+      const last = steps[steps.length - 1];
+      if (last && last.tools.length === 0) last.text += event.delta;
+      else steps.push({ text: event.delta, tools: [] });
+      break;
+    }
     case "tool.started": {
-      const existing = streaming.tools.find((tool) => tool.callId === event.callId);
+      const existing = findLiveTool(steps, event.callId);
       if (existing) {
         existing.name = event.name;
         existing.arguments = event.arguments;
         existing.status = "running";
+        break;
+      }
+      const tool: LiveTool = {
+        callId: event.callId,
+        name: event.name,
+        arguments: event.arguments,
+        status: "running",
+        deviceId: event.deviceId,
+      };
+      const last = steps[steps.length - 1];
+      if (last && (last.tools.length === 0 || last.tools.some((item) => item.status === "running"))) {
+        last.tools.push(tool);
       } else {
-        streaming.tools.push({
-          callId: event.callId,
-          name: event.name,
-          arguments: event.arguments,
-          status: "running",
-          deviceId: event.deviceId,
-        });
+        steps.push({ text: "", tools: [tool] });
       }
       break;
     }
     case "tool.finished": {
-      const existing = streaming.tools.find((tool) => tool.callId === event.callId);
+      const existing = findLiveTool(steps, event.callId);
       if (existing) {
         existing.status = "done";
         existing.ok = event.ok;
         existing.resultPreview = event.resultPreview;
         existing.durationMs = event.durationMs;
         if (event.deviceId) existing.deviceId = event.deviceId;
-      } else {
-        streaming.tools.push({
-          callId: event.callId,
-          name: event.name,
-          arguments: undefined,
-          status: "done",
-          ok: event.ok,
-          resultPreview: event.resultPreview,
-          durationMs: event.durationMs,
-          deviceId: event.deviceId,
-        });
+        break;
       }
+      const tool: LiveTool = {
+        callId: event.callId,
+        name: event.name,
+        arguments: undefined,
+        status: "done",
+        ok: event.ok,
+        resultPreview: event.resultPreview,
+        durationMs: event.durationMs,
+        deviceId: event.deviceId,
+      };
+      const last = steps[steps.length - 1];
+      if (last) last.tools.push(tool);
+      else steps.push({ text: "", tools: [tool] });
       break;
     }
-    case "run.completed":
-    case "run.failed":
-    case "run.cancelled":
-      void finalizeRun(event, generation);
+    default:
       break;
   }
+}
+
+function findLiveTool(steps: StreamingStep[], callId: string): LiveTool | undefined {
+  for (const step of steps) {
+    const found = step.tools.find((tool) => tool.callId === callId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** All live tools across steps (for the local fallback message when a refresh fails). */
+function streamingTools(steps: StreamingStep[]): LiveTool[] {
+  return steps.flatMap((step) => step.tools);
 }
 
 async function finalizeRun(
@@ -550,18 +598,19 @@ async function finalizeRun(
   } catch (error) {
     if (state.currentId === conversationId) {
       // Keep the streamed answer visible even if the refresh fails.
-      if (draft && draft.text.trim()) {
+      const draftText = draft ? draft.steps.map((step) => step.text).join("") : "";
+      if (draft && draftText.trim()) {
         state.messages.push({
           id: `local_assistant_${Date.now()}`,
           ordinal: 0,
           role: "assistant",
-          content: draft.text,
+          content: draftText,
           runId: event.runId,
           createdAt: new Date().toISOString(),
           usage: null,
           meta: {
             model: selectedModel.value?.name,
-            tools: toToolTraces(draft.tools),
+            tools: toToolTraces(streamingTools(draft.steps)),
             interrupted: event.type !== "run.completed",
           },
         });
@@ -634,8 +683,7 @@ export async function selectConversation(
     if (data.activeRun) {
       state.streaming = {
         runId: data.activeRun.id,
-        text: "",
-        tools: [],
+        steps: [],
         startedAt: Date.now(),
       };
       openRunStream(id, data.activeRun.id);
@@ -1064,7 +1112,7 @@ export async function sendMessage(rawText: string): Promise<boolean> {
     meta: null,
   });
   state.pendingAttachments = [];
-  state.streaming = { runId: null, text: "", tools: [], startedAt: Date.now() };
+  state.streaming = { runId: null, steps: [], startedAt: Date.now() };
   state.reconnecting = false;
   void attachmentsForMessage;
 

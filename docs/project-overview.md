@@ -37,7 +37,7 @@ Vue 3 前端（5173）
 2. engine 事务写入 `engine_runs(queued)` + user 消息；部分唯一索引保证一个会话只有一个活动 run。
 3. worker `FOR UPDATE SKIP LOCKED` 领取 run，写入租约（`lease_expires_at`），开始心跳。
 4. 加载历史 + 记忆，必要时压缩；构造 system prompt（稳定）+ 上下文消息（摘要/记忆）+ 历史。
-5. 模型流式返回 → `message.delta` 合批落库 → 工具调用先落 assistant 步骤，再执行并落 tool 结果。
+5. 模型流式返回 → `message.delta` 合批落库 → 工具调用先把该步的「叙述文本 + tool_calls」落成 assistant 步骤行，再执行工具并落 tool 结果，最后把该步的 traces 写回步骤行的 `meta.tools`；UI 按 ordinal 把每步渲染成「文字 → 工具卡片」。
 6. 最终 assistant 消息 + `completed` + `run.completed` 同一事务提交；SSE 用 `engine_events.id` 支持断点续传。
 7. 终态时 `model_config.apiKey` 置空；失败/取消由租约回收或 finalize 路径处理。
 

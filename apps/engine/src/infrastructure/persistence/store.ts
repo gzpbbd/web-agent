@@ -14,6 +14,7 @@ import type {
   ThreadMessagesDto,
   TodoItem,
   TokenUsage,
+  ToolTrace,
   WorkspaceSnapshot,
 } from "@web-agent/contracts";
 import type { DbClient, DbPool } from "@web-agent/database";
@@ -636,7 +637,9 @@ export class EngineStore {
     const thread = await this.getThread(threadId);
     if (!thread) return null;
     const [messages, activeRun] = await Promise.all([
-      this.listMessages(threadId),
+      // The transcript keeps assistant steps (text + tool calls) in ordinal
+      // order so the UI can render text → tools → text → tools … in sequence.
+      this.listMessages(threadId, { includeAssistantSteps: true }),
       this.findActiveRun(threadId),
     ]);
     return {
@@ -658,38 +661,49 @@ export class EngineStore {
 
   async listMessages(
     threadId: string,
-    options: { includeToolSteps?: boolean } = {},
+    options: { includeToolSteps?: boolean; includeAssistantSteps?: boolean } = {},
   ): Promise<MessageDto[]> {
     const includeToolSteps = options.includeToolSteps ?? false;
+    const includeAssistantSteps = options.includeAssistantSteps ?? false;
+    const filter = includeToolSteps
+      ? ""
+      : includeAssistantSteps
+        ? "AND role <> 'tool'"
+        : "AND (role = 'user' OR (role = 'assistant' AND tool_calls IS NULL))";
     const result = await this.pool.query<MessageRow>(
       `SELECT id, ordinal, role, content, run_id, tool_calls, tool_call_id, name,
               usage, meta, created_at
        FROM engine_messages
        WHERE thread_id = $1
-         ${
-           includeToolSteps
-             ? ""
-             : "AND (role = 'user' OR (role = 'assistant' AND tool_calls IS NULL))"
-         }
+         ${filter}
        ORDER BY ordinal ASC`,
       [threadId],
     );
     return result.rows.map(toMessageDto);
   }
 
-  /** Persists an intermediate assistant step that requested tool calls. */
+  /** Persists an intermediate assistant step: its narration text + tool calls. */
   async saveAssistantStep(input: {
     threadId: string;
     runId: string;
+    text: string;
     toolCalls: Array<{ id: string; name: string; arguments: string }>;
   }): Promise<string> {
     const id = randomUUID();
     await this.pool.query(
       `INSERT INTO engine_messages (id, thread_id, role, content, run_id, tool_calls)
-       VALUES ($1, $2, 'assistant', '', $3, $4::jsonb)`,
-      [id, input.threadId, input.runId, JSON.stringify(input.toolCalls)],
+       VALUES ($1, $2, 'assistant', $3, $4, $5::jsonb)`,
+      [id, input.threadId, input.text, input.runId, JSON.stringify(input.toolCalls)],
     );
     return id;
+  }
+
+  /** Attaches the step's tool traces to its message so each step is self-contained. */
+  async saveAssistantStepTraces(stepId: string, tools: ToolTrace[]): Promise<void> {
+    await this.pool.query(
+      `UPDATE engine_messages SET meta = jsonb_build_object('tools', $2::jsonb) WHERE id = $1`,
+      [stepId, JSON.stringify(tools)],
+    );
   }
 
   /** Persists one tool result, linked to its tool_call id. */

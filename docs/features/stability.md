@@ -43,7 +43,20 @@
 - `engine_messages.role` 增加 `tool`；新增 `tool_calls jsonb` / `tool_call_id` / `name`。
 - `AgentLoop` 在执行工具前先持久化 assistant 步骤（带 `tool_calls`），每个工具结果执行后立刻持久化为 `tool` 消息。
 - 工具结果按调用顺序回填；即使取消/失败，也会为剩余 `tool_call` 补齐错误结果，避免悬空调用。
-- UI 的 `listThreadMessages` 默认过滤 `tool` 行和带 `tool_calls` 的中间 assistant 步骤，只显示 user + 最终回答；工具卡片仍来自 `meta.tools`。
+- 构造模型历史时 `sanitizeHistory()` 会丢弃“没有对应结果的 tool_call”和孤儿 tool 结果，防止崩溃后下一轮请求被 provider 拒绝。
+
+## 3b. 按 step 顺序保存与展示（v5 修复）
+
+**问题**：v4 的步骤行只存了 `tool_calls`（`content` 恒为空），每步的叙述文本只在 `message.delta` 事件里流过、最后被拼进最终回答。结果 UI（以及下一轮的模型历史）只能看到「所有工具卡片 + 一大段所有步骤的文字」——思考过程全部堆在工具调用之后，看不出每一步说了什么、调了什么。Codex 把每个 `ResponseItem` 按序写入 rollout，dsh 也按 `step` 追加事件，都不存在这个问题。
+
+**实现**：
+
+- **每步自包含**：`saveAssistantStep({ text, toolCalls })` 把该步的叙述写进 `engine_messages.content`；该步工具执行完后 `saveAssistantStepTraces(stepId, tools)` 把 `ToolTrace[]` 写进这条步骤消息的 `meta.tools`。行的 `ordinal`（bigserial）就是顺序：step1 → 它的 tool 行 → step2 → … → 最终回答。
+- **最终回答只存最后一步**：`AgentLoopResult.content` 改为最后一步的文本（不再累加所有步骤），避免下一轮模型历史里重复叙述。
+- **下一步的模型历史**：`conversation.push({ role: "assistant", content: stepText, toolCalls })` —— 模型能看到自己上一步的叙述 + 工具调用（OpenAI 格式允许 assistant 消息同时有 content 与 tool_calls）。
+- **`/messages` 返回步骤**：`listThreadMessages` 使用 `listMessages(threadId, { includeAssistantSteps: true })` —— 返回 user + 所有 assistant 步骤（文本 + `toolCalls`）按 ordinal 排序，仍然过滤 `tool` 原始结果行；`includeToolSteps: true`（压缩、轨迹、模型历史）继续返回全部。
+- **前端按序渲染**：`ChatView` 把连续的同 run assistant 消息合成一个「轮次」，每个步骤渲染为 `文字 → 该步工具卡片`；流式期间 `StreamingState.steps` 按事件到达顺序追加（`message.delta` 续写当前步骤，`tool.started` 在当前步骤没有工具或还有运行中的工具时并入，否则开新步骤），结束后用持久化消息替换。
+- **旧数据**：v5 之前的历史里步骤行 `content` 为空、最终消息是拼接文本，UI 退化为「工具卡片 + 文本」，不会出错。
 - 构造模型历史时 `sanitizeHistory()` 会丢弃“没有对应结果的 tool_call”和孤儿 tool 结果，防止崩溃后下一轮请求被 provider 拒绝。
 
 ## 4. maxSteps 优雅停止

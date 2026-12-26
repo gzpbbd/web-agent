@@ -351,12 +351,14 @@ export class RunWorker {
       };
 
       const persistence: AgentLoopPersistence = {
-        saveAssistantStep: ({ toolCalls }) =>
+        saveAssistantStep: ({ text, toolCalls }) =>
           store.saveAssistantStep({
             threadId: thread.id,
             runId: run.id,
+            text,
             toolCalls,
           }),
+        saveStepTraces: ({ stepId, tools }) => store.saveAssistantStepTraces(stepId, tools),
         saveToolResult: ({ toolCallId, name, content }) =>
           store.saveToolResult({
             threadId: thread.id,

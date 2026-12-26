@@ -164,7 +164,8 @@ try {
   assert.match(forkedAll.conversation.title, /分叉/);
   const allMessages = await api<ThreadMessagesDto>("GET", `/api/conversations/${forkedAll.conversation.id}/messages`);
   // /messages hides tool steps; compare against the visible subset of the trace.
-  const visible = trace.messages.filter((message) => message.role === "user" || (message.role === "assistant" && !message.toolCalls));
+  // /messages keeps assistant steps (text + tool calls) but drops raw tool rows.
+  const visible = trace.messages.filter((message) => message.role !== "tool");
   assert.equal(allMessages.messages.length, visible.length);
   // Tool steps were copied too: the fork trace must contain them.
   const forkTrace = await api<ConversationTraceDto>("GET", `/api/conversations/${forkedAll.conversation.id}/trace`);

@@ -49,8 +49,15 @@ export type AgentLoopEvent =
  * tool calls/results.
  */
 export interface AgentLoopPersistence {
-  /** Persist an intermediate assistant step that requested tools. */
-  saveAssistantStep(input: { toolCalls: ModelToolCall[] }): Promise<string>;
+  /**
+   * Persist an intermediate assistant step (its narration + tool calls) and
+   * return the step's message id. Steps are written in run order so the
+   * transcript can be replayed as text → tools → text → tools …, like Codex
+   * stores ResponseItems in sequence.
+   */
+  saveAssistantStep(input: { text: string; toolCalls: ModelToolCall[] }): Promise<string>;
+  /** Attach the step's tool traces (ok / preview / duration) to the step row. */
+  saveStepTraces(input: { stepId: string; tools: ToolTrace[] }): Promise<void>;
   /** Persist one tool result linked to its tool_call id. */
   saveToolResult(input: {
     toolCallId: string;
@@ -97,7 +104,11 @@ export interface AgentLoopInput {
 }
 
 export interface AgentLoopResult {
-  /** Everything the assistant said across all steps of this run. */
+  /**
+   * Final answer text — the last step's text only. Narration from earlier
+   * steps is kept on each step row (`saveAssistantStep`) so the transcript and
+   * the next turn's model history keep the original step order.
+   */
   content: string;
   usage: ModelUsage;
   tools: ToolTrace[];
@@ -210,7 +221,9 @@ export class AgentLoop {
     const retry: AgentLoopRetryOptions = { ...DEFAULT_RETRY, ...this.deps.retry };
     const spillChars = this.deps.toolOutputSpillChars ?? DEFAULT_SPILL_CHARS;
     const conversation: ModelMessage[] = [...input.messages];
-    let content = "";
+    // Text of the latest step. Earlier steps' narration is persisted with their
+    // step rows (and sent back to the model as that step's assistant content).
+    let finalText = "";
     const usage: ModelUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     const traces: ToolTrace[] = [];
     const repeatCounts = new Map<string, number>();
@@ -232,7 +245,6 @@ export class AgentLoop {
         stepText = "";
         pendingCalls = [];
         const usageBeforeAttempt = copyUsage(usage);
-        const contentBeforeAttempt = content.length;
         try {
           const stream = provider.stream({
             messages: conversation,
@@ -245,7 +257,6 @@ export class AgentLoop {
             switch (part.type) {
               case "text_delta":
                 stepText += part.delta;
-                content += part.delta;
                 await input.emit({ type: "message.delta", delta: part.delta });
                 break;
               case "tool_call":
@@ -277,7 +288,6 @@ export class AgentLoop {
           if (stepText.length > 0 || pendingCalls.length > 0) throw error;
 
           // Restore accumulators modified by the failed attempt.
-          content = content.slice(0, contentBeforeAttempt);
           usage.promptTokens = usageBeforeAttempt.promptTokens;
           usage.completionTokens = usageBeforeAttempt.completionTokens;
           usage.totalTokens = usageBeforeAttempt.totalTokens;
@@ -301,18 +311,20 @@ export class AgentLoop {
 
       if (input.signal.aborted) throw new RunCancelledError();
 
+      finalText = stepText;
       if (pendingCalls.length === 0) {
-        return { content, usage, tools: traces, steps };
+        return { content: finalText, usage, tools: traces, steps };
       }
 
       // Persist the assistant step before executing tools so a crash leaves a
       // complete tool_call/tool_result pairing (or a visibly incomplete one).
+      let stepId: string | null = null;
       if (input.persistence) {
-        await input.persistence.saveAssistantStep({ toolCalls: pendingCalls });
+        stepId = await input.persistence.saveAssistantStep({ text: stepText, toolCalls: pendingCalls });
       }
       conversation.push({
         role: "assistant",
-        content: "",
+        content: stepText,
         toolCalls: pendingCalls,
       });
 
@@ -497,11 +509,18 @@ export class AgentLoop {
 
       if (input.signal.aborted) throw new RunCancelledError();
 
+      if (input.persistence && stepId) {
+        await input.persistence.saveStepTraces({
+          stepId,
+          tools: traces.slice(traces.length - executions.length),
+        });
+      }
+
       if (repeatReminder) {
         conversation.push({ role: "user", content: repeatReminder });
       }
     }
 
-    return { content, usage, tools: traces, steps, stopReason: maxSteps > 0 ? "max_steps" : undefined };
+    return { content: finalText, usage, tools: traces, steps, stopReason: maxSteps > 0 ? "max_steps" : undefined };
   }
 }

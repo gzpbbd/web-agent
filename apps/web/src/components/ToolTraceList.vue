@@ -13,6 +13,12 @@ export interface DisplayTool {
   deviceName?: string;
 }
 
+/** One assistant step in the transcript: its narration, then its tool cards. */
+export interface AssistantStepView {
+  text: string;
+  tools: DisplayTool[];
+}
+
 defineProps<{ tools: DisplayTool[] }>();
 
 function formatArguments(value: unknown): string {

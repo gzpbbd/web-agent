@@ -38,10 +38,11 @@ test("spills oversized output and persists a trimmed tool result", async () => {
     spills: [] as Array<{ toolName: string; content: string }>,
   };
   const persistence: AgentLoopPersistence = {
-    saveAssistantStep: async ({ toolCalls }) => {
-      persisted.steps.push(toolCalls);
+    saveAssistantStep: async ({ text, toolCalls }) => {
+      persisted.steps.push({ text, toolCalls });
       return "step-1";
     },
+    saveStepTraces: async () => undefined,
     saveToolResult: async (input) => {
       persisted.results.push(input);
     },

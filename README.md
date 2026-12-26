@@ -39,7 +39,7 @@
 
 - **Run 租约与僵尸回收**：`engine_runs.heartbeat_at` / `lease_expires_at`，worker 每 10s 续租；过期的 running run 由 reaper 标 `failed` 并追加 `run.failed`，避免 worker 崩溃后会话永久卡死。
 - **模型 step 边界重试**：结构化 `ModelRequestError`（429/5xx/超时/传输/空响应/上下文超限），指数退避 + jitter + `Retry-After`；半截输出不重试；重试事件 `model.retry` 可观测。
-- **步骤级工具消息落库**：`engine_messages` 支持 `tool` 角色与 `tool_calls`，assistant 步骤与工具结果即时入库，下一轮模型能看到上一轮的工具调用与结果；UI 默认过滤中间步骤。
+- **步骤级工具消息落库**：`engine_messages` 支持 `tool` 角色与 `tool_calls`，assistant 步骤与工具结果即时入库；v5 起每个步骤的叙述文本与 `meta.tools` 都存在该步骤行上，`/messages` 按 ordinal 返回步骤，UI 以「文字 → 工具卡片 → 文字 → 工具卡片 …」的顺序还原执行过程。
 - **maxSteps 优雅停止（可选）**：`AGENT_MAX_STEPS` 默认 `0`（不限制）；设为正数时到上限不再 throw，保留部分回答 + `meta.stopReason="max_steps"`，run 正常完成。
 - **工具执行管线**：通用超时（`Promise.race` 兜底）、结构化错误码、`realpath` 符号链接守卫、只读工具并行、超大输出落盘（`engine_tool_outputs` + `read_tool_output`）、重复调用提醒（3/5/8）。
 - **压缩补强**：`CONTEXT_WINDOW_EXCEEDED` 强制压缩重试一次、摘要失败 3 次熔断、工具结果剪枝；system prompt 与摘要/记忆分离以稳定 prefix cache。
@@ -293,7 +293,7 @@ pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 
   - SSE `Last-Event-ID` 重放、EventSource 无自定义 header 时用 `?userId=` 鉴权、用户隔离、apiKey 不出现在响应中
   - 流式事件合并生效：每个 run 只落 1–2 条 `message.delta`（合并前是每个 token 一条）
   - 终态 run 的 `model_config.apiKey` 已置空，`baseUrl` / `model` 保留（psql 验证）
-  - 步骤级消息落库：`engine_messages` 出现 assistant `tool_calls` + `tool` 结果，UI 仍只显示 user / 最终回答（psql 验证）
+  - 步骤级消息落库：`engine_messages` 出现 assistant 步骤（叙述文本 + `tool_calls` + `meta.tools`）与 `tool` 结果；`/messages` 按 ordinal 返回步骤，前端按「文字 → 工具 → 文字」渲染
   - 超大输出落盘：10006 字符完整保存到 `engine_tool_outputs`，模型侧收到 5214 字符（头+尾+id），`read_tool_output` 成功读回（psql + API 验证）
   - 僵尸 run 回收：插入租约过期的 running run，reaper 自动标 `failed` 并追加 `run.failed` 事件（psql 验证）
   - 手动审批：manual 模式下 `write_file` 创建 pending 审批，批准后文件落盘、run 完成（API 验证）
