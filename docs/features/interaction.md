@@ -96,6 +96,12 @@ ask_user(question, options?)
 
 ![附件 chips 与发送](../screenshots/attachment-upload.png)
 
+## 计划面板（todo_write）的实时更新
+
+`todo_write` 每次成功都会写 `engine_threads.plan` 并追加一条 `plan.updated { todos }` 事件（与工具事件同一 SSE 流），前端 `state.plan` 收到即更新：
+运行中计划面板**吸顶**成一行摘要（`计划 3/6 · ◐ 当前步骤`，点开看完整列表），run 结束后恢复为对话顶部的完整列表（完成的条目划线）。
+这样用户不用滚动到对话开头、也不用等 run 结束就能看到 agent 的路线和进度。轨迹抽屉的「步骤」里同样能看到每次 `plan.updated`。
+
 ## 后台进程（background shell）
 
 `run_shell` 前台最长 120 秒，安装依赖 / 启动开发服务器不够用：

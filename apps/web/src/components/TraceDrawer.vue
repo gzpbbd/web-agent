@@ -52,7 +52,7 @@ const stepCount = computed(() => {
 
 interface StepRow {
   key: string;
-  kind: "tool" | "approval" | "subagent" | "compaction" | "run";
+  kind: "tool" | "approval" | "subagent" | "compaction" | "plan" | "run";
   title: string;
   detail?: string;
   status?: "running" | "ok" | "failed";
@@ -103,6 +103,18 @@ const steps = computed<StepRow[]>(() => {
           status: "ok",
         });
         break;
+      case "plan.updated": {
+        const done = event.todos.filter((item) => item.status === "completed").length;
+        rows.push({
+          key: `plan-${rows.length}`,
+          kind: "plan",
+          title: `更新计划 · ${done}/${event.todos.length} 完成`,
+          detail: event.todos
+            .map((item) => `${item.status === "completed" ? "[x]" : item.status === "in_progress" ? "[~]" : "[ ]"} ${item.content}`)
+            .join("\n"),
+        });
+        break;
+      }
       case "tool.started": {
         const row: StepRow = {
           key: event.callId,
@@ -686,6 +698,11 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
 .kind-subagent .step-kind {
   background: var(--accent-soft);
   color: var(--accent-ink);
+}
+
+.kind-plan .step-kind {
+  background: #e6f1ea;
+  color: var(--ok);
 }
 
 .kind-approval .step-kind {

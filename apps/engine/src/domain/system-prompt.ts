@@ -73,6 +73,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     "## 环境",
     `- 当前工作区目录：${input.workspacePath}`,
     `- 当前平台：${input.platform}`,
+    ...(input.platform === "win32"
+      ? [
+          "- Windows 上 run_shell 由 cmd.exe 执行（不是 bash）：没有 tail / head / grep / ls / cat 等 Unix 命令；可用 findstr / more / type / dir，或 `powershell -NoProfile -Command \"...\"`。",
+        ]
+      : []),
     "- 只能操作当前工作区内的路径；工作区外的读写会被拒绝。",
     ...devices,
     "",

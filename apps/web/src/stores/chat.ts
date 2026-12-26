@@ -483,6 +483,10 @@ function handleRunEvent(event: RunEvent, generation: number): void {
     case "message.delta":
       state.reconnecting = false;
       break;
+    case "plan.updated":
+      // todo_write 的实时更新：让计划面板跟着 agent 走，而不是等 run 结束。
+      state.plan = event.todos;
+      break;
     case "run.completed":
     case "run.failed":
     case "run.cancelled":

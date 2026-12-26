@@ -6,12 +6,17 @@ import { buildTodoTools } from "../src/infrastructure/tools/todo.ts";
 
 function fakeStore() {
   const saved: TodoItem[][] = [];
+  const events: Array<{ runId: string; type: string; todos?: TodoItem[] }> = [];
   const store = {
     async updateThreadPlan(_threadId: string, todos: TodoItem[]) {
       saved.push(todos);
     },
+    async appendEvent(runId: string, event: { type: string; todos?: TodoItem[] }) {
+      events.push({ runId, ...event });
+      return events.length;
+    },
   } as unknown as EngineStore;
-  return { store, saved };
+  return { store, saved, events };
 }
 
 const ctx = {
@@ -23,7 +28,7 @@ const ctx = {
 };
 
 test("todo_write validates and persists the plan", async () => {
-  const { store, saved } = fakeStore();
+  const { store, saved, events } = fakeStore();
   const [todo] = buildTodoTools(store);
   const result = await todo!.execute(
     {
@@ -39,6 +44,10 @@ test("todo_write validates and persists the plan", async () => {
   assert.match(result.content, /3 项/);
   assert.equal(saved.length, 1);
   assert.equal(saved[0]!.length, 3);
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.type, "plan.updated");
+  assert.equal(events[0]!.runId, "r");
+  assert.equal(events[0]!.todos!.length, 3);
 });
 
 test("todo_write rejects invalid status", async () => {

@@ -31,7 +31,7 @@
 | `save_memory` | 记忆 | 保存工作区长期记忆（去重） |
 | `search_memories` | 记忆 | 关键词检索长期记忆 |
 | `read_tool_output` | 读 | 读取因过长而落盘的工具输出 |
-| `todo_write` | 计划 | 维护当前任务的计划/待办清单 |
+| `todo_write` | 计划 | 维护当前任务的计划/待办清单；写 `engine_threads.plan` 并推 `plan.updated` 事件（UI 实时吸顶显示进度与当前步骤） |
 
 风险分级（决定是否需要审批，见 [[features/permissions.md|权限与审批]]）：`read_file` / `glob` / `grep` / `search_files` / `read_tool_output` / `search_memories` 为 **read**；
 `todo_write` / `ask_user` / 四个子智能体工具为 **plan**（任何模式直接放行）；`run_shell` 为 **shell**；其余（含 `read_process` / `kill_process` / `save_memory`）为 **write**。

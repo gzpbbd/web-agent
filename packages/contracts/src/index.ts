@@ -458,6 +458,7 @@ export type RunEvent =
       label: string;
       task: string;
     }
+  | { type: "plan.updated"; runId: string; todos: TodoItem[] }
   | { type: "message.delta"; runId: string; delta: string }
   | {
       type: "tool.started";

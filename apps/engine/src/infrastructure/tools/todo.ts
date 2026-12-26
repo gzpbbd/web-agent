@@ -72,6 +72,8 @@ export function buildTodoTools(store: EngineStore): ToolDefinition[] {
           todos.push({ content, status });
         }
         await store.updateThreadPlan(ctx.threadId, todos);
+        // Live update for the UI: the plan panel follows the agent while it works.
+        await store.appendEvent(ctx.runId, { type: "plan.updated", todos });
         const completed = todos.filter((item) => item.status === "completed").length;
         const inProgress = todos.filter((item) => item.status === "in_progress").length;
         return {
