@@ -2,13 +2,20 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import Fastify from "fastify";
 import multipart from "@fastify/multipart";
 import {
+  changePasswordSchema,
   createConversationSchema,
   createDeviceSchema,
+  createModelSchema,
   createWorkspaceSchema,
   forkConversationSchema,
   approvalDecisionSchema,
   enrollDeviceSchema,
+  loginRequestSchema,
+  registerRequestSchema,
+  requestEmailCodeSchema,
+  resetPasswordSchema,
   sendMessageSchema,
+  updateModelSchema,
   updateWorkspaceSchema,
   updateConversationSchema,
   type ErrorBody,
@@ -20,6 +27,7 @@ import {
 } from "@web-agent/contracts";
 import type { ChatService } from "../application/chat-service.ts";
 import { sanitizeFilename } from "../application/chat-service.ts";
+import type { AuthService } from "../application/auth-service.ts";
 import type { AdminEnv } from "../env.ts";
 import { AppError, EngineApiError, EngineUnavailableError } from "../domain/errors.ts";
 import type { EngineClient } from "../infrastructure/engine-client.ts";
@@ -31,6 +39,7 @@ export interface AdminHttpDeps {
   store: AdminStore;
   chats: ChatService;
   engine: EngineClient;
+  auth: AuthService;
 }
 
 function headerValue(value: string | string[] | undefined): string | undefined {
@@ -38,12 +47,30 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return value ?? undefined;
 }
 
-async function currentUser(
-  chats: ChatService,
-  request: FastifyRequest,
-): Promise<UserDto> {
-  const userId = headerValue(request.headers["x-user-id"]) ?? "usr_alice";
-  return chats.requireUser(userId);
+export const SESSION_COOKIE = "wa_session";
+
+/** Reads one cookie value from the raw Cookie header. */
+export function cookieValue(request: FastifyRequest, name: string): string | null {
+  const raw = headerValue(request.headers.cookie);
+  if (!raw) return null;
+  for (const part of raw.split(";")) {
+    const index = part.indexOf("=");
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(index + 1).trim());
+      } catch {
+        return part.slice(index + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+function sessionCookie(token: string, maxAgeSeconds: number, secure: boolean): string {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${
+    secure ? "; Secure" : ""
+  }`;
 }
 
 /** Pipes an upstream SSE body to the browser with backpressure + abort. */
@@ -95,8 +122,27 @@ async function pipeSse(
  * streamed through unchanged.
  */
 export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInstance> {
-  const { env, store, chats, engine } = deps;
+  const { env, store, chats, engine, auth } = deps;
   const app = Fastify({ logger: { level: "warn" } });
+
+  /**
+   * 登录态：优先读 HttpOnly 会话 cookie；ADMIN_ALLOW_HEADER_AUTH 打开时兼容
+   * x-user-id 头（脚本 / 自动化测试用；公网部署建议在 .env 里关掉）。
+   */
+  const currentUser = async (request: FastifyRequest): Promise<UserDto> => {
+    const viaSession = await auth.sessionUser(cookieValue(request, SESSION_COOKIE));
+    if (viaSession) return viaSession;
+    if (env.allowHeaderAuth) {
+      const userId = headerValue(request.headers["x-user-id"]);
+      if (userId) return chats.requireUser(userId);
+    }
+    throw new AppError(401, "UNAUTHENTICATED", "请先登录");
+  };
+
+  const setSession = (reply: FastifyReply, grant: { token: string; expiresAt: Date }): void => {
+    const maxAge = Math.max(0, Math.floor((grant.expiresAt.getTime() - Date.now()) / 1000));
+    reply.header("set-cookie", sessionCookie(grant.token, maxAge, env.cookieSecure));
+  };
   await app.register(multipart, {
     limits: { fileSize: 20 * 1024 * 1024, files: 10, fields: 2 },
   });
@@ -139,12 +185,91 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     return { status: "ok", engine: (await engine.health()) ? "up" : "down" };
   });
 
+  /* ------------------------------ auth v6 ---------------------------- */
+
+  app.post("/api/auth/register/code", async (request) => {
+    const input = parseInput(requestEmailCodeSchema, request.body);
+    return auth.requestRegisterCode(input.email);
+  });
+
+  app.post("/api/auth/register", async (request, reply) => {
+    const input = parseInput(registerRequestSchema, request.body);
+    const grant = await auth.register(input);
+    setSession(reply, grant);
+    return reply.code(201).send({ user: grant.user });
+  });
+
+  app.post("/api/auth/login", async (request, reply) => {
+    const input = parseInput(loginRequestSchema, request.body);
+    const grant = await auth.login(input);
+    setSession(reply, grant);
+    return { user: grant.user };
+  });
+
+  app.post("/api/auth/logout", async (request, reply) => {
+    await auth.logout(cookieValue(request, SESSION_COOKIE));
+    reply.header("set-cookie", sessionCookie("", 0, env.cookieSecure));
+    return { ok: true };
+  });
+
+  app.get("/api/auth/me", async (request) => {
+    const user = await currentUser(request);
+    return { user };
+  });
+
+  app.post("/api/auth/password/code", async (request) => {
+    const input = parseInput(requestEmailCodeSchema, request.body);
+    return auth.requestResetCode(input.email);
+  });
+
+  app.post("/api/auth/password/reset", async (request) => {
+    const input = parseInput(resetPasswordSchema, request.body);
+    await auth.resetPassword(input);
+    return { ok: true };
+  });
+
+  app.post("/api/auth/password/change", async (request) => {
+    const user = await currentUser(request);
+    const input = parseInput(changePasswordSchema, request.body);
+    await auth.changePassword(user.id, input);
+    // 改密后所有会话都失效（含当前），前端会回到登录页。
+    return { ok: true };
+  });
+
+  /* --------------------------- models v6 ----------------------------- */
+
+  app.get("/api/models", async (request) => {
+    const user = await currentUser(request);
+    return { models: await chats.listUserModels(user.id) };
+  });
+
+  app.post("/api/models", async (request, reply) => {
+    const user = await currentUser(request);
+    const input = parseInput(createModelSchema, request.body);
+    return reply.code(201).send({ model: await chats.createUserModel(user.id, input) });
+  });
+
+  app.patch("/api/models/:modelId", async (request) => {
+    const user = await currentUser(request);
+    const { modelId } = request.params as { modelId: string };
+    const input = parseInput(updateModelSchema, request.body);
+    return { model: await chats.updateUserModel(user.id, modelId, input) };
+  });
+
+  app.delete("/api/models/:modelId", async (request) => {
+    const user = await currentUser(request);
+    const { modelId } = request.params as { modelId: string };
+    await chats.deleteUserModel(user.id, modelId);
+    return { deleted: true };
+  });
+
   app.get("/api/bootstrap", async (request) => {
-    return chats.bootstrap(headerValue(request.headers["x-user-id"]));
+    const user = await currentUser(request);
+    return chats.bootstrap(user.id);
   });
 
   app.get("/api/http-logs", async (request): Promise<HttpLogsResponse> => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const query = request.query as Record<string, string | string[] | undefined>;
     const runId = headerValue(query.runId);
     const rawLimit = Number(headerValue(query.limit) ?? 50);
@@ -159,14 +284,14 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   });
 
   app.post("/api/workspaces", async (request, reply) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const input = parseInput(createWorkspaceSchema, request.body);
     const workspace = await chats.createWorkspace(user.id, input);
     return reply.code(201).send({ workspace });
   });
 
   app.patch("/api/workspaces/:workspaceId", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { workspaceId } = request.params as { workspaceId: string };
     const input = parseInput(updateWorkspaceSchema, request.body);
     return { workspace: await chats.renameWorkspace(user.id, workspaceId, input.name) };
@@ -175,52 +300,52 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   /* ------------------------------ devices --------------------------- */
 
   app.get("/api/devices", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     return { devices: await chats.listDevices(user.id) };
   });
 
   app.post("/api/devices", async (request, reply) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const input = parseInput(createDeviceSchema, { ...(request.body as object), userId: user.id });
     return reply.code(201).send(await chats.createDevice(user.id, input.name));
   });
 
   /** 重新签发 Runner 凭证：对话框关闭后仍能拿回启动命令。 */
   app.post("/api/devices/:deviceId/token", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { deviceId } = request.params as { deviceId: string };
     return chats.deviceToken(user.id, deviceId);
   });
 
   app.delete("/api/devices/:deviceId", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { deviceId } = request.params as { deviceId: string };
     return { device: await chats.revokeDevice(user.id, deviceId) };
   });
 
   /** 把某个工作区所在的设备挂到会话里，Agent 之后可以在该设备上执行工具。 */
   app.get("/api/conversations/:conversationId/devices", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     return { devices: await chats.listThreadDevices(user.id, conversationId) };
   });
 
   app.post("/api/conversations/:conversationId/devices", async (request, reply) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     const input = parseInput(enrollDeviceSchema, request.body);
     return reply.code(201).send(await chats.enrollDevice(user.id, conversationId, input.workspaceId));
   });
 
   app.post("/api/conversations", async (request, reply) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const input = parseInput(createConversationSchema, request.body);
     const conversation = await chats.createConversation(user.id, input);
     return reply.code(201).send({ conversation });
   });
 
   app.patch("/api/conversations/:conversationId", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     const input = parseInput(updateConversationSchema, request.body);
     return {
@@ -230,13 +355,13 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
 
   /** 执行轨迹：运行、消息（含工具步骤）、事件、LLM 请求体、子智能体。 */
   app.get("/api/conversations/:conversationId/subagents/:childThreadId/trace", async (request): Promise<ConversationTraceDto> => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId, childThreadId } = request.params as { conversationId: string; childThreadId: string };
     return chats.subagentTrace(user.id, conversationId, childThreadId);
   });
 
   app.get("/api/conversations/:conversationId/trace", async (request): Promise<ConversationTraceDto> => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     const query = request.query as Record<string, string | string[] | undefined>;
     return chats.conversationTrace(user.id, conversationId, headerValue(query.runId));
@@ -244,20 +369,20 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
 
   /** 会话分叉：复制到某个消息为止的历史到新会话。 */
   app.post("/api/conversations/:conversationId/fork", async (request, reply) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     const input = parseInput(forkConversationSchema, request.body);
     return reply.code(201).send({ conversation: await chats.forkConversation(user.id, conversationId, input) });
   });
 
   app.get("/api/conversations/:conversationId/attachments", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     return { attachments: await chats.listAttachments(user.id, conversationId) };
   });
 
   app.delete("/api/conversations/:conversationId/attachments/:attachmentId", async (request, reply) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId, attachmentId } = request.params as { conversationId: string; attachmentId: string };
     await chats.removeAttachment(user.id, conversationId, attachmentId);
     return reply.code(204).send();
@@ -265,7 +390,7 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
 
   /** multipart 上传（字段名 file，可多个）；文件写入工作区 .web-agent/uploads/<会话>/。 */
   app.post("/api/conversations/:conversationId/attachments", async (request, reply) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     const files: Array<{ filename: string; mimeType: string | null; data: Buffer }> = [];
     for await (const part of request.files()) {
@@ -287,12 +412,12 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   });
 
   app.get("/api/approvals", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     return { approvals: await chats.listPendingApprovals(user.id) };
   });
 
   app.post("/api/approvals/:approvalId/decision", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { approvalId } = request.params as { approvalId: string };
     const input = parseInput(approvalDecisionSchema, request.body);
     return {
@@ -306,13 +431,13 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   });
 
   app.get("/api/conversations/:conversationId/messages", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     return chats.getMessages(user.id, conversationId);
   });
 
   app.post("/api/conversations/:conversationId/runs", async (request) => {
-    const user = await currentUser(chats, request);
+    const user = await currentUser(request);
     const { conversationId } = request.params as { conversationId: string };
     const input = parseInput(sendMessageSchema, request.body);
     return chats.sendMessage(
@@ -324,6 +449,22 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     );
   });
 
+  /** 删除会话（admin 索引 + 引擎线程）。 */
+  app.delete("/api/conversations/:conversationId", async (request) => {
+    const user = await currentUser(request);
+    const { conversationId } = request.params as { conversationId: string };
+    await chats.deleteConversation(user.id, conversationId);
+    return { deleted: true };
+  });
+
+  /** 重新生成：丢掉最后一轮的回答，用同一条用户消息再跑一次。 */
+  app.post("/api/conversations/:conversationId/retry", async (request, reply) => {
+    const user = await currentUser(request);
+    const { conversationId } = request.params as { conversationId: string };
+    const body = (request.body ?? {}) as { modelId?: string };
+    return reply.code(202).send(await chats.retryRun(user.id, conversationId, body.modelId));
+  });
+
   app.get(
     "/api/conversations/:conversationId/runs/:runId/events",
     async (request, reply) => {
@@ -331,15 +472,15 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
         conversationId: string;
         runId: string;
       };
-      // The browser uses EventSource here, which cannot set x-user-id. Prefer
-      // the normal header (curl/tests) and fall back to the query param the
-      // frontend appends to the events URL.
+      // EventSource 同源请求会自动带 cookie；脚本/测试仍可用 x-user-id 或 ?userId=。
       const query = request.query as Record<string, string | string[] | undefined>;
-      const userId =
-        headerValue(request.headers["x-user-id"]) ??
-        headerValue(query.userId) ??
-        "usr_alice";
-      const user = await chats.requireUser(userId);
+      const cookieUser = await auth.sessionUser(cookieValue(request, SESSION_COOKIE));
+      const headerUserId =
+        headerValue(request.headers["x-user-id"]) ?? headerValue(query.userId);
+      const user =
+        cookieUser ??
+        (env.allowHeaderAuth && headerUserId ? await chats.requireUser(headerUserId) : null);
+      if (!user) throw new AppError(401, "UNAUTHENTICATED", "请先登录");
       const lastEventId = headerValue(request.headers["last-event-id"]);
       const controller = new AbortController();
       const onClose = () => controller.abort();
@@ -369,7 +510,7 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   app.post(
     "/api/conversations/:conversationId/runs/:runId/cancel",
     async (request) => {
-      const user = await currentUser(chats, request);
+      const user = await currentUser(request);
       const { conversationId, runId } = request.params as {
         conversationId: string;
         runId: string;

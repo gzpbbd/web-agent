@@ -979,6 +979,61 @@ export class EngineStore {
     return result.rows[0] ? toRunRecord(result.rows[0]) : null;
   }
 
+  /**
+   * 重新生成最后一轮：删掉最近一次 run 的 assistant 步骤 / tool 结果 / 最终回答
+   * （保留用户消息），把旧 run 删除（事件跟着级联），再建一个新的 queued run。
+   * 线程忙（有排队/运行中的 run）时由唯一索引兜底抛 ThreadBusyError。
+   */
+  async retryLastRun(
+    threadId: string,
+    modelConfig: EngineModelConfig,
+    permissionMode: PermissionMode,
+  ): Promise<RunRecord | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const thread = await client.query<{ id: string }>(
+        "SELECT id FROM engine_threads WHERE id = $1 FOR UPDATE",
+        [threadId],
+      );
+      if ((thread.rowCount ?? 0) === 0) throw new ThreadNotFoundError();
+      const last = await client.query<{ id: string }>(
+        `SELECT id FROM engine_runs WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        [threadId],
+      );
+      const previousRunId = last.rows[0]?.id ?? null;
+      if (previousRunId) {
+        await client.query(
+          `DELETE FROM engine_messages
+           WHERE thread_id = $1 AND run_id = $2 AND role <> 'user'`,
+          [threadId, previousRunId],
+        );
+        await client.query("DELETE FROM engine_runs WHERE id = $1", [previousRunId]);
+      } else {
+        // 没有历史 run 就退化成普通「重跑」：保留消息，直接新建 run。
+      }
+      const runId = randomUUID();
+      const inserted = await client.query<RunRow>(
+        `INSERT INTO engine_runs (id, thread_id, status, model_config, permission_mode)
+         VALUES ($1, $2, 'queued', $3::jsonb, $4)
+         RETURNING *`,
+        [runId, threadId, JSON.stringify(modelConfig), permissionMode],
+      );
+      await client.query("UPDATE engine_threads SET updated_at = now() WHERE id = $1", [threadId]);
+      await client.query("COMMIT");
+      return toRunRecord(inserted.rows[0]!);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      const { code, constraint } = pgError(error);
+      if (code === "23505" && constraint === "engine_runs_one_active_per_thread") {
+        throw new ThreadBusyError();
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /** Atomically claims the oldest queued run for this engine process. */
   async claimNextRun(leaseSeconds: number): Promise<RunRecord | null> {
     const result = await this.pool.query<RunRow>(

@@ -10,8 +10,36 @@ CREATE TABLE IF NOT EXISTS admin_users (
     id            text PRIMARY KEY,
     username      text NOT NULL UNIQUE,
     display_name  text NOT NULL,
+    email         text,
+    password_hash text,
+    email_verified_at timestamptz,
     created_at    timestamptz NOT NULL DEFAULT now()
 );
+
+-- 登录会话：id = sha256(cookie 里的 token)。
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    id           text PRIMARY KEY,
+    user_id      text NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    last_seen_at timestamptz NOT NULL DEFAULT now(),
+    expires_at   timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS admin_sessions_user_idx ON admin_sessions (user_id);
+CREATE INDEX IF NOT EXISTS admin_sessions_expires_idx ON admin_sessions (expires_at);
+
+-- 邮箱验证码：注册 / 重置密码。
+CREATE TABLE IF NOT EXISTS admin_email_codes (
+    id          bigserial PRIMARY KEY,
+    email       text NOT NULL,
+    purpose     text NOT NULL CHECK (purpose IN ('register', 'reset')),
+    code_hash   text NOT NULL,
+    attempts    integer NOT NULL DEFAULT 0,
+    expires_at  timestamptz NOT NULL,
+    consumed_at timestamptz,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS admin_email_codes_lookup_idx
+    ON admin_email_codes (email, purpose, created_at DESC);
 
 -- 用户配置的模型。base_url + api_key + model 直接按 OpenAI 官方格式调用。
 -- 第一版 key 只存本地表，不返回给浏览器。

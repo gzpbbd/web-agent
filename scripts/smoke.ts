@@ -231,10 +231,10 @@ async function main(): Promise<void> {
   const boot = await alice.json<BootstrapDto>("GET", "/api/bootstrap");
   assert.equal(boot.user.id, ALICE);
   assert.equal(boot.user.username, "alice");
-  assert.equal(boot.users.length, 2, "expected exactly two seeded users");
   assert.deepEqual(
     boot.users.map((user: UserDto) => user.username).sort(),
-    ["alice", "bob"],
+    ["alice"],
+    "bootstrap only exposes the signed-in account",
   );
   const aliceModel = boot.models.find((model) => model.model === "deepseek-flash");
   assert.ok(aliceModel, "Alice should have a deepseek-flash model config");
@@ -248,11 +248,12 @@ async function main(): Promise<void> {
   assert.ok(glmModel.contextWindow >= 32_000, "GLM model should expose its context window");
   assert.equal("apiKey" in glmModel, false, "model API must never leak apiKey");
   const rawBoot = await (await alice.request("GET", "/api/bootstrap")).text();
-  assert.equal(rawBoot.includes("apiKey"), false, "bootstrap JSON must not contain apiKey");
+  assert.equal(rawBoot.includes('"apiKey"'), false, "bootstrap JSON must not contain an apiKey field");
+  assert.match(aliceModel.apiKeyHint ?? "", /…/, "apiKeyHint must stay masked");
   assert.equal(rawBoot.includes("DEEPSEEK_API_KEY"), false);
   assert.equal(rawBoot.includes("GLM_API_KEY"), false);
   ok(
-    "two seeded users + provider catalog models (apiKey hidden)",
+    "signed-in account + provider catalog models (apiKey hidden)",
     boot.models.map((model) => `${model.model} / ${model.name}`).join(" | "),
   );
 

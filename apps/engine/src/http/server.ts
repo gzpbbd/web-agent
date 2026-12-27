@@ -9,6 +9,8 @@ import {
   createDeviceSchema,
   forkConversationSchema,
   mountDeviceSchema,
+  modelConfigSchema,
+  permissionModeSchema,
   userIdQuerySchema,
   type RunDto,
   type ForkThreadDto,
@@ -37,6 +39,11 @@ export interface EngineHttpDeps {
 
 const forkThreadSchema = forkConversationSchema.extend({
   newThreadId: z.string().uuid(),
+});
+
+const retryRunSchema = z.object({
+  model: modelConfigSchema,
+  permissionMode: permissionModeSchema.default("auto"),
 });
 
 function sleep(ms: number): Promise<void> {
@@ -296,6 +303,24 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
       }
       if (error instanceof AttachmentNotAvailableError) {
         throw new HttpError(400, "ATTACHMENT_NOT_AVAILABLE", error.message);
+      }
+      throw error;
+    }
+  });
+
+  /** 重新生成最后一轮：删掉上一轮回答（保留用户消息）并用给定模型重跑。 */
+  app.post("/v1/threads/:threadId/retry", async (request, reply) => {
+    const { threadId } = request.params as { threadId: string };
+    const parsed = parseInput(retryRunSchema, request.body);
+    try {
+      const run = await threadService.retryRun(threadId, parsed.model, parsed.permissionMode);
+      return reply.code(202).send({ run: asRunDto(run) });
+    } catch (error) {
+      if (error instanceof ThreadBusyError) {
+        throw new HttpError(409, "THREAD_BUSY", "当前会话正在回复中，请等待完成或先停止");
+      }
+      if (error instanceof ThreadNotFoundError) {
+        throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
       }
       throw error;
     }

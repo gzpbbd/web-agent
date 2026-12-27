@@ -26,6 +26,71 @@ export const createDeviceSchema = z.object({
   name: z.string().trim().min(1, "请输入设备名称").max(40, "设备名称过长"),
 });
 
+/* --------------------------- v6: accounts -------------------------- */
+
+export const emailSchema = z.string().trim().toLowerCase().email("邮箱格式不正确").max(200);
+export const usernameSchema = z
+  .string()
+  .trim()
+  .min(3, "用户名至少 3 个字符")
+  .max(24, "用户名最多 24 个字符")
+  .regex(/^[a-zA-Z0-9_]+$/, "用户名只能包含字母、数字和下划线");
+export const newPasswordSchema = z.string().min(8, "密码至少 8 位").max(200, "密码过长");
+export const emailCodeSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, "验证码是 6 位数字");
+
+export const requestEmailCodeSchema = z.object({ email: emailSchema });
+export const registerRequestSchema = z.object({
+  username: usernameSchema,
+  email: emailSchema,
+  code: emailCodeSchema,
+  password: newPasswordSchema,
+});
+export const loginRequestSchema = z.object({
+  /** 用户名或邮箱，都可以。 */
+  account: z.string().trim().min(1, "请输入用户名或邮箱").max(200),
+  password: z.string().min(1, "请输入密码").max(200),
+});
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, "请输入当前密码").max(200),
+  newPassword: newPasswordSchema,
+});
+export const resetPasswordSchema = z.object({
+  email: emailSchema,
+  code: emailCodeSchema,
+  newPassword: newPasswordSchema,
+});
+
+/* --------------------------- v6: models ---------------------------- */
+
+export const createModelSchema = z.object({
+  name: z.string().trim().min(1, "请输入名称").max(60),
+  baseUrl: z.string().trim().url("Base URL 必须是合法地址（如 https://api.deepseek.com）").max(300),
+  model: z.string().trim().min(1, "请输入模型 ID").max(120),
+  apiKey: z.string().trim().min(1, "请输入 API Key").max(600),
+  contextWindow: z.coerce.number().int().min(1000).max(20_000_000).default(128_000),
+});
+export const updateModelSchema = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  baseUrl: z.string().trim().url().max(300).optional(),
+  model: z.string().trim().min(1).max(120).optional(),
+  /** 留空表示不修改已保存的 key。 */
+  apiKey: z.string().trim().max(600).optional(),
+  contextWindow: z.coerce.number().int().min(1000).max(20_000_000).optional(),
+});
+export const renameConversationSchema = z.object({
+  title: z.string().trim().min(1, "标题不能为空").max(200, "标题最多 200 个字符"),
+});
+
+export type RegisterRequest = z.infer<typeof registerRequestSchema>;
+export type LoginRequest = z.infer<typeof loginRequestSchema>;
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+export type CreateModelInput = z.infer<typeof createModelSchema>;
+export type UpdateModelInput = z.infer<typeof updateModelSchema>;
+
 export const userIdQuerySchema = z.object({ userId: z.string().min(1) });
 
 export const updateWorkspaceSchema = z.object({
@@ -150,6 +215,8 @@ export interface UserDto {
   id: string;
   username: string;
   displayName: string;
+  email: string | null;
+  emailVerified: boolean;
   createdAt: string;
 }
 
@@ -159,8 +226,21 @@ export interface ModelDto {
   baseUrl: string;
   model: string;
   contextWindow: number;
+  /** 打码后的 API Key（如 sk-…abcd），用于设置页回显；永远不返回明文。 */
+  apiKeyHint: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 邮箱验证码已发送（dev 模式没有 SMTP 时把验证码带回给前端方便本地使用）。 */
+export interface EmailCodeSentDto {
+  ok: true;
+  expiresInSeconds: number;
+  devCode?: string;
+}
+
+export interface AuthMeDto {
+  user: UserDto;
 }
 
 export interface WorkspaceDto {

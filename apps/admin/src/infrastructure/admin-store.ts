@@ -10,6 +10,7 @@ import type {
   WorkspaceDto,
 } from "@web-agent/contracts";
 import type { DbPool } from "@web-agent/database";
+import { maskApiKey } from "../domain/password.ts";
 
 export interface ConversationRecord extends ConversationDto {
   userId: string;
@@ -20,7 +21,14 @@ interface UserRow {
   id: string;
   username: string;
   display_name: string;
+  email: string | null;
+  password_hash: string | null;
+  email_verified_at: Date | null;
   created_at: Date;
+}
+
+export interface UserAuthRecord extends UserDto {
+  passwordHash: string | null;
 }
 
 interface ModelRow {
@@ -69,6 +77,8 @@ function toUserDto(row: UserRow): UserDto {
     id: row.id,
     username: row.username,
     displayName: row.display_name,
+    email: row.email ?? null,
+    emailVerified: Boolean(row.email_verified_at),
     createdAt: iso(row.created_at),
   };
 }
@@ -80,6 +90,7 @@ function toModelDto(row: ModelRow): ModelDto {
     baseUrl: row.base_url,
     model: row.model,
     contextWindow: row.context_window,
+    apiKeyHint: maskApiKey(row.api_key),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -225,14 +236,170 @@ export class AdminStore {
     id: string;
     username: string;
     displayName: string;
+    email: string;
+    passwordHash: string;
   }): Promise<void> {
     await this.pool.query(
-      `INSERT INTO admin_users (id, username, display_name)
-       VALUES ($1, $2, $3)
+      `INSERT INTO admin_users (id, username, display_name, email, password_hash, email_verified_at)
+       VALUES ($1, $2, $3, $4, $5, now())
        ON CONFLICT (id) DO UPDATE
-       SET username = EXCLUDED.username, display_name = EXCLUDED.display_name`,
-      [input.id, input.username, input.displayName],
+       SET username = EXCLUDED.username,
+           display_name = EXCLUDED.display_name,
+           email = COALESCE(admin_users.email, EXCLUDED.email),
+           password_hash = COALESCE(admin_users.password_hash, EXCLUDED.password_hash),
+           email_verified_at = COALESCE(admin_users.email_verified_at, now())`,
+      [input.id, input.username, input.displayName, input.email, input.passwordHash],
     );
+  }
+
+  /* --------------------------- v6: accounts ------------------------- */
+
+  /** Login lookup by username OR email (case-insensitive); returns the password hash too. */
+  async findUserForLogin(account: string): Promise<UserAuthRecord | null> {
+    const result = await this.pool.query<UserRow>(
+      `SELECT * FROM admin_users
+       WHERE lower(username) = lower($1) OR lower(email) = lower($1)
+       LIMIT 1`,
+      [account],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return { ...toUserDto(row), passwordHash: row.password_hash };
+  }
+
+  async findUserByEmail(email: string): Promise<UserDto | null> {
+    const result = await this.pool.query<UserRow>(
+      "SELECT * FROM admin_users WHERE lower(email) = lower($1) LIMIT 1",
+      [email],
+    );
+    return result.rows[0] ? toUserDto(result.rows[0]) : null;
+  }
+
+  async findUserAuthById(userId: string): Promise<UserAuthRecord | null> {
+    const result = await this.pool.query<UserRow>("SELECT * FROM admin_users WHERE id = $1", [userId]);
+    const row = result.rows[0];
+    if (!row) return null;
+    return { ...toUserDto(row), passwordHash: row.password_hash };
+  }
+
+  async createUser(input: {
+    id: string;
+    username: string;
+    displayName: string;
+    email: string;
+    passwordHash: string;
+  }): Promise<UserDto | null> {
+    const result = await this.pool.query<UserRow>(
+      `INSERT INTO admin_users (id, username, display_name, email, password_hash, email_verified_at)
+       VALUES ($1, $2, $3, $4, $5, now())
+       ON CONFLICT DO NOTHING
+       RETURNING *`,
+      [input.id, input.username, input.displayName, input.email, input.passwordHash],
+    );
+    return result.rows[0] ? toUserDto(result.rows[0]) : null;
+  }
+
+  async setUserPassword(userId: string, passwordHash: string): Promise<void> {
+    await this.pool.query("UPDATE admin_users SET password_hash = $2 WHERE id = $1", [
+      userId,
+      passwordHash,
+    ]);
+  }
+
+  async createSession(input: { id: string; userId: string; expiresAt: Date }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO admin_sessions (id, user_id, expires_at) VALUES ($1, $2, $3)`,
+      [input.id, input.userId, input.expiresAt],
+    );
+  }
+
+  async findSessionUser(sessionId: string): Promise<UserDto | null> {
+    const result = await this.pool.query<UserRow>(
+      `SELECT u.* FROM admin_sessions s
+       JOIN admin_users u ON u.id = s.user_id
+       WHERE s.id = $1 AND s.expires_at > now()`,
+      [sessionId],
+    );
+    if (!result.rows[0]) return null;
+    void this.pool
+      .query("UPDATE admin_sessions SET last_seen_at = now() WHERE id = $1", [sessionId])
+      .catch(() => undefined);
+    return toUserDto(result.rows[0]);
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.pool.query("DELETE FROM admin_sessions WHERE id = $1", [sessionId]);
+  }
+
+  async deleteUserSessions(userId: string): Promise<void> {
+    await this.pool.query("DELETE FROM admin_sessions WHERE user_id = $1", [userId]);
+  }
+
+  async pruneExpiredSessions(): Promise<void> {
+    await this.pool.query("DELETE FROM admin_sessions WHERE expires_at <= now()");
+  }
+
+  async createEmailCode(input: {
+    email: string;
+    purpose: "register" | "reset";
+    codeHash: string;
+    expiresAt: Date;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO admin_email_codes (email, purpose, code_hash, expires_at)
+       VALUES ($1, $2, $3, $4)`,
+      [input.email, input.purpose, input.codeHash, input.expiresAt],
+    );
+  }
+
+  async latestEmailCode(
+    email: string,
+    purpose: "register" | "reset",
+  ): Promise<{
+    id: string;
+    codeHash: string;
+    attempts: number;
+    expiresAt: Date;
+    consumedAt: Date | null;
+    createdAt: Date;
+  } | null> {
+    const result = await this.pool.query<{
+      id: string;
+      code_hash: string;
+      attempts: number;
+      expires_at: Date;
+      consumed_at: Date | null;
+      created_at: Date;
+    }>(
+      `SELECT id, code_hash, attempts, expires_at, consumed_at, created_at
+       FROM admin_email_codes
+       WHERE email = $1 AND purpose = $2
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1`,
+      [email, purpose],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      codeHash: row.code_hash,
+      attempts: row.attempts,
+      expiresAt: row.expires_at,
+      consumedAt: row.consumed_at,
+      createdAt: row.created_at,
+    };
+  }
+
+  async recordEmailCodeAttempt(codeId: string): Promise<number> {
+    const result = await this.pool.query<{ attempts: number }>(
+      "UPDATE admin_email_codes SET attempts = attempts + 1 WHERE id = $1 RETURNING attempts",
+      [codeId],
+    );
+    return result.rows[0]?.attempts ?? 0;
+  }
+
+  async consumeEmailCode(codeId: string): Promise<void> {
+    await this.pool.query("UPDATE admin_email_codes SET consumed_at = now() WHERE id = $1", [codeId]);
   }
 
   /* ------------------------------- models --------------------------- */
@@ -283,6 +450,83 @@ export class AdminStore {
       [modelId, userId],
     );
     return result.rows[0] ? toModelConfig(result.rows[0]) : null;
+  }
+
+  /** v6: 账号自己添加 / 编辑 / 删除模型配置。 */
+  async createUserModel(input: {
+    id: string;
+    userId: string;
+    name: string;
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    contextWindow: number;
+  }): Promise<ModelDto> {
+    const result = await this.pool.query<ModelRow>(
+      `INSERT INTO admin_models (id, user_id, name, base_url, api_key, model, context_window)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [input.id, input.userId, input.name, input.baseUrl, input.apiKey, input.model, input.contextWindow],
+    );
+    return toModelDto(result.rows[0]!);
+  }
+
+  async updateUserModel(
+    userId: string,
+    modelId: string,
+    patch: {
+      name?: string;
+      baseUrl?: string;
+      apiKey?: string | null;
+      model?: string;
+      contextWindow?: number;
+    },
+  ): Promise<ModelDto | null> {
+    const result = await this.pool.query<ModelRow>(
+      `UPDATE admin_models
+       SET name = COALESCE($3, name),
+           base_url = COALESCE($4, base_url),
+           api_key = COALESCE($5, api_key),
+           model = COALESCE($6, model),
+           context_window = COALESCE($7, context_window),
+           updated_at = now()
+       WHERE id = $1 AND user_id = $2
+       RETURNING *`,
+      [
+        modelId,
+        userId,
+        patch.name ?? null,
+        patch.baseUrl ?? null,
+        patch.apiKey ?? null,
+        patch.model ?? null,
+        patch.contextWindow ?? null,
+      ],
+    );
+    return result.rows[0] ? toModelDto(result.rows[0]) : null;
+  }
+
+  async countConversationsUsingModel(userId: string, modelId: string): Promise<number> {
+    const result = await this.pool.query<{ count: string }>(
+      "SELECT count(*) AS count FROM admin_conversations WHERE user_id = $1 AND model_id = $2",
+      [userId, modelId],
+    );
+    return Number(result.rows[0]?.count ?? 0);
+  }
+
+  async deleteUserModel(userId: string, modelId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      "DELETE FROM admin_models WHERE id = $1 AND user_id = $2",
+      [modelId, userId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async deleteConversation(userId: string, conversationId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      "DELETE FROM admin_conversations WHERE id = $1 AND user_id = $2",
+      [conversationId, userId],
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   /* ----------------------------- workspaces ------------------------- */

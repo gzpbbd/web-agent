@@ -7,6 +7,7 @@ import type {
   ApprovalDto,
   ConversationTraceDto,
   ConversationDto,
+  CreateModelInput,
   CreateWorkspaceInput,
   DeviceCreatedDto,
   DeviceDto,
@@ -22,6 +23,7 @@ import type {
   SendMessageResponse,
   ThreadMessagesDto,
   UpdateConversationInput,
+  UpdateModelInput,
   UserDto,
   WorkspaceDto,
 } from "@web-agent/contracts";
@@ -78,9 +80,8 @@ export class ChatService {
   /* ------------------------------ users ----------------------------- */
 
   async bootstrap(requestedUserId?: string): Promise<BootstrapDto> {
-    const users = await this.store.listUsers();
-    if (users.length === 0) throw new Error("admin_users 为空：种子用户尚未创建");
-    const user = (requestedUserId ? await this.store.getUser(requestedUserId) : null) ?? users[0]!;
+    const user = requestedUserId ? await this.store.getUser(requestedUserId) : (await this.store.listUsers())[0];
+    if (!user) throw new Error("admin_users 为空：种子用户尚未创建");
     const [models, workspaces, conversations, online] = await Promise.all([
       this.store.listModels(user.id),
       this.store.listWorkspaces(user.id),
@@ -91,7 +92,8 @@ export class ChatService {
     const deviceNames = new Map(devices.map((device) => [device.id, device.name]));
     return {
       user,
-      users,
+      // v6 起账号是个人登录态，不再有「切换用户」；users 只回自己，避免把别人的用户名/邮箱发给前端。
+      users: [user],
       models: models.map(toPublicModel),
       devices,
       workspaces: workspaces.map((workspace) => ({
@@ -449,6 +451,95 @@ export class ChatService {
         )) ?? record;
     }
     return toPublicConversation(record);
+  }
+
+  /* --------------------------- v6: models --------------------------- */
+
+  async listUserModels(userId: string): Promise<ModelDto[]> {
+    await this.requireUser(userId);
+    return this.store.listModels(userId);
+  }
+
+  async createUserModel(userId: string, input: CreateModelInput): Promise<ModelDto> {
+    await this.requireUser(userId);
+    return this.store.createUserModel({
+      id: `mdl_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+      userId,
+      name: input.name,
+      baseUrl: input.baseUrl.replace(/\/+$/, ""),
+      apiKey: input.apiKey,
+      model: input.model,
+      contextWindow: input.contextWindow,
+    });
+  }
+
+  async updateUserModel(
+    userId: string,
+    modelId: string,
+    input: UpdateModelInput,
+  ): Promise<ModelDto> {
+    await this.requireUser(userId);
+    const updated = await this.store.updateUserModel(userId, modelId, {
+      name: input.name,
+      baseUrl: input.baseUrl?.replace(/\/+$/, ""),
+      model: input.model,
+      contextWindow: input.contextWindow,
+      // 留空表示不改 key。
+      apiKey: input.apiKey && input.apiKey.trim().length > 0 ? input.apiKey.trim() : null,
+    });
+    if (!updated) throw new AppError(404, "MODEL_NOT_FOUND", "模型配置不存在或无权访问");
+    return updated;
+  }
+
+  async deleteUserModel(userId: string, modelId: string): Promise<void> {
+    await this.requireUser(userId);
+    const config = await this.store.getModelConfig(userId, modelId);
+    if (!config) throw new AppError(404, "MODEL_NOT_FOUND", "模型配置不存在或无权访问");
+    const used = await this.store.countConversationsUsingModel(userId, modelId);
+    if (used > 0) {
+      throw new AppError(
+        409,
+        "MODEL_IN_USE",
+        `还有 ${used} 个会话在用这个模型，先删掉或换掉这些会话再删除`,
+      );
+    }
+    await this.store.deleteUserModel(userId, modelId);
+  }
+
+  /* ------------------------ v6: conversations ----------------------- */
+
+  async deleteConversation(userId: string, conversationId: string): Promise<void> {
+    await this.requireConversation(userId, conversationId);
+    try {
+      await this.engine.deleteThread(conversationId);
+    } catch (error) {
+      // 引擎里线程已经不在了也继续删 admin 索引。
+      if (!(error instanceof EngineApiError) || error.statusCode !== 404) throw error;
+    }
+    await this.store.deleteConversation(userId, conversationId);
+  }
+
+  /** 重新生成最后一轮：丢掉上次的回答，用同一条用户消息 + 当前模型再跑一次。 */
+  async retryRun(
+    userId: string,
+    conversationId: string,
+    modelId?: string,
+  ): Promise<SendMessageResponse> {
+    const conversation = await this.requireConversation(userId, conversationId);
+    const model = await this.store.getModelConfig(userId, modelId ?? conversation.modelId);
+    if (!model) throw new AppError(404, "MODEL_NOT_FOUND", "模型配置不存在或无权访问");
+    const run = await this.engine.retryThread(conversationId, {
+      model,
+      permissionMode: conversation.permissionMode,
+    });
+    const updated =
+      (await this.store.touchConversation(userId, conversationId, { modelId: model.id })) ??
+      conversation;
+    return {
+      runId: run.id,
+      status: run.status,
+      conversation: toPublicConversation(updated),
+    };
   }
 
   async listPendingApprovals(userId: string): Promise<ApprovalDto[]> {

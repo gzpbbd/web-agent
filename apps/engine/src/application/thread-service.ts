@@ -115,6 +115,18 @@ export class ThreadService {
     return outcome.run;
   }
 
+  /** 重新生成最后一轮：删掉上一轮的回答后新建 run（不再插入 user 消息）。 */
+  async retryRun(
+    threadId: string,
+    model: EngineModelConfig,
+    permissionMode: PermissionMode = "auto",
+  ): Promise<RunRecord> {
+    const run = await this.store.retryLastRun(threadId, model, permissionMode);
+    if (!run) throw new ThreadNotFoundError();
+    this.worker.wake();
+    return run;
+  }
+
   /* ------------------------------ devices --------------------------- */
 
   private async toDeviceDto(device: DeviceRecord): Promise<DeviceDto> {

@@ -61,7 +61,10 @@ export class EngineClient {
   private async json<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await this.raw(path, init);
     if (!response.ok) throw await this.errorFrom(response);
-    return (await response.json()) as T;
+    if (response.status === 204) return undefined as T;
+    const text = await response.text();
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
   }
 
   async health(): Promise<boolean> {
@@ -148,6 +151,18 @@ export class EngineClient {
         method: "POST",
         body: JSON.stringify(input),
       },
+    );
+    return data.run;
+  }
+
+  /** 重新生成：引擎删掉最后一轮的回答并新建 run（不再插入新的 user 消息）。 */
+  async retryThread(
+    threadId: string,
+    input: { model: CreateRunInput["model"]; permissionMode?: CreateRunInput["permissionMode"] },
+  ): Promise<RunDto> {
+    const data = await this.json<{ run: RunDto }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/retry`,
+      { method: "POST", body: JSON.stringify(input) },
     );
     return data.run;
   }
