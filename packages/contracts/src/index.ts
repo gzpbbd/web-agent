@@ -224,6 +224,8 @@ export interface ThreadDeviceDto {
   workspaceName: string;
   workspacePath: string;
   isPrimary: boolean;
+  /** 设备已被删除（吊销）或查不到：只能从会话移除，不能调用。 */
+  revoked?: boolean;
 }
 
 export interface ConversationDto {
@@ -238,6 +240,8 @@ export interface ConversationDto {
   forkedAtOrdinal: number | null;
   createdAt: string;
   updatedAt: string;
+  /** 除主工作区外，这个会话还挂载了哪些工作区（bootstrap 时由引擎批量补上）。 */
+  extraWorkspaces?: ThreadDeviceDto[];
 }
 
 export interface TokenUsage {

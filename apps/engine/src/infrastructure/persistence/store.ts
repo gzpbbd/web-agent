@@ -106,6 +106,8 @@ export interface ThreadDeviceRecord {
   devicePlatform: string | null;
   /** true = engine host itself (executed in-process); false = via Runner. */
   deviceLocal: boolean;
+  /** 设备已被吊销/查不到：展示为「已删除的设备」，只能从会话移除。 */
+  deviceRevoked: boolean;
   workspaceId: string;
   workspaceName: string;
   workspacePath: string;
@@ -156,9 +158,10 @@ interface DeviceRow {
 interface ThreadDeviceRow {
   thread_id: string;
   device_id: string;
-  device_name: string;
+  device_name: string | null;
   device_platform: string | null;
-  device_kind: "local" | "runner";
+  device_kind: "local" | "runner" | null;
+  device_revoked: boolean | null;
   workspace_id: string;
   workspace_name: string;
   workspace_path: string;
@@ -313,9 +316,10 @@ function toThreadDeviceRecord(row: ThreadDeviceRow): ThreadDeviceRecord {
   return {
     threadId: row.thread_id,
     deviceId: row.device_id,
-    deviceName: row.device_name,
+    deviceName: row.device_name ?? "已删除的设备",
     devicePlatform: row.device_platform,
     deviceLocal: row.device_kind === "local",
+    deviceRevoked: Boolean(row.device_revoked),
     workspaceId: row.workspace_id,
     workspaceName: row.workspace_name,
     workspacePath: row.workspace_path,
@@ -539,7 +543,8 @@ export class EngineStore {
 
   async listThreadDevices(threadId: string): Promise<ThreadDeviceRecord[]> {
     const result = await this.pool.query<ThreadDeviceRow>(
-      `SELECT td.*, d.name AS device_name, d.platform AS device_platform, d.kind AS device_kind
+      `SELECT td.*, d.name AS device_name, d.platform AS device_platform, d.kind AS device_kind,
+              (d.id IS NULL OR d.revoked_at IS NOT NULL) AS device_revoked
        FROM engine_thread_devices td
        LEFT JOIN engine_devices d ON d.id = td.device_id
        WHERE td.thread_id = $1
@@ -547,6 +552,31 @@ export class EngineStore {
       [threadId],
     );
     return result.rows.map(toThreadDeviceRecord);
+  }
+
+  /** Non-primary mounted workspaces for many threads at once (sidebar badges). */
+  async listExtraThreadDevices(threadIds: string[]): Promise<ThreadDeviceRecord[]> {
+    if (threadIds.length === 0) return [];
+    const result = await this.pool.query<ThreadDeviceRow>(
+      `SELECT td.*, d.name AS device_name, d.platform AS device_platform, d.kind AS device_kind,
+              (d.id IS NULL OR d.revoked_at IS NOT NULL) AS device_revoked
+       FROM engine_thread_devices td
+       LEFT JOIN engine_devices d ON d.id = td.device_id
+       WHERE td.thread_id = ANY($1::text[]) AND td.is_primary = false
+       ORDER BY td.added_at ASC`,
+      [threadIds],
+    );
+    return result.rows.map(toThreadDeviceRecord);
+  }
+
+  /** Removes a non-primary mounted device/workspace from a thread. */
+  async deleteThreadDevice(threadId: string, deviceId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `DELETE FROM engine_thread_devices
+       WHERE thread_id = $1 AND device_id = $2 AND is_primary = false`,
+      [threadId, deviceId],
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   async addThreadDevice(input: ThreadDeviceRecord): Promise<ThreadDeviceRecord> {

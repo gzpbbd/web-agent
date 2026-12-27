@@ -8,6 +8,8 @@ export interface AgentDeviceTarget {
   platform: string | null;
   /** Working directory on that device. */
   workspacePath: string;
+  /** Runner 当前是否连在网关上（本地设备恒为 true）。 */
+  online?: boolean;
 }
 
 export interface SystemPromptInput {
@@ -62,8 +64,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
           (device) =>
             `- ${device.id === input.primaryDeviceId ? "[主设备] " : ""}${device.name}（id=${device.id}${
               device.platform ? `，${device.platform}` : ""
-            }，目录 ${device.workspacePath}）`,
+            }，目录 ${device.workspacePath}）${device.online === false ? "（离线）" : ""}`,
         ),
+        "标「离线」的设备当前连不上：调用会失败。省略 device 的调用发给主设备；如果主设备离线或需要用别的设备，请显式传 device 参数，或告诉用户该设备离线（可改用在线设备或稍后重试）。",
       ]
     : [];
 

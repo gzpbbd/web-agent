@@ -16,6 +16,7 @@ import type {
   DeviceRecord,
   EngineStore,
   RunRecord,
+  ThreadDeviceRecord,
   ThreadRecord,
 } from "../infrastructure/persistence/store.ts";
 import { ThreadBusyError } from "../infrastructure/persistence/store.ts";
@@ -169,25 +170,56 @@ export class ThreadService {
     return device ? this.toDeviceDto(device) : null;
   }
 
-  /** Devices mounted into a thread, with live online status for the header badges. */
+  private async toThreadDeviceDto(
+    device: ThreadDeviceRecord,
+  ): Promise<ThreadDeviceDto & { threadId: string }> {
+    return {
+      threadId: device.threadId,
+      deviceId: device.deviceId,
+      deviceName: device.deviceName,
+      platform: device.devicePlatform,
+      online: device.deviceRevoked
+        ? false
+        : device.deviceLocal
+          ? true
+          : await this.devices.client.isOnline(device.deviceId).catch(() => false),
+      workspaceId: device.workspaceId,
+      workspaceName: device.workspaceName,
+      workspacePath: device.workspacePath,
+      isPrimary: device.isPrimary,
+      revoked: device.deviceRevoked,
+    };
+  }
+
+  /** Devices mounted into a thread (primary first), with live online status. */
   async listThreadDevices(threadId: string): Promise<ThreadDeviceDto[]> {
     const thread = await this.store.getThread(threadId);
     if (!thread) throw new ThreadNotFoundError();
     const mounted = await this.store.listThreadDevices(threadId);
-    return Promise.all(
-      mounted.map(async (device) => ({
-        deviceId: device.deviceId,
-        deviceName: device.deviceName,
-        platform: device.devicePlatform,
-        online: device.deviceLocal
-          ? true
-          : await this.devices.client.isOnline(device.deviceId).catch(() => false),
-        workspaceId: device.workspaceId,
-        workspaceName: device.workspaceName,
-        workspacePath: device.workspacePath,
-        isPrimary: device.isPrimary,
-      })),
-    );
+    const dtos = await Promise.all(mounted.map((device) => this.toThreadDeviceDto(device)));
+    return dtos.map(({ threadId: _threadId, ...dto }) => dto);
+  }
+
+  /** Non-primary mounted workspaces of many threads at once (sidebar badges). */
+  async listExtraThreadDevices(
+    threadIds: string[],
+  ): Promise<Array<ThreadDeviceDto & { threadId: string }>> {
+    const rows = await this.store.listExtraThreadDevices(threadIds);
+    return Promise.all(rows.map((row) => this.toThreadDeviceDto(row)));
+  }
+
+  /**
+   * Removes a mounted (non-primary) workspace from a thread. The primary
+   * workspace cannot be detached: it is the thread's default working directory.
+   */
+  async removeDevice(threadId: string, deviceId: string): Promise<boolean> {
+    const thread = await this.store.getThread(threadId);
+    if (!thread) throw new ThreadNotFoundError();
+    const mounted = await this.store.listThreadDevices(threadId);
+    const target = mounted.find((device) => device.deviceId === deviceId);
+    if (!target) return false;
+    if (target.isPrimary) throw new PrimaryDeviceError();
+    return this.store.deleteThreadDevice(threadId, deviceId);
   }
 
   /**
@@ -209,6 +241,7 @@ export class ThreadService {
       deviceName: device.name,
       devicePlatform: device.platform,
       deviceLocal: device.kind === "local",
+      deviceRevoked: false,
       workspaceId: workspace.id,
       workspaceName: workspace.name,
       workspacePath: workspace.path,
@@ -229,5 +262,12 @@ export class DeviceNotAccessibleError extends Error {
   constructor() {
     super("设备不存在或无权访问");
     this.name = "DeviceNotAccessibleError";
+  }
+}
+
+export class PrimaryDeviceError extends Error {
+  constructor() {
+    super("主工作区不能移除（它是这个会话的默认工作目录）");
+    this.name = "PrimaryDeviceError";
   }
 }

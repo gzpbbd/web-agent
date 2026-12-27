@@ -212,6 +212,13 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     return reply.code(201).send(await chats.enrollDevice(user.id, conversationId, input.workspaceId));
   });
 
+  /** 移除会话额外挂载的工作区（主工作区不可移除）。 */
+  app.delete("/api/conversations/:conversationId/devices/:deviceId", async (request) => {
+    const user = await currentUser(chats, request);
+    const { conversationId, deviceId } = request.params as { conversationId: string; deviceId: string };
+    return chats.removeDevice(user.id, conversationId, deviceId);
+  });
+
   app.post("/api/conversations", async (request, reply) => {
     const user = await currentUser(chats, request);
     const input = parseInput(createConversationSchema, request.body);

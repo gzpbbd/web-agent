@@ -180,6 +180,25 @@ export class EngineClient {
     return data.attachments;
   }
 
+  /** Removes a mounted (non-primary) workspace from a conversation. */
+  async removeThreadDevice(threadId: string, deviceId: string): Promise<void> {
+    await this.json(
+      `/v1/threads/${encodeURIComponent(threadId)}/devices/${encodeURIComponent(deviceId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  /** Non-primary mounted workspaces for many conversations (sidebar badges). */
+  async threadDevicesForThreads(
+    threadIds: string[],
+  ): Promise<Array<ThreadDeviceDto & { threadId: string }>> {
+    if (threadIds.length === 0) return [];
+    const data = await this.json<{ devices: Array<ThreadDeviceDto & { threadId: string }> }>(
+      `/v1/thread-devices?threadIds=${encodeURIComponent(threadIds.join(","))}`,
+    );
+    return data.devices;
+  }
+
   async addAttachment(threadId: string, input: AddAttachmentInput): Promise<AttachmentDto> {
     const data = await this.json<{ attachment: AttachmentDto }>(
       `/v1/threads/${encodeURIComponent(threadId)}/attachments`,

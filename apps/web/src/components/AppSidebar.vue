@@ -12,7 +12,7 @@ import {
 } from "lucide-vue-next";
 import BrandMark from "./BrandMark.vue";
 import {
-  deviceLabel,
+  deviceById,
   localDevice,
   onlineDeviceCount,
   openDeviceDialog,
@@ -47,6 +47,13 @@ const groups = computed(() => {
 });
 
 const initial = computed(() => Array.from(state.user?.displayName ?? "?" )[0] ?? "?");
+
+/** 会话额外挂载的工作区（hover 提示）：设备名 · 目录。 */
+function extraTitle(conversation: { extraWorkspaces?: Array<{ deviceName: string; workspacePath: string }> }): string {
+  const extras = conversation.extraWorkspaces ?? [];
+  if (extras.length === 0) return "";
+  return `还挂载了：${extras.map((item) => `${item.deviceName} · ${item.workspacePath}`).join("；")}`;
+}
 
 const statusText = computed(() => {
   if (!state.serviceReachable) return "管理端不可达";
@@ -268,7 +275,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
           :title="group.workspace.path"
         >
           <template v-if="group.workspace.deviceId !== localDevice?.id"
-            >{{ deviceLabel(group.workspace.deviceId) }} · </template
+            >{{ deviceById(group.workspace.deviceId)?.name ?? "设备已删除" }} · </template
           >{{ group.workspace.path }}
         </div>
 
@@ -291,6 +298,11 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
               :class="{ live: conversation.id === state.currentId && state.streaming }"
             ></span>
             <span class="conv-title">{{ conversation.title }}</span>
+            <span
+              v-if="conversation.extraWorkspaces?.length"
+              class="conv-extra"
+              :title="extraTitle(conversation)"
+            >+{{ conversation.extraWorkspaces.length }}</span>
           </button>
           <p v-if="group.conversations.length === 0" class="conv-empty">
             {{ query ? "没有匹配的对话" : "还没有会话" }}
@@ -709,6 +721,19 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 挂了额外工作区的会话：标题后一个小徽标，hover 看具体是哪些设备/目录。 */
+.conv-extra {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
 }
 
 .conv-empty {
