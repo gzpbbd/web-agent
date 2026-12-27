@@ -103,6 +103,8 @@ interface ChatState {
   /** Non-null while the drawer shows a subagent's trace instead of the parent's. */
   traceChildId: string | null;
   forking: boolean;
+  /** 新会话（还没有 currentId）时在输入框里选的权限模式，创建会话时带过去。 */
+  draftPermissionMode: PermissionMode;
 }
 
 export const state = reactive<ChatState>({
@@ -144,6 +146,7 @@ export const state = reactive<ChatState>({
   traceRunId: null,
   traceChildId: null,
   forking: false,
+  draftPermissionMode: "auto",
 });
 
 export const currentConversation = computed<ConversationDto | null>(
@@ -434,6 +437,15 @@ export async function setPermissionMode(mode: PermissionMode): Promise<void> {
   } catch (error) {
     notify(`权限模式修改失败：${errorMessage(error)}`, "error");
   }
+}
+
+/** 输入框里的权限下拉：已有会话直接保存；新会话先记在草稿里，创建会话时一起提交。 */
+export async function choosePermissionMode(mode: PermissionMode): Promise<void> {
+  if (!state.currentId) {
+    state.draftPermissionMode = mode;
+    return;
+  }
+  await setPermissionMode(mode);
 }
 
 function upsertConversation(conversation: ConversationDto): void {
@@ -806,6 +818,7 @@ export function startNewChat(
   state.workspaceDialogOpen = false;
   state.threadDevices = [];
   state.plan = null;
+  state.draftPermissionMode = "auto";
   state.pendingAttachments = [];
   state.trace = null;
   state.traceRunId = null;
@@ -954,10 +967,11 @@ export async function attachFiles(files: File[]): Promise<void> {
   try {
     let conversationId = state.currentId;
     if (!conversationId) {
-      const { conversation } = await api.createConversation({
-        workspaceId: state.selectedWorkspaceId,
-        modelId: state.selectedModelId,
-      });
+    const { conversation } = await api.createConversation({
+      workspaceId: state.selectedWorkspaceId,
+      modelId: state.selectedModelId,
+      permissionMode: state.draftPermissionMode,
+    });
       upsertConversation(conversation);
       state.currentId = conversation.id;
       conversationId = conversation.id;
@@ -1088,7 +1102,11 @@ export async function sendMessage(rawText: string): Promise<boolean> {
   let conversationId = state.currentId;
   try {
     if (!conversationId) {
-      const { conversation } = await api.createConversation({ workspaceId, modelId });
+      const { conversation } = await api.createConversation({
+        workspaceId,
+        modelId,
+        permissionMode: state.draftPermissionMode,
+      });
       upsertConversation(conversation);
       state.currentId = conversation.id;
       conversationId = conversation.id;

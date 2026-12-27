@@ -10,6 +10,7 @@ import type {
   DeviceTokenDto,
   ErrorBody,
   HealthDto,
+  PermissionMode,
   RunEvent,
   SendMessageResponse,
   ThreadMessagesDto,
@@ -130,7 +131,7 @@ export const api = {
       { name },
     ),
 
-  createConversation: (input: { workspaceId: string; modelId: string }) =>
+  createConversation: (input: { workspaceId: string; modelId: string; permissionMode?: PermissionMode }) =>
     request<{ conversation: ConversationDto }>("POST", "/api/conversations", input),
 
   updateConversation: (conversationId: string, input: UpdateConversationInput) =>

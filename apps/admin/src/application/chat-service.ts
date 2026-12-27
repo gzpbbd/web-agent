@@ -159,7 +159,7 @@ export class ChatService {
 
   async createConversation(
     userId: string,
-    input: { workspaceId: string; modelId: string },
+    input: { workspaceId: string; modelId: string; permissionMode?: PermissionMode },
   ): Promise<ConversationDto> {
     await this.requireUser(userId);
     const workspace = await this.store.getWorkspace(userId, input.workspaceId);
@@ -184,6 +184,7 @@ export class ChatService {
         workspaceId: workspace.id,
         modelId: model.id,
         title: NEW_CONVERSATION_TITLE,
+        permissionMode: input.permissionMode,
       });
       return toPublicConversation(created);
     } catch (error) {

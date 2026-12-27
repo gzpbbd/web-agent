@@ -39,6 +39,8 @@ export const updateWorkspaceSchema = z.object({
 export const createConversationSchema = z.object({
   workspaceId: z.string().min(1),
   modelId: z.string().min(1),
+  /** 新会话的初始权限模式；省略时用默认 auto。 */
+  permissionMode: z.enum(["full-access", "auto", "manual"]).optional(),
 });
 
 // A message needs text, or at least one uploaded attachment (consumed by this run).

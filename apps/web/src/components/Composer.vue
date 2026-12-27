@@ -14,6 +14,7 @@ import {
 import {
   attachFiles,
   cancelCurrentRun,
+  choosePermissionMode,
   currentConversation,
   dismissRunError,
   hasDraftContent,
@@ -25,9 +26,9 @@ import {
   selectedWorkspace,
   sendMessage,
   removeAttachment,
-  setPermissionMode,
   state,
 } from "../stores/chat";
+import DeviceMenu from "./DeviceMenu.vue";
 import type { PermissionMode } from "@web-agent/contracts";
 import type { AttachmentDto } from "@web-agent/contracts";
 
@@ -56,19 +57,22 @@ const modelTitle = computed(() => {
   return `${model.name} · ${model.model} · ${model.baseUrl}`;
 });
 
-/* 权限模式跟随会话；放在输入区而不是头部，和 Codex 的底部模式选择一致。 */
+/*
+ * 权限模式在输入区里，和 Codex 的底部模式选择一致：已有会话改的是会话设置，
+ * 新会话先用草稿值（创建会话时随请求提交）。
+ */
 const permissionMode = computed<PermissionMode>(
-  () => currentConversation.value?.permissionMode ?? "auto",
+  () => currentConversation.value?.permissionMode ?? state.draftPermissionMode,
 );
 
 const permissionTitle = computed(() => {
-  if (!state.currentId) return "发送第一条消息后可以切换权限模式";
-  return "完全访问：不审批；自动审批：安全操作自动、危险命令拒绝；手动审批：非读操作逐次确认";
+  const what = "完全访问：不审批；自动审批：安全操作自动、危险命令拒绝；手动审批：非读操作逐次确认";
+  return state.currentId ? what : `新会话的权限模式（创建会话时生效）。${what}`;
 });
 
 async function onPermissionChange(event: Event): Promise<void> {
   const select = event.target as HTMLSelectElement;
-  await setPermissionMode(select.value as PermissionMode);
+  await choosePermissionMode(select.value as PermissionMode);
 }
 
 const footerSummary = computed(() => {
@@ -313,8 +317,9 @@ defineExpose({ focusInput });
             <ChevronDown :size="12" class="pick-chevron" />
           </label>
 
+          <DeviceMenu />
+
           <label
-            v-if="state.currentId"
             class="picker permission-picker"
             :class="`mode-${permissionMode}`"
             :title="permissionTitle"

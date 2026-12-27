@@ -15,7 +15,8 @@
 | `manual` 手动审批 | 直接执行 | 弹窗确认 | 弹窗确认 | 直接拒绝 |
 
 - 模式保存在 `admin_conversations.permission_mode`，创建 run 时快照到 `engine_runs.permission_mode`。
-- 前端在输入区底部（工作区旁边）切换；切换只影响后续 run，不追溯已完成的 run。完全访问用警示色、手动审批用强调色区分风险。
+- 前端在输入区底部（工作区、设备旁边）切换；切换只影响后续 run，不追溯已完成的 run。完全访问用警示色、手动审批用强调色区分风险。
+- **新会话也能先选**：还没有会话时选择的是草稿值（`state.draftPermissionMode`，默认 auto），发送第一条消息创建会话时随 `POST /api/conversations { permissionMode }` 一起提交并保存到 `admin_conversations.permission_mode`；开始新会话会重置回 auto。
 - 危险命令在 auto/manual 下始终拒绝；full-access 是显式选择“无护栏”。
 
 ## 决策流程
