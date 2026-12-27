@@ -7,6 +7,10 @@ import type {
   ModelDto,
   PermissionMode,
   UserDto,
+  UserQuestionAnswer,
+  UserQuestionDto,
+  UserQuestionItem,
+  UserQuestionStatus,
   WorkspaceDto,
 } from "@web-agent/contracts";
 import type { DbPool } from "@web-agent/database";
@@ -152,6 +156,32 @@ function toApprovalDto(row: ApprovalRow): ApprovalDto {
     createdAt: iso(row.created_at),
     decidedAt: row.decided_at ? iso(row.decided_at) : null,
     decidedBy: row.decided_by,
+  };
+}
+
+interface UserQuestionRow {
+  id: string;
+  run_id: string;
+  thread_id: string;
+  questions: UserQuestionItem[];
+  answers: UserQuestionAnswer[] | null;
+  status: UserQuestionStatus;
+  reason: string | null;
+  created_at: Date;
+  answered_at: Date | null;
+}
+
+function toUserQuestionDto(row: UserQuestionRow): UserQuestionDto {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    threadId: row.thread_id,
+    questions: Array.isArray(row.questions) ? row.questions : [],
+    answers: row.answers ?? null,
+    status: row.status,
+    reason: row.reason ?? null,
+    createdAt: iso(row.created_at),
+    answeredAt: row.answered_at ? iso(row.answered_at) : null,
   };
 }
 
@@ -734,5 +764,44 @@ export class AdminStore {
       [approvalId, decision.approved ? "approved" : "denied", decision.actor, decision.reason ?? null],
     );
     return result.rows[0] ? toApprovalDto(result.rows[0]) : null;
+  }
+
+  /* -------------------------- user questions ------------------------ */
+
+  async listPendingQuestions(userId: string): Promise<UserQuestionDto[]> {
+    const result = await this.pool.query<UserQuestionRow>(
+      `SELECT q.id, q.run_id, q.thread_id, q.questions, q.answers, q.status, q.reason,
+              q.created_at, q.answered_at
+       FROM engine_user_questions q
+       JOIN admin_conversations c ON c.id = q.thread_id
+       WHERE c.user_id = $1 AND q.status = 'pending'
+       ORDER BY q.created_at ASC`,
+      [userId],
+    );
+    return result.rows.map(toUserQuestionDto);
+  }
+
+  async getQuestion(questionId: string): Promise<UserQuestionDto | null> {
+    const result = await this.pool.query<UserQuestionRow>(
+      `SELECT id, run_id, thread_id, questions, answers, status, reason, created_at, answered_at
+       FROM engine_user_questions WHERE id = $1`,
+      [questionId],
+    );
+    return result.rows[0] ? toUserQuestionDto(result.rows[0]) : null;
+  }
+
+  /** pending → answered / skipped. Returns null when someone else already resolved it. */
+  async resolveQuestion(
+    questionId: string,
+    resolution: { status: "answered" | "skipped"; answers: UserQuestionAnswer[] | null },
+  ): Promise<UserQuestionDto | null> {
+    const result = await this.pool.query<UserQuestionRow>(
+      `UPDATE engine_user_questions
+       SET status = $2, answers = $3::jsonb, answered_at = now()
+       WHERE id = $1 AND status = 'pending'
+       RETURNING id, run_id, thread_id, questions, answers, status, reason, created_at, answered_at`,
+      [questionId, resolution.status, resolution.answers ? JSON.stringify(resolution.answers) : null],
+    );
+    return result.rows[0] ? toUserQuestionDto(result.rows[0]) : null;
   }
 }

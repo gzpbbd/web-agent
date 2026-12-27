@@ -3,11 +3,13 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import type { MessageDto, ToolTrace } from "@web-agent/contracts";
 import { ArrowDown, LoaderCircle, WifiOff } from "lucide-vue-next";
 import Composer from "./Composer.vue";
+import QuestionComposer from "./QuestionComposer.vue";
 import MessageItem from "./MessageItem.vue";
 import PlanPanel from "./PlanPanel.vue";
 import SchedulePanel from "./SchedulePanel.vue";
 import type { AssistantStepView, DisplayTool } from "./ToolTraceList.vue";
 import {
+  currentQuestion,
   deviceLabel,
   openSettings,
   openWorkspaceDialog,
@@ -295,7 +297,8 @@ onMounted(() => {
       </button>
     </div>
 
-    <Composer />
+    <QuestionComposer v-if="currentQuestion" />
+    <Composer v-else />
   </div>
 </template>
 

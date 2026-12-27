@@ -49,7 +49,7 @@ Vue 3 前端（5173）
 | v2 | 多模型 provider catalog、会话 URL、自动上下文压缩、长期记忆、可开关 HTTP 请求日志 |
 | v3 | 多设备：Runner + 网关 + Redis 总线、设备凭证、会话挂载设备、设备管理 UI |
 | v4 | 稳定性：run 租约/回收、step 重试、步骤级消息、优雅停止、工具超时/落盘/并行、压缩补强 |
-| v5 | 能力、安全与交互：更多工具（edit/apply_patch/glob/grep/todo/ask_user/后台进程）、子智能体、三档权限审批 + 命令策略 + 审计、执行轨迹导出（LLM 请求体 / curl）、会话分叉、文件上传、提问弹窗、提示词重写、复杂任务基准 |
+| v5 | 能力、安全与交互：更多工具（edit/apply_patch/glob/grep/todo/ask_user/后台进程）、子智能体、三档权限审批 + 命令策略 + 审计、执行轨迹导出（LLM 请求体 / curl）、会话分叉、文件上传、`ask_user` 提问（v7 后为输入区提问卡）、提示词重写、复杂任务基准 |
 | v6 | 产品化：账号（邮箱验证码注册 / 用户名或邮箱 + 密码登录 / HttpOnly 会话 cookie / 改密 / 忘记密码）、每账号模型配置页、消息时间、分叉移到回答下方、重新生成、全窗口拖拽上传、会话重命名 / 删除、导出 Markdown |
 | v7 | 可组合的 harness 能力：项目指令（AGENTS.md / CLAUDE.md，兼容 codex / dsh / claude-code）、技能（SKILL.md + `skill` 工具）、MCP 客户端（官方 SDK）、绑定会话的定时任务（cron 调度器 + 工具 + API + 面板） |
 
@@ -76,6 +76,7 @@ Vue 3 前端（5173）
 | 登录态（v6） | HttpOnly `wa_session` cookie，服务端只存 `sha256(token)` | XSS 读不到、同源自动携带；读库拿不到可用会话 |
 | 密码 / 验证码（v6） | scrypt 哈希；验证码只存 sha256 + 10 分钟 TTL + 5 次尝试 + 用后即焚 | 6 位数字不能长期存活，也不能被暴力枚举 |
 | 模型配置（v6） | 每账号自己的 `admin_models` 行，对外只回打码 `apiKeyHint` | API key 永不出服务端；被会话引用的模型不可删 |
+| 提问（v7 后） | 独立 `engine_user_questions` + `question.*` 事件 + 输入区提问卡 | 审批是权限决策、提问是用户输入；不遮对话、结构化答案能对回问题，对齐 dsh / codex |
 
 ## 可讲的数字
 

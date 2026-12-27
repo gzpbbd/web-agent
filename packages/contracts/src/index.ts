@@ -188,6 +188,20 @@ export const approvalDecisionSchema = z.object({
 });
 export type ApprovalDecisionInput = z.infer<typeof approvalDecisionSchema>;
 
+export const userQuestionAnswerSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  selected: z.array(z.string().trim().min(1).max(200)).max(8).default([]),
+  custom: z.string().trim().max(2000).optional(),
+});
+export type UserQuestionAnswerInput = z.infer<typeof userQuestionAnswerSchema>;
+
+/** 前端提交 ask_user 提问的回复：整批回答，或整批跳过。 */
+export const userQuestionReplySchema = z.object({
+  action: z.enum(["answer", "skip"]),
+  answers: z.array(userQuestionAnswerSchema).max(3).optional(),
+});
+export type UserQuestionReplyInput = z.infer<typeof userQuestionReplySchema>;
+
 export const forkConversationSchema = z.object({
   /** Inclusive engine_messages.ordinal; omitted = fork the whole answered history. */
   throughOrdinal: z.coerce.number().int().min(0).optional(),
@@ -438,6 +452,46 @@ export interface ApprovalDto {
   decidedBy: string | null;
 }
 
+/* ------------------------------------------------------------------ */
+/*  ask_user 提问（独立于审批）                                        */
+/* ------------------------------------------------------------------ */
+
+/** 一个可选项：label 是用户看到的文字，也是回答值；description 是一句影响说明。 */
+export interface UserQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface UserQuestionItem {
+  id: string;
+  question: string;
+  header?: string;
+  options?: UserQuestionOption[];
+  multiSelect?: boolean;
+}
+
+/** 用户对一个问题的回答：选了哪些 label，以及可选的自由输入。 */
+export interface UserQuestionAnswer {
+  id: string;
+  selected: string[];
+  custom?: string;
+}
+
+export type UserQuestionStatus = "pending" | "answered" | "skipped" | "expired";
+
+export interface UserQuestionDto {
+  id: string;
+  runId: string;
+  threadId: string;
+  questions: UserQuestionItem[];
+  answers: UserQuestionAnswer[] | null;
+  status: UserQuestionStatus;
+  /** 超时 / 取消原因（仅 expired 时有值）。 */
+  reason: string | null;
+  createdAt: string;
+  answeredAt: string | null;
+}
+
 export interface AttachmentDto {
   id: string;
   threadId: string;
@@ -546,6 +600,20 @@ export type RunEvent =
       approved: boolean;
       reason: string | null;
     }
+  | {
+      type: "question.requested";
+      runId: string;
+      questionId: string;
+      questions: UserQuestionItem[];
+    }
+  | {
+      type: "question.answered";
+      runId: string;
+      questionId: string;
+      answers: UserQuestionAnswer[];
+    }
+  | { type: "question.skipped"; runId: string; questionId: string }
+  | { type: "question.expired"; runId: string; questionId: string; reason: string }
   | {
       type: "subagent.spawned";
       runId: string;

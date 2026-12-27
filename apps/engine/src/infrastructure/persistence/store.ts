@@ -15,6 +15,9 @@ import type {
   TodoItem,
   TokenUsage,
   ToolTrace,
+  UserQuestionAnswer,
+  UserQuestionItem,
+  UserQuestionStatus,
   WorkspaceSnapshot,
 } from "@web-agent/contracts";
 import type { DbClient, DbPool } from "@web-agent/database";
@@ -269,6 +272,18 @@ export interface ApprovalRecord {
   decidedBy: string | null;
 }
 
+export interface UserQuestionRecord {
+  id: string;
+  runId: string;
+  threadId: string;
+  questions: UserQuestionItem[];
+  answers: UserQuestionAnswer[] | null;
+  status: UserQuestionStatus;
+  reason: string | null;
+  createdAt: string;
+  answeredAt: string | null;
+}
+
 export interface AuditLogRecord {
   id: number;
   runId: string | null;
@@ -304,6 +319,18 @@ interface ApprovalRow {
   created_at: Date;
   decided_at: Date | null;
   decided_by: string | null;
+}
+
+interface UserQuestionRow {
+  id: string;
+  run_id: string;
+  thread_id: string;
+  questions: UserQuestionItem[];
+  answers: UserQuestionAnswer[] | null;
+  status: UserQuestionStatus;
+  reason: string | null;
+  created_at: Date;
+  answered_at: Date | null;
 }
 
 interface AuditLogRow {
@@ -486,6 +513,20 @@ function toApprovalRecord(row: ApprovalRow): ApprovalRecord {
     createdAt: iso(row.created_at),
     decidedAt: isoOrNull(row.decided_at),
     decidedBy: row.decided_by,
+  };
+}
+
+function toUserQuestionRecord(row: UserQuestionRow): UserQuestionRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    threadId: row.thread_id,
+    questions: Array.isArray(row.questions) ? row.questions : [],
+    answers: row.answers ?? null,
+    status: row.status,
+    reason: row.reason ?? null,
+    createdAt: iso(row.created_at),
+    answeredAt: isoOrNull(row.answered_at),
   };
 }
 
@@ -1608,6 +1649,41 @@ export class EngineStore {
     await this.pool.query(
       `UPDATE engine_approvals
        SET status = 'expired', decided_at = now(), decided_by = 'system', reason = $2
+       WHERE id = $1 AND status = 'pending'`,
+      [id, reason],
+    );
+  }
+
+  /* -------------------------- user questions ------------------------ */
+
+  async createUserQuestion(input: {
+    runId: string;
+    threadId: string;
+    questions: UserQuestionItem[];
+  }): Promise<UserQuestionRecord> {
+    const id = randomUUID();
+    const result = await this.pool.query<UserQuestionRow>(
+      `INSERT INTO engine_user_questions (id, run_id, thread_id, questions)
+       VALUES ($1, $2, $3, $4::jsonb)
+       RETURNING *`,
+      [id, input.runId, input.threadId, JSON.stringify(input.questions)],
+    );
+    return toUserQuestionRecord(result.rows[0]!);
+  }
+
+  async getUserQuestion(id: string): Promise<UserQuestionRecord | null> {
+    const result = await this.pool.query<UserQuestionRow>(
+      "SELECT * FROM engine_user_questions WHERE id = $1",
+      [id],
+    );
+    return result.rows[0] ? toUserQuestionRecord(result.rows[0]) : null;
+  }
+
+  /** Marks a pending question expired (ask_user timeout / run cancelled). */
+  async expireUserQuestion(id: string, reason: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE engine_user_questions
+       SET status = 'expired', answered_at = now(), reason = $2
        WHERE id = $1 AND status = 'pending'`,
       [id, reason],
     );

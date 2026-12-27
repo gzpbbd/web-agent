@@ -27,6 +27,8 @@ import type {
   UpdateConversationInput,
   UpdateModelInput,
   UpdateScheduleInput,
+  UserQuestionDto,
+  UserQuestionReplyInput,
   WorkspaceDto,
 } from "@web-agent/contracts";
 
@@ -211,6 +213,15 @@ export const api = {
     request<{ approval: ApprovalDto }>(
       "POST",
       `/api/approvals/${encodeURIComponent(approvalId)}/decision`,
+      input,
+    ),
+
+  listQuestions: () => request<{ questions: UserQuestionDto[] }>("GET", "/api/questions"),
+
+  replyQuestion: (questionId: string, input: UserQuestionReplyInput) =>
+    request<{ question: UserQuestionDto }>(
+      "POST",
+      `/api/questions/${encodeURIComponent(questionId)}/reply`,
       input,
     ),
 

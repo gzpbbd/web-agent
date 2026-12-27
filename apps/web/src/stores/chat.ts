@@ -16,6 +16,9 @@ import type {
   ToolTrace,
   ThreadDeviceDto,
   UserDto,
+  UserQuestionAnswer,
+  UserQuestionDto,
+  UserQuestionReplyInput,
   WorkspaceDto,
 } from "@web-agent/contracts";
 import { api, ApiClientError, subscribeRunEvents } from "../api/client";
@@ -98,6 +101,8 @@ interface ChatState {
   notice: Notice | null;
   focusTick: number;
   pendingApprovals: ApprovalDto[];
+  /** ask_user 提问：等用户回答（按会话归属，输入区只显示当前会话的）。 */
+  pendingQuestions: UserQuestionDto[];
   plan: TodoItem[] | null;
   /** Uploaded but not yet sent with a message (runId is null on the server). */
   pendingAttachments: AttachmentDto[];
@@ -151,6 +156,7 @@ export const state = reactive<ChatState>({
   notice: null,
   focusTick: 0,
   pendingApprovals: [],
+  pendingQuestions: [],
   plan: null,
   pendingAttachments: [],
   uploading: false,
@@ -163,6 +169,11 @@ export const state = reactive<ChatState>({
   draftPermissionMode: "auto",
   schedules: [],
 });
+
+/** 当前会话里等待回答的提问（多个时取最早的一个）。 */
+export const currentQuestion = computed<UserQuestionDto | null>(
+  () => state.pendingQuestions.find((question) => question.threadId === state.currentId) ?? null,
+);
 
 export const currentConversation = computed<ConversationDto | null>(
   () => state.conversations.find((conversation) => conversation.id === state.currentId) ?? null,
@@ -448,9 +459,42 @@ async function refreshApprovals(): Promise<void> {
   }
 }
 
+async function refreshQuestions(): Promise<void> {
+  if (!state.ready) return;
+  try {
+    const { questions } = await api.listQuestions();
+    state.pendingQuestions = questions;
+  } catch {
+    // Polling is best-effort; the next tick retries.
+  }
+}
+
 function startApprovalPolling(): void {
   if (approvalTimer) return;
-  approvalTimer = setInterval(() => void refreshApprovals(), 1500);
+  approvalTimer = setInterval(() => {
+    void refreshApprovals();
+    void refreshQuestions();
+  }, 1500);
+}
+
+async function replyQuestion(questionId: string, input: UserQuestionReplyInput): Promise<void> {
+  state.pendingQuestions = state.pendingQuestions.filter((item) => item.id !== questionId);
+  try {
+    await api.replyQuestion(questionId, input);
+  } catch (error) {
+    notify(`回答提交失败：${errorMessage(error)}`, "error");
+    await refreshQuestions();
+  }
+}
+
+/** 提交 ask_user 提问的回答（只带回答了的问题）。 */
+export function answerQuestion(questionId: string, answers: UserQuestionAnswer[]): Promise<void> {
+  return replyQuestion(questionId, { action: "answer", answers });
+}
+
+/** 跳过整批提问：Agent 会按合理假设继续。 */
+export function skipQuestion(questionId: string): Promise<void> {
+  return replyQuestion(questionId, { action: "skip" });
 }
 
 export async function decideApproval(
@@ -828,6 +872,7 @@ export async function bootstrap(): Promise<void> {
     await applyBootstrap(data);
     startApprovalPolling();
     void refreshApprovals();
+    void refreshQuestions();
   } catch (error) {
     state.ready = false;
     if (error instanceof ApiClientError && error.status === 401) {

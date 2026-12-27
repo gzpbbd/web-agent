@@ -82,9 +82,40 @@ const steps = computed<StepRow[]>(() => {
         rows.push({
           key: `ask-${event.approvalId}`,
           kind: "approval",
-          title: event.toolName === "ask_user" ? "向用户提问" : `等待审批：${event.toolName}`,
+          title: `等待审批：${event.toolName}`,
           detail: JSON.stringify(event.args, null, 2),
         });
+        break;
+      case "question.requested":
+        rows.push({
+          key: `question-${event.questionId}`,
+          kind: "approval",
+          title: "向用户提问",
+          detail: event.questions
+            .map((item) => `${item.header ? `[${item.header}] ` : ""}${item.question}`)
+            .join("\n"),
+        });
+        break;
+      case "question.answered":
+        rows.push({
+          key: `answered-${event.questionId}`,
+          kind: "approval",
+          title: "用户已回答",
+          detail: event.answers
+            .map((answer) => {
+              const parts: string[] = [];
+              if (answer.selected.length) parts.push(answer.selected.join("、"));
+              if (answer.custom) parts.push(`补充：${answer.custom}`);
+              return `${answer.id}：${parts.join("；") || "未回答"}`;
+            })
+            .join("\n"),
+        });
+        break;
+      case "question.skipped":
+        rows.push({ key: `skipped-${event.questionId}`, kind: "approval", title: "用户跳过了提问" });
+        break;
+      case "question.expired":
+        rows.push({ key: `expired-${event.questionId}`, kind: "approval", title: `提问超时`, detail: event.reason });
         break;
       case "approval.decided":
         rows.push({

@@ -27,6 +27,8 @@ import type {
   UpdateConversationInput,
   UpdateModelInput,
   UserDto,
+  UserQuestionDto,
+  UserQuestionReplyInput,
   WorkspaceDto,
 } from "@web-agent/contracts";
 import { AppError, EngineApiError } from "../domain/errors.ts";
@@ -617,6 +619,38 @@ export class ChatService {
     });
     if (!decided) throw new AppError(409, "APPROVAL_ALREADY_DECIDED", "审批请求已处理");
     return decided;
+  }
+
+  async listPendingQuestions(userId: string): Promise<UserQuestionDto[]> {
+    await this.requireUser(userId);
+    return this.store.listPendingQuestions(userId);
+  }
+
+  async replyQuestion(
+    userId: string,
+    questionId: string,
+    input: UserQuestionReplyInput,
+  ): Promise<UserQuestionDto> {
+    await this.requireUser(userId);
+    const question = await this.store.getQuestion(questionId);
+    if (!question) throw new AppError(404, "QUESTION_NOT_FOUND", "提问不存在或已处理");
+    const conversation = await this.store.getConversation(userId, question.threadId);
+    if (!conversation) throw new AppError(404, "QUESTION_NOT_FOUND", "提问不存在或已处理");
+
+    if (input.action === "skip") {
+      const skipped = await this.store.resolveQuestion(questionId, { status: "skipped", answers: null });
+      if (!skipped) throw new AppError(409, "QUESTION_ALREADY_ANSWERED", "该提问已处理");
+      return skipped;
+    }
+
+    const known = new Set(question.questions.map((item) => item.id));
+    const answers = (input.answers ?? []).filter(
+      (answer) => known.has(answer.id) && (answer.selected.length > 0 || (answer.custom ?? "").trim().length > 0),
+    );
+    if (answers.length === 0) throw new AppError(400, "EMPTY_ANSWER", "请选择选项或填写回答");
+    const resolved = await this.store.resolveQuestion(questionId, { status: "answered", answers });
+    if (!resolved) throw new AppError(409, "QUESTION_ALREADY_ANSWERED", "该提问已处理");
+    return resolved;
   }
 
   async streamRunEvents(

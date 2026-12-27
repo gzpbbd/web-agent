@@ -112,3 +112,10 @@
            管理端 GET /api/conversations/:id/schedules、PATCH/DELETE /api/schedules/:id；会话顶部 SchedulePanel 可暂停 / 恢复 / 删除。
         5. 文档：docs/features/ 新增 instructions-skills.md、mcp.md、schedules.md；更新 tools.md 与 index.md。
     验证：引擎单测新增 workspace-context / mcp-manager / cron / schedule 四组；scripts/smoke-v6.ts 真实模型端到端（skill → mcp__echo__echo → schedule_create → 定时触发）。
+
+    （后续改进）ask_user 提问交互重做（对齐 dsh 的 ask_user_question / codex 的 request_user_input）：
+        1. 提问独立成表 engine_user_questions（migration 008_user_questions.sql）+ question.requested / answered / skipped / expired 事件，不再复用 engine_approvals 与审批弹窗。
+        2. 工具入参 questions[]（1–3 题：id / header / question / options[{label, description}] / multiSelect），答案结构化为 [{id, selected[], custom}]；跳过 = ok + “按合理假设继续并说明”，超时 = expired + ASK_USER_TIMEOUT。
+        3. 前端 QuestionComposer 占住输入区（不是全屏弹窗）：一题一屏 + 1/N、选项带描述、多选、自由输入“其他”、跳过提问 / 上一题 / 下一题 / 提交回答；轨迹抽屉列出 question.* 步骤。
+        4. 管理端 GET /api/questions、POST /api/questions/:id/reply；只能回答自己会话的提问（按 admin_conversations.user_id 过滤）。
+    验证：apps/engine/test/ask-user.test.ts 8 项、apps/web/test/question.test.ts 4 项、scripts/ui-check-ask-user.py 5 项（真实 GLM-5.4 + Playwright，多题 / 多选 / 自由输入 / 跳过 / 轨迹 / 隔离）。
