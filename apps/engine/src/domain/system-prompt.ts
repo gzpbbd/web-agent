@@ -141,6 +141,8 @@ export interface ContextMessageInput {
   instructions?: readonly { label: string; content: string }[];
   /** Skill catalog from the workspace / user skill roots (SKILL.md). */
   skills?: readonly { name: string; description: string }[];
+  /** MCP servers that failed to connect (shown so the model knows why the tools are missing). */
+  mcpNotes?: readonly string[];
 }
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
@@ -176,6 +178,14 @@ export function buildContextMessage(input: ContextMessageInput): ModelMessage | 
       ...input.skills.map((skill) =>
         skill.description ? `- ${skill.name}：${skill.description}` : `- ${skill.name}`,
       ),
+    );
+  }
+
+  if (input.mcpNotes && input.mcpNotes.length > 0) {
+    sections.push(
+      "## MCP 服务器",
+      "以下 MCP 服务器当前不可用（配置在 .mcp.json / ~/.claude.json / ~/.codex/config.toml 等）：",
+      ...input.mcpNotes.map((note) => `- ${note}`),
     );
   }
 

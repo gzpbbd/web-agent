@@ -25,6 +25,7 @@ import { CompactionService } from "./compaction-service.ts";
 import { DeviceToolRouter, type DeviceInvokePort } from "./device-router.ts";
 import { DeltaBatcher } from "./delta-batcher.ts";
 import { loadWorkspaceContext } from "./workspace-context.ts";
+import { McpToolExecutor, type McpManager } from "./mcp-manager.ts";
 
 export interface RunWorkerOptions {
   store: EngineStore;
@@ -51,6 +52,8 @@ export interface RunWorkerOptions {
   approvalTimeoutMs: number;
   /** Called after every run settles (completed / failed / cancelled). */
   onRunSettled?: (run: RunRecord) => Promise<void>;
+  /** MCP servers configured by the workspace / user (optional). */
+  mcp?: McpManager;
 }
 
 const emptyUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -314,6 +317,14 @@ export class RunWorker {
         ),
         remote: deviceClient,
       });
+      // MCP tools configured for this workspace (merged next to the built-in tools).
+      const mcpScope = this.options.mcp
+        ? await this.options.mcp.prepare(thread.workspacePath).catch((error) => {
+            console.error("[worker] mcp prepare failed:", error);
+            return null;
+          })
+        : null;
+      const executor = mcpScope && mcpScope.tools.length > 0 ? new McpToolExecutor(router, mcpScope) : router;
       const memories = await store
         .listMemoriesForPrompt(thread.workspaceId, memory.promptLimit, memory.promptMaxChars)
         .catch((error) => {
@@ -342,6 +353,7 @@ export class RunWorker {
           permissionMode: fresh.permissionMode,
           instructions: workspaceContext.instructions,
           skills: workspaceContext.skills,
+          mcpNotes: mcpScope?.notes ?? [],
         });
         const historyMessages = sanitizeHistory(
           history
@@ -495,7 +507,7 @@ export class RunWorker {
 
       const loop = new AgentLoop({
         provider,
-        tools: router,
+        tools: executor,
         maxSteps,
         retry,
         toolOutputSpillChars,

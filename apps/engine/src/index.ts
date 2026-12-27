@@ -3,6 +3,7 @@ import { createPool, migrate } from "@web-agent/database";
 import { loadEngineEnv } from "./env.ts";
 import { RunWorker } from "./application/run-worker.ts";
 import { CompactionService } from "./application/compaction-service.ts";
+import { McpManager } from "./application/mcp-manager.ts";
 import { SubagentService } from "./application/subagent-service.ts";
 import { ThreadService } from "./application/thread-service.ts";
 import { TraceService } from "./application/trace-service.ts";
@@ -72,10 +73,12 @@ const compaction = new CompactionService({
   triggerTokens: env.compactTriggerTokens,
   maxFailures: env.compactMaxFailures,
 });
+const mcpManager = new McpManager({ clientName: "web-agent", clientVersion: "0.6.0" });
 const worker = new RunWorker({
   store,
   tools,
   deviceClient,
+  mcp: mcpManager,
   providerFactory: (config, context) =>
     createModelProvider(config, env.modelTimeoutMs, { ...context, httpLog }),
   maxSteps: env.agentMaxSteps,
@@ -145,6 +148,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   console.log(`[engine] ${signal} received, shutting down...`);
   await worker.stop().catch(() => undefined);
+  await mcpManager.close().catch(() => undefined);
   await httpLog.close().catch(() => undefined);
   await deviceClient.stop().catch(() => undefined);
   await closeRedisPair(redis).catch(() => undefined);
