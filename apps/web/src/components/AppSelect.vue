@@ -283,4 +283,20 @@ watch(
   opacity: 0;
   transform: translateY(4px);
 }
+
+@media (max-width: 700px) {
+  .app-select-trigger {
+    height: 34px;
+    font-size: 13.5px;
+  }
+
+  .app-select-menu {
+    max-height: min(52vh, 320px);
+  }
+
+  .app-select-option {
+    padding: 10px 8px 10px 10px;
+    font-size: 14px;
+  }
+}
 </style>

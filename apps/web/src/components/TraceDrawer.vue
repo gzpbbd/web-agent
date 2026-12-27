@@ -596,14 +596,23 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
   gap: 2px;
   padding: 0 14px;
   border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.drawer-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .tab {
+  flex: 0 0 auto;
   padding: 8px 10px 9px;
   border-bottom: 2px solid transparent;
   color: var(--muted);
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .tab:hover {
@@ -1087,6 +1096,19 @@ pre {
 @media (max-width: 720px) {
   .trace-drawer {
     width: 100vw;
+    border-left: 0;
+  }
+
+  .drawer-head {
+    padding: calc(14px + var(--safe-top, 0px)) 14px 8px;
+  }
+
+  .drawer-tabs {
+    padding: 0 8px;
+  }
+
+  .drawer-body {
+    padding: 12px 14px calc(20px + var(--safe-bottom, 0px));
   }
 
   .log-row {

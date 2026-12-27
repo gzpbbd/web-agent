@@ -416,11 +416,23 @@ function onCustomKeydown(event: KeyboardEvent): void {
 
 @media (max-width: 720px) {
   .question-zone {
-    padding: 0 12px 10px;
+    padding: 0 12px calc(8px + var(--safe-bottom, 0px));
   }
 
   .question-card {
     padding: 12px 12px 8px;
+  }
+
+  .q-option {
+    padding: 10px;
+  }
+
+  .q-custom {
+    font-size: 16px;
+  }
+
+  .q-btn {
+    padding: 8px 14px;
   }
 }
 </style>

@@ -304,96 +304,101 @@ defineExpose({ focusInput });
         />
 
         <div class="composer-toolbar">
-          <button
-            class="attach-button"
-            type="button"
-            :title="state.currentId ? '上传文件（随下一条消息发送给 Agent）' : '上传文件（会先创建会话）'"
-            aria-label="上传文件"
-            :disabled="!canChat || isBusy || state.uploading"
-            @click="pickFiles"
-          >
-            <LoaderCircle v-if="state.uploading" :size="13" class="spin" />
-            <Paperclip v-else :size="14" />
-          </button>
+          <!-- 桌面端两组用 display: contents 合成一行；窄屏拆成两行：上排 附件/工作区/权限，下排 模型 + 发送。 -->
+          <div class="toolbar-group toolbar-tools">
+            <button
+              class="attach-button"
+              type="button"
+              :title="state.currentId ? '上传文件（随下一条消息发送给 Agent）' : '上传文件（会先创建会话）'"
+              aria-label="上传文件"
+              :disabled="!canChat || isBusy || state.uploading"
+              @click="pickFiles"
+            >
+              <LoaderCircle v-if="state.uploading" :size="13" class="spin" />
+              <Paperclip v-else :size="14" />
+            </button>
 
-          <!-- 已有会话：显示本会话挂载的工作区（主 + 可挂载 / 移除）；新会话：选主工作区 -->
-          <WorkspaceMenu v-if="state.currentId" />
-          <AppSelect
-            v-else
-            label="选择工作区"
-            title="选择工作区（新会话的主工作区）"
-            :model-value="state.selectedWorkspaceId ?? ''"
-            :options="workspaceOptions"
-            placeholder="选择工作区"
-            :disabled="isBusy"
-            @update:model-value="onWorkspacePick"
-          >
-            <template #lead>
-              <Folder :size="14" :stroke-width="1.75" />
-            </template>
-          </AppSelect>
+            <!-- 已有会话：显示本会话挂载的工作区（主 + 可挂载 / 移除）；新会话：选主工作区 -->
+            <WorkspaceMenu v-if="state.currentId" />
+            <AppSelect
+              v-else
+              label="选择工作区"
+              title="选择工作区（新会话的主工作区）"
+              :model-value="state.selectedWorkspaceId ?? ''"
+              :options="workspaceOptions"
+              placeholder="选择工作区"
+              :disabled="isBusy"
+              @update:model-value="onWorkspacePick"
+            >
+              <template #lead>
+                <Folder :size="14" :stroke-width="1.75" />
+              </template>
+            </AppSelect>
 
-          <AppSelect
-            label="选择权限模式"
-            :title="permissionTitle"
-            :model-value="permissionMode"
-            :options="permissionOptions"
-            :disabled="isBusy"
-            :tone="permissionMode === 'full-access' ? 'warn' : permissionMode === 'manual' ? 'accent' : null"
-            @update:model-value="onPermissionPick"
-          >
-            <template #lead>
-              <Shield :size="14" :stroke-width="1.75" />
-            </template>
-          </AppSelect>
+            <AppSelect
+              label="选择权限模式"
+              :title="permissionTitle"
+              :model-value="permissionMode"
+              :options="permissionOptions"
+              :disabled="isBusy"
+              :tone="permissionMode === 'full-access' ? 'warn' : permissionMode === 'manual' ? 'accent' : null"
+              @update:model-value="onPermissionPick"
+            >
+              <template #lead>
+                <Shield :size="14" :stroke-width="1.75" />
+              </template>
+            </AppSelect>
+          </div>
 
-          <span class="toolbar-spacer"></span>
+          <div class="toolbar-group toolbar-model">
+            <span class="toolbar-spacer"></span>
 
-          <AppSelect
-            label="选择模型"
-            align="right"
-            :title="modelTitle"
-            :model-value="state.selectedModelId ?? ''"
-            :options="modelOptions"
-            placeholder="未配置模型"
-            :disabled="isBusy || state.models.length === 0"
-            @update:model-value="onModelPick"
-          >
-            <template #lead>
-              <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
-            </template>
-          </AppSelect>
+            <AppSelect
+              label="选择模型"
+              align="right"
+              :title="modelTitle"
+              :model-value="state.selectedModelId ?? ''"
+              :options="modelOptions"
+              placeholder="未配置模型"
+              :disabled="isBusy || state.models.length === 0"
+              @update:model-value="onModelPick"
+            >
+              <template #lead>
+                <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
+              </template>
+            </AppSelect>
 
-          <button
-            v-if="state.streaming && state.streaming.runId"
-            type="button"
-            class="send-button stop"
-            aria-label="停止生成"
-            title="停止生成"
-            @click="stop"
-          >
-            <LoaderCircle v-if="stopping" :size="16" class="spin" />
-            <Square v-else :size="12" fill="currentColor" :stroke-width="1" />
-          </button>
-          <button
-            v-else-if="state.streaming"
-            type="button"
-            class="send-button"
-            aria-label="正在创建回复"
-            disabled
-          >
-            <LoaderCircle :size="17" class="spin" />
-          </button>
-          <button
-            v-else
-            type="submit"
-            class="send-button"
-            :disabled="!canSend"
-            :aria-label="hasDraftContent && !draft.trim() ? '发送附件' : '发送消息'"
-            :title="hasDraftContent && !draft.trim() ? '发送附件' : '发送'"
-          >
-            <ArrowUp :size="18" :stroke-width="2.2" />
-          </button>
+            <button
+              v-if="state.streaming && state.streaming.runId"
+              type="button"
+              class="send-button stop"
+              aria-label="停止生成"
+              title="停止生成"
+              @click="stop"
+            >
+              <LoaderCircle v-if="stopping" :size="16" class="spin" />
+              <Square v-else :size="12" fill="currentColor" :stroke-width="1" />
+            </button>
+            <button
+              v-else-if="state.streaming"
+              type="button"
+              class="send-button"
+              aria-label="正在创建回复"
+              disabled
+            >
+              <LoaderCircle :size="17" class="spin" />
+            </button>
+            <button
+              v-else
+              type="submit"
+              class="send-button"
+              :disabled="!canSend"
+              :aria-label="hasDraftContent && !draft.trim() ? '发送附件' : '发送消息'"
+              :title="hasDraftContent && !draft.trim() ? '发送附件' : '发送'"
+            >
+              <ArrowUp :size="18" :stroke-width="2.2" />
+            </button>
+          </div>
         </div>
       </form>
 
@@ -477,6 +482,11 @@ defineExpose({ focusInput });
   gap: 2px;
   min-height: 32px;
   margin-top: 2px;
+}
+
+/* 桌面端两组子项直接参与 toolbar 的 flex 布局（等价于没有这层 wrapper）。 */
+.toolbar-group {
+  display: contents;
 }
 
 .toolbar-spacer {
@@ -697,12 +707,64 @@ defineExpose({ focusInput });
 
 @media (max-width: 900px) {
   .composer-zone {
-    padding: 0 14px 10px;
+    padding: 0 14px calc(10px + var(--safe-bottom, 0px));
   }
 
   .composer {
     padding: 10px 8px 8px 12px;
     border-radius: 14px;
+  }
+}
+
+@media (max-width: 720px) {
+  .composer-zone {
+    padding: 0 12px calc(8px + var(--safe-bottom, 0px));
+  }
+
+  .composer textarea {
+    font-size: 16px;
+    line-height: 1.5;
+  }
+
+  .composer-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    margin-top: 4px;
+  }
+
+  .toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .toolbar-spacer {
+    display: none;
+  }
+
+  .attach-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .send-button {
+    width: 36px;
+    height: 36px;
+    flex-basis: 36px;
+    margin-left: auto;
+  }
+
+  .composer-toolbar :deep(.app-select-trigger) {
+    height: 34px;
+    max-width: 42vw;
+    font-size: 13.5px;
+  }
+
+  /* 模型名单独占一行，右侧只剩发送按钮，可以多给点宽度。 */
+  .toolbar-model :deep(.app-select-trigger) {
+    max-width: 58vw;
   }
 }
 

@@ -32,6 +32,12 @@
   --shadow-pop: 0 12px 32px rgba(15, 18, 22, 0.12), 0 2px 6px rgba(15, 18, 22, 0.06);
   --shadow-card: 0 1px 2px rgba(15, 18, 22, 0.04);
   --ease: cubic-bezier(0.22, 0.8, 0.3, 1);
+
+  /* PWA / 刘海屏安全区（非刘海设备上是 0px） */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
 }
 
 *,
@@ -46,6 +52,10 @@ body,
   height: 100%;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   margin: 0;
   background: var(--paper);
@@ -55,6 +65,16 @@ body {
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+button,
+a,
+input,
+textarea,
+[role="button"] {
+  touch-action: manipulation;
 }
 
 button,
@@ -354,6 +374,15 @@ p {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+/* 手机 / 触屏：iOS Safari 聚焦字号 < 16px 的输入框会把页面放大，统一抬到 16px。 */
+@media (max-width: 720px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

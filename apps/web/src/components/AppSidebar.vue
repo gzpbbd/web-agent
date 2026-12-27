@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   ChevronDown,
+  Download,
   Folder,
   FolderPlus,
   LogOut,
@@ -10,14 +11,17 @@ import {
   Plus,
   Search,
   Settings as SettingsIcon,
+  Share,
   Trash2,
   X,
 } from "lucide-vue-next";
 import BrandMark from "./BrandMark.vue";
+import { pwa, promptInstall } from "../lib/pwa";
 import {
   deleteConversation,
   deviceById,
   localDevice,
+  notify,
   onlineDeviceCount,
   openDeviceDialog,
   openSettings,
@@ -134,6 +138,18 @@ function onDocumentClick(event: MouseEvent): void {
 
 onMounted(() => document.addEventListener("click", onDocumentClick));
 onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
+
+async function installFromMenu(): Promise<void> {
+  accountMenuOpen.value = false;
+  if (pwa.canInstall) {
+    const outcome = await promptInstall();
+    if (outcome === "accepted") notify("正在安装到主屏幕…", "success");
+    return;
+  }
+  if (pwa.ios) {
+    notify("在 Safari 点底部的「分享」→「添加到主屏幕」，之后就能像 App 一样全屏打开。");
+  }
+}
 
 function openSettingsFromMenu(): void {
   accountMenuOpen.value = false;
@@ -434,6 +450,24 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
               </div>
               <div class="account-head-email">{{ state.user?.email ?? "未绑定邮箱" }}</div>
             </div>
+            <button
+              v-if="pwa.canInstall"
+              class="account-item"
+              type="button"
+              role="menuitem"
+              @click="installFromMenu"
+            >
+              <Download :size="14" /> 安装到主屏幕
+            </button>
+            <button
+              v-else-if="pwa.ios && !pwa.standalone"
+              class="account-item"
+              type="button"
+              role="menuitem"
+              @click="installFromMenu"
+            >
+              <Share :size="14" /> 添加到主屏幕…
+            </button>
             <button class="account-item" type="button" role="menuitem" @click="openSettingsFromMenu">
               <SettingsIcon :size="14" /> 设置
             </button>
@@ -1140,6 +1174,9 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
     inset: 0 auto 0 0;
     z-index: 60;
     width: min(84vw, 302px);
+    padding-top: calc(14px + var(--safe-top, 0px));
+    padding-bottom: calc(10px + var(--safe-bottom, 0px));
+    padding-left: calc(10px + var(--safe-left, 0px));
     transform: translateX(-102%);
     transition: transform 0.24s var(--ease);
     box-shadow: 18px 0 50px rgba(15, 18, 22, 0.12);

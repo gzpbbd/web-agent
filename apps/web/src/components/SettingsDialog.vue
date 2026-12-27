@@ -515,6 +515,7 @@ watch(
 
 .btn {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 5px;
   height: 32px;
@@ -522,6 +523,7 @@ watch(
   border-radius: 9px;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .btn.primary {
@@ -636,8 +638,60 @@ watch(
 }
 
 @media (max-width: 700px) {
+  /* 手机：底部卡片（bottom sheet），分类 tab 放到顶部横排。 */
+  .settings-backdrop {
+    padding: 0;
+    place-items: end stretch;
+  }
+
+  .settings-modal {
+    width: 100%;
+    height: min(92dvh, 100%);
+    border-radius: 18px 18px 0 0;
+    border-bottom: 0;
+  }
+
+  .settings-head {
+    padding: calc(14px + var(--safe-top, 0px)) 12px 10px 16px;
+  }
+
+  .settings-close {
+    width: 40px;
+    height: 40px;
+  }
+
+  .settings-body {
+    flex-direction: column;
+  }
+
   .settings-nav {
-    flex-basis: 120px;
+    flex: 0 0 auto;
+    flex-direction: row;
+    gap: 6px;
+    padding: 0 14px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+  }
+
+  .settings-nav button {
+    flex: 0 0 auto;
+    height: 36px;
+    padding: 0 14px;
+  }
+
+  .settings-pane {
+    padding: 12px 16px calc(20px + var(--safe-bottom, 0px));
+  }
+
+  .btn {
+    height: 36px;
+  }
+
+  .icon-btn {
+    flex-basis: 36px;
+    width: 36px;
+    height: 36px;
   }
 
   .model-key {
