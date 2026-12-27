@@ -291,12 +291,19 @@ export class RunWorker {
       // Devices mounted in this thread decide where each tool call runs.
       const mounted = await store.listThreadDevices(thread.id);
       const primaryDevice = mounted.find((device) => device.isPrimary) ?? mounted[0];
-      const deviceTargets: AgentDeviceTarget[] = mounted.map((device) => ({
-        id: device.deviceId,
-        name: device.deviceName,
-        platform: device.devicePlatform,
-        workspacePath: device.workspacePath,
-      }));
+      const deviceTargets: AgentDeviceTarget[] = await Promise.all(
+        mounted.map(async (device) => ({
+          id: device.deviceId,
+          name: device.deviceName,
+          platform: device.devicePlatform,
+          workspacePath: device.workspacePath,
+          online: device.deviceRevoked
+            ? false
+            : device.deviceLocal
+              ? true
+              : await deviceClient.isOnline(device.deviceId).catch(() => false),
+        })),
+      );
       const router = new DeviceToolRouter({
         local: tools,
         devices: deviceTargets,

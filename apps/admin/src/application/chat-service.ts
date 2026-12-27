@@ -90,6 +90,18 @@ export class ChatService {
     ]);
     const devices = online ? await this.engine.listDevices(user.id).catch(() => []) : [];
     const deviceNames = new Map(devices.map((device) => [device.id, device.name]));
+    // 每个会话额外挂载的工作区（侧栏显示 +N 徽标），一次批量查询；引擎离线时省略。
+    const extras = online
+      ? await this.engine
+          .threadDevicesForThreads(conversations.map((conversation) => conversation.id))
+          .catch(() => [])
+      : [];
+    const extrasByThread = new Map<string, ThreadDeviceDto[]>();
+    for (const { threadId, ...device } of extras) {
+      const list = extrasByThread.get(threadId) ?? [];
+      list.push(device);
+      extrasByThread.set(threadId, list);
+    }
     return {
       user,
       // v6 起账号是个人登录态，不再有「切换用户」；users 只回自己，避免把别人的用户名/邮箱发给前端。
@@ -100,7 +112,10 @@ export class ChatService {
         ...workspace,
         deviceName: deviceNames.get(workspace.deviceId),
       })),
-      conversations: conversations.map(toPublicConversation),
+      conversations: conversations.map((conversation) => ({
+        ...toPublicConversation(conversation),
+        extraWorkspaces: extrasByThread.get(conversation.id) ?? [],
+      })),
       engineOnline: online,
     };
   }
@@ -347,6 +362,17 @@ export class ChatService {
       },
     });
     return { conversationId, workspaceId };
+  }
+
+  /** Removes a mounted (non-primary) workspace from a conversation. */
+  async removeDevice(
+    userId: string,
+    conversationId: string,
+    deviceId: string,
+  ): Promise<{ removed: boolean }> {
+    await this.requireConversation(userId, conversationId);
+    await this.engine.removeThreadDevice(conversationId, deviceId);
+    return { removed: true };
   }
 
   async getMessages(userId: string, conversationId: string): Promise<ThreadMessagesDto> {

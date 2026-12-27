@@ -26,6 +26,7 @@ import {
 } from "../infrastructure/persistence/store.ts";
 import {
   DeviceNotAccessibleError,
+  PrimaryDeviceError,
   ThreadNotFoundError,
 } from "../application/thread-service.ts";
 import { HttpError, errorBody, parseInput } from "./errors.ts";
@@ -205,6 +206,36 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
       }
       throw error;
     }
+  });
+
+  /** 解绑一个已挂载的非主工作区（主工作区是会话的默认目录，不能移除）。 */
+  app.delete("/v1/threads/:threadId/devices/:deviceId", async (request) => {
+    const { threadId, deviceId } = request.params as { threadId: string; deviceId: string };
+    try {
+      const removed = await threadService.removeDevice(threadId, deviceId);
+      if (!removed) throw new HttpError(404, "DEVICE_NOT_MOUNTED", "该设备没有挂载到这个会话");
+      return { removed: true };
+    } catch (error) {
+      if (error instanceof ThreadNotFoundError) {
+        throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+      }
+      if (error instanceof PrimaryDeviceError) {
+        throw new HttpError(409, "PRIMARY_DEVICE_IMMUTABLE", error.message);
+      }
+      throw error;
+    }
+  });
+
+  /** 批量取多个会话额外挂载的工作区（侧栏 +N 徽标用），只返回非主行。 */
+  app.get("/v1/thread-devices", async (request) => {
+    const query = request.query as Record<string, string | undefined>;
+    const threadIds = (query.threadIds ?? "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0)
+      .slice(0, 500);
+    if (threadIds.length === 0) return { devices: [] };
+    return { devices: await threadService.listExtraThreadDevices(threadIds) };
   });
 
   app.delete("/v1/threads/:threadId", async (request) => {

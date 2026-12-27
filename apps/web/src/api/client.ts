@@ -180,6 +180,12 @@ export const api = {
       { workspaceId },
     ),
 
+  removeConversationDevice: (conversationId: string, deviceId: string) =>
+    request<{ removed: boolean }>(
+      "DELETE",
+      `/api/conversations/${encodeURIComponent(conversationId)}/devices/${encodeURIComponent(deviceId)}`,
+    ),
+
   renameWorkspace: (workspaceId: string, name: string) =>
     request<{ workspace: WorkspaceDto }>(
       "PATCH",

@@ -31,9 +31,22 @@ Runner ◀── WebSocket ── gateway ×M ◀── Redis 发布/订阅 ─�
 | --- | --- |
 | `engine_devices` | 设备：`id`、`user_id`、`name`、`kind`（`local` / `runner`）、`platform`、`default_path`、`revoked_at`、`last_seen_at` |
 | `admin_workspaces.device_id` | 工作区 = 某台设备上的一个目录；创建工作区时绑定设备 |
-| `engine_thread_devices` | 会话挂载的设备：每台设备在一个会话里对应一个工作区，`is_primary` 为默认目标 |
+| `engine_thread_devices` | 会话挂载的工作区：`(thread_id, device_id)` 唯一 —— 每台设备在一个会话里只对应一个目录；`is_primary` 为默认目标（主工作区） |
 
 每个用户自动拥有一个本机设备 `dev_local:<userId>`，`kind=local`，无需 Runner。
+
+## 会话的工作区集合（挂载 / 移除）
+
+一个会话 = **主工作区**（创建会话时选的，`is_primary`）+ 若干 **额外工作区**（其它设备各至多一个目录）。
+
+- **挂载**：`POST /api/conversations/:id/devices { workspaceId }` → `engine_thread_devices` 加一行非主记录（工作区带设备，所以挂的是「工作区」而不是抽象的「设备」）。
+  同一台设备已经挂过就不能再挂它家的别的目录（主键 `(thread_id, device_id)`）；想换目录只能从会话移除再挂、或新开会话。
+- **移除**：`DELETE /api/conversations/:id/devices/:deviceId`（engine `DELETE /v1/threads/:id/devices/:deviceId`）。主工作区是会话的默认目录，移除会被拒绝（409 `PRIMARY_DEVICE_IMMUTABLE`）。
+- **列表**：`GET /api/conversations/:id/devices` 返回本会话所有挂载行（`online`、`revoked`），输入区的「工作区」面板据此渲染。
+- **侧栏徽标**：bootstrap 时管理端调 `GET /v1/thread-devices?threadIds=…` 批量取各会话的非主行，附在 `ConversationDto.extraWorkspaces`；侧栏在会话标题后显示 `+N`，hover 列出「设备 · 目录」。会话只归在主工作区分组下，不在其它工作区下重复出现。
+- **设备离职**：设备被吊销（`revoked_at`）后挂载行仍在，`revoked=true`、`deviceName` 兜底为「已删除的设备」、`online=false`；面板里显示「已删除的设备」，只能移除。
+- **模型视角**：系统提示的设备列表带 `（离线）` 标记，并说明「省略 device 的调用发给主设备；主设备离线或要用别的设备时显式传 device 参数，或告诉用户该设备离线」。
+- **多端续聊**：会话状态全在服务端，任何浏览器（电脑 / 手机）打开同一个 `/c/:id` 都能接着聊；设备下线不影响对话本身，只影响落到那台设备的工具调用。
 
 ## 设备凭证
 
@@ -121,6 +134,18 @@ pnpm test:ui                                   # 设备对话框与 Runner 命�
 
 手工：设备对话框创建 Runner 设备 → 复制 `npx -y web-agent-runner --server ... --token ...`
 → 在另一台机器运行 → 侧栏设备在线 → 会话里让模型 `read_file` 指定该设备。
+
+两个 docker runner 实测「一个会话挂多个工作区」（本机无 node 环境也能跑）：
+
+```powershell
+# 每个 runner 先在「设备」对话框里建一个设备拿 token，然后各起一个容器
+docker run -d --name runner-a -e WEBAGENT_RUNNER_SERVER=ws://host.docker.internal:4200/runner `
+  -e WEBAGENT_RUNNER_TOKEN=<token-a> -e WEBAGENT_RUNNER_NAME=runner-a -v runner_a_data:/data web-agent-runner
+# 建工作区：POST /api/workspaces { path: "/data", deviceId: <device-a-id> }
+# 会话输入区「工作区」菜单 → 挂载工作区… → 选 runner-a 的 /data；侧栏会话标题出现 +1
+# 让模型用 run_shell device=runner-a 写文件；docker stop runner-a 后菜单显示「离线」，模型也会在系统提示里看到（离线）
+# 「工作区」菜单里点 × 移除 → 侧栏 +1 消失；主工作区没有移除按钮（接口返回 409 PRIMARY_DEVICE_IMMUTABLE）
+```
 
 ## 面试讲解要点
 

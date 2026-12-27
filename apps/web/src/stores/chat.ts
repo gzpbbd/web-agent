@@ -313,13 +313,40 @@ export async function enrollDevice(workspaceId: string): Promise<boolean> {
     await api.enrollDevice(state.currentId, workspaceId);
     const { devices } = await api.threadDevices(state.currentId);
     state.threadDevices = devices;
+    syncConversationExtras(state.currentId);
     const mounted = devices.find((device) => device.workspaceId === workspaceId);
-    notify(`已挂载设备「${mounted?.deviceName ?? "设备"}」`, "success");
+    notify(`已挂载工作区「${mounted?.workspaceName ?? "工作区"}」`, "success");
     return true;
   } catch (error) {
-    notify(`挂载设备失败：${errorMessage(error)}`, "error");
+    notify(`挂载工作区失败：${errorMessage(error)}`, "error");
     return false;
   }
+}
+
+/** 从会话移除一个额外挂载的工作区（主工作区不能移除）。 */
+export async function removeDevice(deviceId: string): Promise<boolean> {
+  const conversationId = state.currentId;
+  if (!conversationId) return false;
+  try {
+    await api.removeConversationDevice(conversationId, deviceId);
+    const { devices } = await api.threadDevices(conversationId);
+    if (state.currentId === conversationId) {
+      state.threadDevices = devices;
+      syncConversationExtras(conversationId);
+    }
+    notify("已从会话移除该工作区", "success");
+    return true;
+  } catch (error) {
+    notify(`移除工作区失败：${errorMessage(error)}`, "error");
+    return false;
+  }
+}
+
+/** 把当前会话的 threadDevices（非主行）同步到会话对象上，侧栏 +N 徽标据此显示。 */
+function syncConversationExtras(conversationId: string): void {
+  const conversation = state.conversations.find((item) => item.id === conversationId);
+  if (!conversation) return;
+  conversation.extraWorkspaces = state.threadDevices.filter((device) => !device.isPrimary);
 }
 
 async function loadThreadDevices(conversationId: string, generation: number): Promise<void> {
@@ -327,6 +354,7 @@ async function loadThreadDevices(conversationId: string, generation: number): Pr
     const { devices } = await api.threadDevices(conversationId);
     if (generation !== selectGeneration || state.currentId !== conversationId) return;
     state.threadDevices = devices;
+    syncConversationExtras(conversationId);
   } catch {
     // 管理端没有这个接口时，头部只显示工作区所在设备。
   }
@@ -462,7 +490,13 @@ export async function choosePermissionMode(mode: PermissionMode): Promise<void> 
 function upsertConversation(conversation: ConversationDto): void {
   const index = state.conversations.findIndex((item) => item.id === conversation.id);
   if (index >= 0) {
-    state.conversations.splice(index, 1, conversation);
+    const existing = state.conversations[index]!;
+    // 标题/权限等局部更新不会带回 extraWorkspaces，保留已有的那份。
+    state.conversations.splice(index, 1, {
+      ...existing,
+      ...conversation,
+      extraWorkspaces: conversation.extraWorkspaces ?? existing.extraWorkspaces,
+    });
   } else {
     state.conversations.unshift(conversation);
   }
@@ -1099,6 +1133,9 @@ export async function attachFiles(files: File[]): Promise<void> {
       safeLocalSet("wa.lastConversation", conversation.id);
       persistConversation(conversation.id);
       selectGeneration += 1;
+      // 新会话刚创建：把它的（主）工作区读出来，输入区的工作区菜单才有内容。
+      state.threadDevices = [];
+      void loadThreadDevices(conversation.id, selectGeneration);
     }
     const { attachments } = await api.uploadAttachments(conversationId, files);
     if (state.currentId === conversationId) {
@@ -1234,6 +1271,8 @@ export async function sendMessage(rawText: string): Promise<boolean> {
       safeLocalSet("wa.lastConversation", conversation.id);
       persistConversation(conversation.id);
       selectGeneration += 1;
+      state.threadDevices = [];
+      void loadThreadDevices(conversation.id, selectGeneration);
     }
   } catch (error) {
     state.runError = errorMessage(error);

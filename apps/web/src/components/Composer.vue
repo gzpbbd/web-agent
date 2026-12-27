@@ -27,7 +27,7 @@ import {
   removeAttachment,
   state,
 } from "../stores/chat";
-import DeviceMenu from "./DeviceMenu.vue";
+import WorkspaceMenu from "./WorkspaceMenu.vue";
 import AppSelect, { type SelectOption } from "./AppSelect.vue";
 import type { PermissionMode } from "@web-agent/contracts";
 import type { AttachmentDto } from "@web-agent/contracts";
@@ -316,9 +316,12 @@ defineExpose({ focusInput });
             <Paperclip v-else :size="14" />
           </button>
 
+          <!-- 已有会话：显示本会话挂载的工作区（主 + 可挂载 / 移除）；新会话：选主工作区 -->
+          <WorkspaceMenu v-if="state.currentId" />
           <AppSelect
+            v-else
             label="选择工作区"
-            title="选择工作区（切换工作区会开始一个新会话）"
+            title="选择工作区（新会话的主工作区）"
             :model-value="state.selectedWorkspaceId ?? ''"
             :options="workspaceOptions"
             placeholder="选择工作区"
@@ -329,8 +332,6 @@ defineExpose({ focusInput });
               <Folder :size="14" :stroke-width="1.75" />
             </template>
           </AppSelect>
-
-          <DeviceMenu />
 
           <AppSelect
             label="选择权限模式"

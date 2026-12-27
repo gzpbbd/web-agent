@@ -215,6 +215,9 @@ def main() -> None:
         ok("inline sidebar rename: Esc cancels, Enter saves through API and updates header/composer")
 
         print("== 第二个工作区 + 输入框切换工作区 ==")
+        # 已有会话的输入区显示的是「本会话的工作区」菜单；要选/建新会话的主工作区先回到首页
+        page.locator(".new-chat").first.click()
+        page.locator(".chat-view.is-home").wait_for(state="visible")
         create_workspace_from_composer(page, dir_b)
         page.locator(".workspace-name").filter(has_text=name_b).wait_for(state="visible")
         page.locator(".chat-view.is-home").wait_for(state="visible")
