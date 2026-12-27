@@ -161,20 +161,37 @@ function exportTranscript(): void {
 
 @media (max-width: 900px) {
   .chat-header {
-    padding: 8px 14px 4px;
+    padding: 6px 8px 4px 6px;
+    /* 独立 App（状态栏透明）时给刘海留出空间。 */
+    padding-top: calc(6px + var(--safe-top, 0px));
+    padding-left: calc(6px + var(--safe-left, 0px));
+    padding-right: calc(8px + var(--safe-right, 0px));
   }
 
   .menu-button {
     display: grid;
+    width: 40px;
+    height: 40px;
+  }
+
+  .title-block {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
   }
 
   .title {
     font-size: 15px;
-    max-width: 40vw;
+    max-width: 100%;
   }
 
   .workspace-label {
     display: none;
+  }
+
+  .icon-action {
+    width: 40px;
+    height: 40px;
   }
 }
 </style>

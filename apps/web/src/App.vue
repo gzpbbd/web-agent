@@ -37,6 +37,18 @@ const remoteDevice = computed(() => {
 let healthTimer: ReturnType<typeof setInterval> | null = null;
 let stopUrlRouting: (() => void) | null = null;
 
+/* 离线（PWA 从缓存打开）时给一句人话提示，并在网络恢复后自动重连。 */
+const offline = ref(false);
+
+function onOnline(): void {
+  offline.value = false;
+  if (!state.ready) void bootstrap();
+}
+
+function onOffline(): void {
+  offline.value = true;
+}
+
 async function submitWorkspace(): Promise<void> {
   const pathInput = workspacePath.value.trim();
   if (!pathInput) {
@@ -122,6 +134,9 @@ watch(
 );
 
 onMounted(() => {
+  offline.value = navigator.onLine === false;
+  window.addEventListener("online", onOnline);
+  window.addEventListener("offline", onOffline);
   window.addEventListener("keydown", onGlobalKeydown);
   window.addEventListener("dragenter", onWindowDragEnter);
   window.addEventListener("dragover", onWindowDragOver);
@@ -136,6 +151,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("online", onOnline);
+  window.removeEventListener("offline", onOffline);
   window.removeEventListener("keydown", onGlobalKeydown);
   window.removeEventListener("dragenter", onWindowDragEnter);
   window.removeEventListener("dragover", onWindowDragOver);
@@ -182,10 +199,13 @@ onBeforeUnmount(() => {
     <div v-else class="fatal-screen">
       <div class="fatal-card">
         <BrandMark :size="44" />
-        <p class="fatal-eyebrow">WEB-AGENT / 无法连接</p>
-        <h1>工作台没有连上</h1>
-        <p class="fatal-message">{{ state.bootError }}</p>
-        <p class="fatal-hint">
+        <p class="fatal-eyebrow">{{ offline ? "WEB-AGENT / 离线" : "WEB-AGENT / 无法连接" }}</p>
+        <h1>{{ offline ? "当前处于离线状态" : "工作台没有连上" }}</h1>
+        <p class="fatal-message">
+          {{ offline ? "应用外壳已经从缓存打开，但网络暂时不可用。" : state.bootError }}
+        </p>
+        <p v-if="offline" class="fatal-hint">恢复网络后会自动重新连接，也可以点下面的按钮立即重试。</p>
+        <p v-else class="fatal-hint">
           确认 PostgreSQL 与管理端已经启动（pnpm dev:backend），并且 .env 里配置了 DEEPSEEK_API_KEY，然后重新连接。
         </p>
         <button class="retry-button" type="button" @click="bootstrap">
@@ -290,6 +310,8 @@ onBeforeUnmount(() => {
   display: flex;
   width: 100%;
   height: 100%;
+  /* 移动浏览器地址栏显隐会改视口高度：用 dvh 让整屏始终正好一屏高。 */
+  height: 100dvh;
   min-height: 0;
   overflow: hidden;
   background: var(--paper);
@@ -675,7 +697,7 @@ onBeforeUnmount(() => {
   }
 
   .toast {
-    bottom: 122px;
+    bottom: calc(122px + var(--safe-bottom, 0px));
   }
 }
 </style>

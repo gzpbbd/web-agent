@@ -64,6 +64,8 @@ async function decide(approved: boolean): Promise<void> {
 
 .approval-modal {
   width: min(520px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
   padding: 22px;
   border-radius: 18px;
   background: var(--paper);
@@ -201,5 +203,21 @@ async function decide(approved: boolean): Promise<void> {
 .approval-btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+@media (max-width: 640px) {
+  .approval-backdrop {
+    padding: 12px;
+    padding-bottom: calc(12px + var(--safe-bottom, 0px));
+  }
+
+  .approval-modal {
+    padding: 18px;
+    border-radius: 16px;
+  }
+
+  .approval-btn {
+    padding: 10px 18px;
+  }
 }
 </style>

@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev": "vite",
     "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
-    "test": "tsx --test test/routing.test.ts test/stream-steps.test.ts test/question.test.ts",
+    "test": "tsx --test test/routing.test.ts test/stream-steps.test.ts test/question.test.ts test/pwa.test.ts",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

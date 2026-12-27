@@ -187,62 +187,65 @@ function openRunTrace(runId: string | null | undefined): void {
           </div>
 
           <footer v-if="!live" class="assistant-footer">
-            <span class="msg-time" :title="fullTime">{{ timeText }}</span>
-            <span v-if="modelText || usageText" class="meta-separator">·</span>
-            <span v-if="modelText" class="meta-text">{{ modelText }}</span>
-            <template v-if="modelText && usageText">
-              <span class="meta-separator">·</span>
-            </template>
-            <span v-if="usageText" class="meta-text">{{ usageText }}</span>
-            <span v-if="message.meta?.steps && message.meta.steps > 1" class="meta-text">
-              · {{ message.meta.steps }} 步
-            </span>
-            <span class="footer-spacer"></span>
-            <button
-              v-if="message.content"
-              class="copy-button"
-              type="button"
-              :aria-label="copied ? '已复制回复' : '复制回复'"
-              :title="copied ? '已复制' : '复制回复'"
-              @click="copyMessage"
-            >
-              <Check v-if="copied" :size="13" />
-              <Copy v-else :size="13" />
-              <span>{{ copied ? "已复制" : "复制" }}</span>
-            </button>
-            <button
-              v-if="canRetry"
-              class="copy-button"
-              type="button"
-              aria-label="重新生成这条回答"
-              title="重新生成（用当前模型重跑这一轮）"
-              @click="retryLastRun()"
-            >
-              <RotateCcw :size="13" />
-              <span>重新生成</span>
-            </button>
-            <button
-              v-if="canFork"
-              class="copy-button"
-              type="button"
-              aria-label="从这条回答分叉新会话"
-              title="从这条回答分叉：复制到这里为止的对话到新会话，继续往下聊"
-              @click="forkCurrent(message.ordinal)"
-            >
-              <LoaderCircle v-if="state.forking" :size="13" class="spin" />
-              <GitFork v-else :size="13" />
-              <span>分叉</span>
-            </button>
-            <button
-              v-if="message.runId && !live"
-              class="copy-button"
-              type="button"
-              aria-label="查看这次运行的执行轨迹"
-              title="查看这次运行的执行轨迹"
-              @click="openRunTrace(message.runId)"
-            >
-              <ListTree :size="13" />
-            </button>
+            <div class="footer-meta">
+              <span class="msg-time" :title="fullTime">{{ timeText }}</span>
+              <span v-if="modelText || usageText" class="meta-separator">·</span>
+              <span v-if="modelText" class="meta-text">{{ modelText }}</span>
+              <template v-if="modelText && usageText">
+                <span class="meta-separator">·</span>
+              </template>
+              <span v-if="usageText" class="meta-text">{{ usageText }}</span>
+              <span v-if="message.meta?.steps && message.meta.steps > 1" class="meta-text">
+                · {{ message.meta.steps }} 步
+              </span>
+            </div>
+            <div class="footer-actions">
+              <button
+                v-if="message.content"
+                class="copy-button"
+                type="button"
+                :aria-label="copied ? '已复制回复' : '复制回复'"
+                :title="copied ? '已复制' : '复制回复'"
+                @click="copyMessage"
+              >
+                <Check v-if="copied" :size="13" />
+                <Copy v-else :size="13" />
+                <span>{{ copied ? "已复制" : "复制" }}</span>
+              </button>
+              <button
+                v-if="canRetry"
+                class="copy-button"
+                type="button"
+                aria-label="重新生成这条回答"
+                title="重新生成（用当前模型重跑这一轮）"
+                @click="retryLastRun()"
+              >
+                <RotateCcw :size="13" />
+                <span>重新生成</span>
+              </button>
+              <button
+                v-if="canFork"
+                class="copy-button"
+                type="button"
+                aria-label="从这条回答分叉新会话"
+                title="从这条回答分叉：复制到这里为止的对话到新会话，继续往下聊"
+                @click="forkCurrent(message.ordinal)"
+              >
+                <LoaderCircle v-if="state.forking" :size="13" class="spin" />
+                <GitFork v-else :size="13" />
+                <span>分叉</span>
+              </button>
+              <button
+                v-if="message.runId && !live"
+                class="copy-button"
+                type="button"
+                aria-label="查看这次运行的执行轨迹"
+                title="查看这次运行的执行轨迹"
+                @click="openRunTrace(message.runId)"
+              >
+                <ListTree :size="13" />
+              </button>
+            </div>
           </footer>
         </div>
       </div>
@@ -408,12 +411,30 @@ function openRunTrace(runId: string | null | undefined): void {
 .assistant-footer {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   min-height: 22px;
   margin-top: 6px;
   color: var(--faint);
   font-size: 11px;
   line-height: 1.5;
+}
+
+.footer-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .msg-time {
@@ -432,15 +453,12 @@ function openRunTrace(runId: string | null | undefined): void {
   color: #c9cbd0;
 }
 
-.footer-spacer {
-  flex: 1;
-}
-
 .copy-button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 3px 7px;
+  white-space: nowrap;
   margin-right: -4px;
   border-radius: 6px;
   color: var(--muted);
@@ -499,6 +517,12 @@ function openRunTrace(runId: string | null | undefined): void {
 
   .user-actions .copy-button {
     opacity: 1;
+  }
+
+  /* 窄屏：元信息一行，操作按钮另起一行靠右，避免“复制”被挤成竖排。 */
+  .footer-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
   }
 }
 </style>

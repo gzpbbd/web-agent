@@ -119,3 +119,16 @@
         3. 前端 QuestionComposer 占住输入区（不是全屏弹窗）：一题一屏 + 1/N、选项带描述、多选、自由输入“其他”、跳过提问 / 上一题 / 下一题 / 提交回答；轨迹抽屉列出 question.* 步骤。
         4. 管理端 GET /api/questions、POST /api/questions/:id/reply；只能回答自己会话的提问（按 admin_conversations.user_id 过滤）。
     验证：apps/engine/test/ask-user.test.ts 8 项、apps/web/test/question.test.ts 4 项、scripts/ui-check-ask-user.py 5 项（真实 GLM-5.4 + Playwright，多题 / 多选 / 自由输入 / 跳过 / 轨迹 / 隔离）。
+
+
+第八版：
+    同时支持PC端、移动端浏览器交互，支持 pwa（Progressive Web App）方式，并保存交互友好、前端样式正常/简洁/美观
+
+    第八版实现说明：
+        1. 响应式：≤900px 侧栏改抽屉（点遮罩关闭）+ 头部菜单按钮；≤720px 输入区工具栏摊成两行（附件/工作区/权限；模型+发送）、输入框 16px、轨迹抽屉 tab 横向滚动；≤620px 消息底部元信息与操作按钮分两行、操作按钮常显；设置弹窗改底部卡片 + 顶部横排 tab；触控目标 36–40px。
+        2. 刘海屏 / 软键盘：viewport-fit=cover + env(safe-area-inset-*) 四个变量；.app-shell 用 100dvh；viewport meta 加 interactive-widget=resizes-content。
+        3. PWA：public/manifest.webmanifest（standalone / theme_color / 192+512+maskable 图标，scripts/make-pwa-icons.py 生成）；
+           手写 public/sw.js（导航 network-first 回退缓存 index.html，同源静态资源 stale-while-revalidate，永不缓存 /api）；
+           仅生产构建 + 安全上下文注册（src/lib/pwa.ts）；账号菜单「安装到主屏幕」/ iOS「添加到主屏幕…」；离线提示 + 网络恢复自动重连。
+        4. 局域网手机访问：WEB_HOST=0.0.0.0（默认仍 127.0.0.1），文档给出手机地址与 HTTPS 安装要求（docs/features/mobile-pwa.md）。
+    验证：apps/web/test/pwa.test.ts 3 项；scripts/ui-check-v8-mobile.py 9 项（390×844 手机视口布局 + vite preview 生产构建的 manifest / Service Worker / 离线重连）。
