@@ -92,3 +92,7 @@
        新增 admin_sessions（id = sha256(token)、expires_at）与 admin_email_codes（email、purpose、code_hash、attempts、expires_at、consumed_at）。
     5. 文档：docs/ 下新增 features/accounts.md、features/models.md，更新 features/interaction.md（分叉位置 / 时间 / 重新生成 / 拖拽 / 导出）与 index.md。
     验证：scripts/smoke-auth-models.ts 8 项接口检查；scripts/ui-check-v6.py 14 项 Playwright 检查；scripts/smoke.ts 16 项（真实模型）回归通过。
+
+
+第七版：
+    支持 skill、mcp、agents.md（可能是其它名称）、定时任务功能，使得与 codex\dsh\claude-code这些 agent harness 一样具备这些核心功能
