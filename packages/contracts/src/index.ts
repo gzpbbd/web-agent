@@ -8,11 +8,8 @@ export const MAX_MESSAGE_CHARS = 20_000;
 
 // 创建工作区只需要输入一个已存在的本机目录路径；名称取文件夹名，之后可在侧栏修改。
 export const createWorkspaceSchema = z.object({
-  path: z
-    .string()
-    .trim()
-    .min(1, "请输入工作区路径")
-    .max(500, "目录路径过长"),
+  /** 公开 runner 上由服务端生成 `<根目录>/<用户名>`，可以留空；私有设备/本机必须填。 */
+  path: z.string().trim().max(500, "目录路径过长").optional().default(""),
   // 省略时默认为本机设备（引擎所在电脑）。指定时路径位于该设备上。
   deviceId: z.string().min(1).optional(),
 });
@@ -24,6 +21,8 @@ export const enrollDeviceSchema = z.object({
 export const createDeviceSchema = z.object({
   userId: z.string().min(1),
   name: z.string().trim().min(1, "请输入设备名称").max(40, "设备名称过长"),
+  /** 公开设备（仅管理员可建）：所有用户都能用它的工作区；默认私有。 */
+  visibility: z.enum(["private", "public"]).optional(),
 });
 
 /* --------------------------- v6: accounts -------------------------- */
@@ -249,6 +248,8 @@ export interface UserDto {
   displayName: string;
   email: string | null;
   emailVerified: boolean;
+  /** v9：管理员（可创建/管理公开设备）。 */
+  role: "user" | "admin";
   createdAt: string;
 }
 
@@ -324,6 +325,10 @@ export interface DeviceDto {
   name: string;
   /** 'local' = 引擎所在电脑本身；'runner' = 通过 Runner 接入的设备。 */
   kind: "local" | "runner";
+  /** v9：private = 只有主人可用；public = 管理员注册、所有用户可用（各自子目录）。 */
+  visibility: "private" | "public";
+  /** 当前请求者能不能管理这台设备（所有者或管理员）。 */
+  owned: boolean;
   platform: string | null;
   defaultPath: string | null;
   online: boolean;

@@ -27,6 +27,7 @@
 | [[features/schedules.md|定时任务]] | `features/schedules.md` | v7：绑定会话的 5 段 cron 定时任务、乐观 claim 调度器、`schedule_*` 工具、API 与面板 |
 | [[benchmarks/blog-task.md|复杂任务基准]] | `benchmarks/blog-task.md` | v5：让 agent 从零实现并启动个人博客的基准：预算、校验项、运行记录与 harness 迭代 |
 | [[features/mobile-pwa.md|移动端与 PWA]] | `features/mobile-pwa.md` | v8：手机/桌面一套响应式界面（抽屉侧栏、输入区两行工具栏、底部卡片设置）、安全区 + 100dvh、manifest + 手写 Service Worker（离线 App 外壳、不缓存 /api）、安装入口 |
+| [[security.md|安全加固]] | `security.md` | v9：生产硬性校验、限流表、多租户隔离（私有/公开 runner + uid 隔离）、SSRF 防护、安全头、审计事件与日志 |
 | [[deployment.md|公网部署]] | `deployment.md` | 公网拓扑、环境变量与密钥、Caddy 反向代理、Runner 分发（npx）、上线前的鉴权警告与安全清单 |
 
 ## 约定

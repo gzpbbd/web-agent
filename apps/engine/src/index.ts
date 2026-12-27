@@ -78,12 +78,14 @@ const compaction = new CompactionService({
   triggerTokens: env.compactTriggerTokens,
   maxFailures: env.compactMaxFailures,
 });
-const mcpManager = new McpManager({ clientName: "web-agent", clientVersion: "0.6.0" });
+// v9：公网部署默认关掉 MCP（stdio 会在引擎主机上 spawn 进程，属于多租户风险面）。
+const mcpManager = env.mcpEnabled ? new McpManager({ clientName: "web-agent", clientVersion: "0.6.0" }) : null;
+if (!env.mcpEnabled) console.log("[engine] MCP_ENABLED=false：MCP 已禁用");
 const worker = new RunWorker({
   store,
   tools,
   deviceClient,
-  mcp: mcpManager,
+  ...(mcpManager ? { mcp: mcpManager } : {}),
   providerFactory: (config, context) =>
     createModelProvider(config, env.modelTimeoutMs, { ...context, httpLog }),
   maxSteps: env.agentMaxSteps,
@@ -119,6 +121,7 @@ scheduleRunner.start();
 const threadService = new ThreadService(store, worker, {
   client: deviceClient,
   tokenSecret: env.deviceTokenSecret,
+  localDeviceEnabled: env.localDeviceEnabled,
 });
 const trace = new TraceService(store);
 const app = await buildEngineServer({ env, store, threadService, trace, schedules: scheduleService });
@@ -156,7 +159,7 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`[engine] ${signal} received, shutting down...`);
   await worker.stop().catch(() => undefined);
   scheduleRunner.stop();
-  await mcpManager.close().catch(() => undefined);
+  await mcpManager?.close().catch(() => undefined);
   await httpLog.close().catch(() => undefined);
   await deviceClient.stop().catch(() => undefined);
   await closeRedisPair(redis).catch(() => undefined);

@@ -26,6 +26,8 @@ import type { DeviceInvokePort } from "./device-router.ts";
 export interface DeviceServices {
   client: DeviceInvokePort;
   tokenSecret: string;
+  /** v9：公网部署默认关掉「引擎所在电脑本身」这个隐式本机设备。 */
+  localDeviceEnabled?: boolean;
 }
 
 /**
@@ -130,11 +132,13 @@ export class ThreadService {
 
   /* ------------------------------ devices --------------------------- */
 
-  private async toDeviceDto(device: DeviceRecord): Promise<DeviceDto> {
+  private async toDeviceDto(device: DeviceRecord, requesterId?: string, canManage = false): Promise<DeviceDto> {
     return {
       id: device.id,
       name: device.name,
       kind: device.kind,
+      visibility: device.visibility,
+      owned: canManage || device.userId === requesterId,
       platform: device.platform,
       defaultPath: device.defaultPath,
       online:
@@ -147,17 +151,18 @@ export class ThreadService {
   }
 
   async listDevices(userId: string): Promise<DeviceDto[]> {
-    const devices = await this.store.listDevices(userId);
-    return Promise.all(devices.map((device) => this.toDeviceDto(device)));
+    const devices = await this.store.listDevices(userId, this.devices.localDeviceEnabled ?? true);
+    return Promise.all(devices.map((device) => this.toDeviceDto(device, userId)));
   }
 
   /** Registers a Runner device and returns its one-time credential. */
-  async createDevice(userId: string, name: string): Promise<DeviceCreatedDto> {
+  async createDevice(userId: string, name: string, visibility: "private" | "public" = "private"): Promise<DeviceCreatedDto> {
     const device = await this.store.createDevice({
       id: `dev_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
       userId,
       name,
       kind: "runner",
+      visibility,
     });
     return {
       device: await this.toDeviceDto(device),

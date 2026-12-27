@@ -132,10 +132,61 @@
            仅生产构建 + 安全上下文注册（src/lib/pwa.ts）；账号菜单「安装到主屏幕」/ iOS「添加到主屏幕…」；离线提示 + 网络恢复自动重连。
         4. 局域网手机访问：WEB_HOST=0.0.0.0（默认仍 127.0.0.1），文档给出手机地址与 HTTPS 安装要求（docs/features/mobile-pwa.md）。
     验证：apps/web/test/pwa.test.ts 3 项；scripts/ui-check-v8-mobile.py 9 项（390×844 手机视口布局 + vite preview 生产构建的 manifest / Service Worker / 离线重连）。
+    
+第九版：部署到公网 + 安全加固 + 私有 / 公开 runner
 
-    （第八版补充）按手机实测反馈再调三处：
-        1. 计划（todo_write）不再占对话顶部，改成挂在输入区上方的胶囊条：收起显示「◐ 计划 1/3 · 当前步骤」，点开向上展开完整清单（可滚动、完成划线），切会话自动收起。
-        2. 移动端输入区对齐 DeepSeek App：附件圆钮 + 工作区 / 模型 / 权限胶囊 chip 收进一个横向滚动条（右缘渐隐，顺序 附件→工作区→模型→权限），发送按钮固定在右侧；隐藏 token 汇总行。
-        3. 添加模型改成「先选厂商 → 填 API Key → 拉取模型列表」：config/model-providers.json 预设 9 家（DeepSeek、智谱 BigModel / GLM Coding Plan、阿里云百炼、Kimi、硅基流动、OpenRouter、OpenAI、自定义 OpenAI 兼容）；
-           GET /api/model-providers + POST /api/models/discover（用用户 key 调厂商 GET /models，12s 超时；失败回退预设并带厂商报错）；点模型自动填 模型 ID / 显示名称 / 上下文窗口。
-    验证：apps/web/test/models.test.ts 3 项；scripts/ui-check-v9-polish.py 4 项（手机视口：输入区单行 / 计划条 / 真实 DeepSeek 拉取保存删除 / 错 Key 回退）。
+    一、目标
+        把 web-agent 部署到公网服务器（https://agent.bemessage.cn）对外提供服务；项目开源，别人没有域名也要能部署（DOMAIN 为空走 HTTP）。
+        上线前做一次安全加固，防止暴力破解（撞库 / 验证码轰炸）与越权拿取其它用户信息；开放公开注册（邮箱 + 验证码）；
+        每个用户用自己的 device runner 连上服务器干活；管理员可提供「公开 runner」给没有设备的用户用。
+
+    二、部署
+        1. Docker Compose 生产编排：反向代理（80/443，自动证书 + 安全响应头）、web 静态、admin、gateway、engine×N（多节点并发）、postgres、redis（不暴露端口）；
+           后端只绑容器内网，只对外暴露 80/443；restart 策略、健康检查、日志轮转、每日 pg_dump 备份。
+        2. 有域名：https://<域名>（自动 HTTPS）；无域名：DOMAIN 为空时 HTTP :80 部署（文档注明 PWA 安装 / wss / Secure Cookie 受限）。
+        3. 配置与密钥全部从 .env 读取、不进仓库：ENGINE_INTERNAL_TOKEN / DEVICE_TOKEN_SECRET / 数据库密码用随机值，生产拒绝默认值启动；
+           .env.production.example 写明每项含义与生成命令；scripts/deploy.sh 一条命令构建 + 启动 + 健康检查。
+        4. 用户本地电脑：npx -y web-agent-runner --server wss://<域名>/runner --token dvt_… 注册为私有设备；
+           一个 runner 支持配置多个 (server, token) 连接，连到多个 web-agent 账号（每个连接 = 该账号下一个独立的私有设备）。
+
+    三、安全加固（公网必须）
+        1. 去掉默认后门 / 默认口令：生产关闭 header 鉴权（ADMIN_ALLOW_HEADER_AUTH=false，仅测试可开）；不 seed 演示账号（webagent123）；
+           ENGINE_INTERNAL_TOKEN / DEVICE_TOKEN_SECRET / 数据库密码必须随机且不允许默认值；内置管理员账号用强随机密码（部署时生成，只写服务器 .env）。
+        2. 多租户隔离：生产默认关闭「本机设备」（服务器本机不作为可操作设备）；用户只能用自己注册的私有 runner 或管理员开放的公开 runner 工作区；
+           工作区路径做 realpath 逃逸校验；生产默认关闭 MCP stdio（引擎会在服务器上 spawn 进程）。
+        3. 防爆破 / 防滥用：按 IP 限流（登录、发验证码、注册、普通 API）+ 登录失败计数落库；trustProxy 只信本机代理；
+           发验证码同邮箱冷却 + 每 IP 上限；注册 / 找回接口不泄露邮箱是否存在。
+        4. SSRF 收口：模型 baseUrl 只允许 https，DNS 解析后拒绝私网 / 环回 / 链路本地 / 云元数据地址；discover 限制超时与响应大小。
+        5. 安全响应头与 Cookie：HSTS、X-Content-Type-Options、Referrer-Policy、frame-ancestors 'none'、Permissions-Policy、CSP；
+           生产强制 Cookie Secure；上传体积限制；错误响应不回显堆栈。
+        6. 运维安全：安全组 / ufw 只开 80/443/22；SSH 改密钥登录并禁用密码（当前密码已明文暴露，需更换）；容器端口不 publish 到公网；pnpm audit。
+
+    四、公开 / 私有 runner
+        1. 设备分两类：private（用户自己注册，仅自己可见可用，默认）与 public（仅管理员可注册 / 管理，所有用户可用）。
+        2. 公开 runner 的用法：用户选公开设备的工作区后，实际工作目录是该工作区路径下以账号名命名的子目录（<path>/<username>），首次使用时创建；
+           同一公开 runner 上不同账号互相看不到对方的目录。
+        3. 公开 runner 跑在服务器的 docker 容器里，限制 CPU / 内存 / PID / 磁盘，并做账号级隔离（每个账号在容器内对应独立 Linux uid，run_shell 以该 uid 执行），
+           防止恶意用户把服务器资源打爆或读到别人文件。
+
+    五、本服务器（124.221.91.25 · bemessage.cn）上的部署内容
+        - 入口：子域名 agent.bemessage.cn（nginx 80 + 443 证书），现有 bemessage.cn 站点不动。
+        - admin ×1、gateway ×1、engine ×2（并发）、postgres、redis（仅内网）、web 静态。
+        - 1 个公开 runner 容器（资源限额）+ 2 个私有 runner 容器（管理员账号）；用户也可以在自己电脑上注册 runner。
+        - 管理员账号：强密码，可创建 / 查看公开设备。
+    验证：安全回归脚本（未登录 401、跨用户 404、header 鉴权关闭、SSRF 拒绝、限流 429、安全头 / Cookie 检查）
+        + 公网实测（注册 → 验证码 → 登录 → 建会话 → 私有 runner 挂载 → 公开 runner 子目录 → 多引擎并发）。
+
+    第九版实现说明：
+        1. 生产硬校验（NODE_ENV=production 不满足即拒绝启动）：禁止 ADMIN_ALLOW_HEADER_AUTH、强制 ADMIN_COOKIE_SECURE、
+           ENGINE_INTERNAL_TOKEN / DEVICE_TOKEN_SECRET 不得为 dev 默认值；SEED_DEMO_USERS 默认 false；ADMIN_BOOTSTRAP_EMAIL/PASSWORD 建管理员（role=admin）。
+        2. 多租户：compose 默认 LOCAL_DEVICE_ENABLED=false、MCP_ENABLED=false；用户只能用自己的私有 runner 或管理员注册的公开 runner；
+           公开 runner 工作区 = <根目录>/<用户名>（幂等创建）；公开 runner 容器内按账号 uid 隔离（工具调用交给该 uid 的常驻 worker 子进程，run_shell 以该 uid 执行，目录 700）。
+        3. 限流：admin_rate_limits 固定窗口计数（登录 IP/账号、发码 邮箱/IP、注册 IP、重置 IP、全站 API IP），429 + 安全事件；trustProxy 取真实 IP；生产无 SMTP 不回显验证码。
+        4. SSRF 收口：模型 baseUrl / discover 仅 https 且 DNS 解析后拒绝私网 / 环回 / 链路本地 / 元数据（domain/outbound-guard.ts），生产默认开启。
+        5. 日志/审计：admin_security_events 表（登录成功/失败/限流/发码/注册/改密/重置/限流命中）+ GET /api/security-events（仅管理员）；Fastify pino info 日志 + 请求日志；nginx 独立 access/error 日志；compose json-file 10m×4 轮转。
+        6. 安全头：反代 HSTS / nosniff / Referrer-Policy / X-Frame-Options / Permissions-Policy；web 容器 CSP；admin API onSend 安全头；cookie HttpOnly+SameSite=Lax+Secure。
+        7. 部署：deploy/Dockerfile.node、deploy/Dockerfile.web、deploy/docker-compose.yml（postgres/redis/admin/engine×2/gateway/web/runner-public/runner-private-1..2/caddy profile）、
+           deploy/nginx-agent.conf（宿主机 nginx + certbot）、deploy/Caddyfile（可选 caddy）、.env.production.example、scripts/deploy.sh；文档 docs/deployment.md、docs/security.md。
+        8. runner：--token 可重复 / --config runner.json 多账号连接；--isolate-users 公开 runner 按账号 uid 隔离。
+    验证：scripts/security-check.py（未登录 401 矩阵、header 鉴权关闭、跨用户 404、SSRF 拒绝、限流 429、安全头 / Secure Cookie、公开 runner 子目录与 uid 隔离）；
+        公网 https://agent.bemessage.cn 实测（注册/登录、私有 runner、公开 runner、双引擎并发）。

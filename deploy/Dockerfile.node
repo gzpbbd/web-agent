@@ -1,0 +1,25 @@
+# 后端服务镜像：admin / engine / gateway 共用（compose 里用 command 区分）。
+#   docker build -f deploy/Dockerfile.node -t webagent-node .
+FROM node:24-bookworm-slim
+WORKDIR /app
+RUN corepack enable
+
+# 先只拷贝清单，利用层缓存安装依赖。
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/contracts/package.json packages/contracts/
+COPY packages/database/package.json packages/database/
+COPY apps/admin/package.json apps/admin/
+COPY apps/engine/package.json apps/engine/
+COPY apps/gateway/package.json apps/gateway/
+COPY apps/runner/package.json apps/runner/
+RUN pnpm install --frozen-lockfile --filter @web-agent/admin... --filter @web-agent/engine... --filter @web-agent/gateway...
+
+COPY packages/contracts packages/contracts
+COPY packages/database packages/database
+COPY apps/admin/src apps/admin/src
+COPY apps/engine/src apps/engine/src
+COPY apps/gateway/src apps/gateway/src
+COPY config config
+
+ENV NODE_ENV=production
+CMD ["pnpm", "--filter", "@web-agent/admin", "start"]

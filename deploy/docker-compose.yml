@@ -1,0 +1,198 @@
+# web-agent 生产编排（单机 Docker Compose）
+#
+#   cd deploy
+#   cp ../.env.production.example .env   # 填好必填项（README/文档有说明）
+#   sudo docker compose up -d --build
+#
+# 网络：只有 80/443 由反代对外（见 nginx-agent.conf / Caddyfile）；
+#       admin(4300) / gateway(4200) 只绑本机 127.0.0.1 给反代；postgres / redis 不暴露端口。
+name: webagent
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "4"
+
+x-node-build: &node-build
+  context: ..
+  dockerfile: deploy/Dockerfile.node
+
+x-node-env: &node-env
+  NODE_ENV: production
+  DATABASE_URL: postgresql://${POSTGRES_USER:-webagent}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/${POSTGRES_DB:-webagent}
+  REDIS_URL: redis://redis:6379
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-webagent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-webagent}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-webagent} -d ${POSTGRES_DB:-webagent}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    logging: *logging
+
+  admin:
+    build: *node-build
+    command: ["pnpm", "--filter", "@web-agent/admin", "start"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *node-env
+      ADMIN_HOST: 0.0.0.0
+      ENGINE_URL: http://engine:4100
+    ports:
+      - "127.0.0.1:4300:4300"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    logging: *logging
+
+  engine:
+    build: *node-build
+    command: ["pnpm", "--filter", "@web-agent/engine", "start"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *node-env
+      ENGINE_HOST: 0.0.0.0
+      # v9 公网多租户：服务器本机不作为可操作设备；MCP stdio 会 spawn 进程，默认关。
+      LOCAL_DEVICE_ENABLED: "false"
+      MCP_ENABLED: "false"
+    # 多个引擎节点并发消费 DB 里的 run 队列（FOR UPDATE SKIP LOCKED）
+    deploy:
+      replicas: ${ENGINE_REPLICAS:-2}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    logging: *logging
+
+  gateway:
+    build: *node-build
+    command: ["pnpm", "--filter", "@web-agent/gateway", "start"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *node-env
+      GATEWAY_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:4200:4200"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    logging: *logging
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:80"
+    logging: *logging
+
+  # 公开 runner（所有用户可用）：容器内按账号 uid 隔离 + 资源限额
+  runner-public:
+    build:
+      context: ..
+      dockerfile: apps/runner/Dockerfile
+    restart: unless-stopped
+    environment:
+      WEBAGENT_RUNNER_SERVER: ws://gateway:4200/runner
+      WEBAGENT_RUNNER_TOKEN: ${RUNNER_PUBLIC_TOKEN:?set RUNNER_PUBLIC_TOKEN in deploy/.env}
+      WEBAGENT_RUNNER_NAME: 公共体验机
+      WEBAGENT_RUNNER_DEFAULT_PATH: /workspace
+      WEBAGENT_RUNNER_ISOLATE_USERS: "1"
+    volumes:
+      - webagent_public:/workspace
+    depends_on: [gateway]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+          pids: 256
+    logging: *logging
+
+  # 私有 runner 示例（管理员账号名下）：按需启停 `docker compose --profile private-runners up -d`
+  runner-private-1:
+    profiles: ["private-runners"]
+    build:
+      context: ..
+      dockerfile: apps/runner/Dockerfile
+    restart: unless-stopped
+    environment:
+      WEBAGENT_RUNNER_SERVER: ws://gateway:4200/runner
+      WEBAGENT_RUNNER_TOKEN: ${RUNNER_PRIVATE1_TOKEN:-}
+      WEBAGENT_RUNNER_NAME: 服务器私有 1
+      WEBAGENT_RUNNER_DEFAULT_PATH: /workspace
+    volumes:
+      - webagent_private1:/workspace
+    depends_on: [gateway]
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256m, pids: 128 }
+    logging: *logging
+
+  runner-private-2:
+    profiles: ["private-runners"]
+    build:
+      context: ..
+      dockerfile: apps/runner/Dockerfile
+    restart: unless-stopped
+    environment:
+      WEBAGENT_RUNNER_SERVER: ws://gateway:4200/runner
+      WEBAGENT_RUNNER_TOKEN: ${RUNNER_PRIVATE2_TOKEN:-}
+      WEBAGENT_RUNNER_NAME: 服务器私有 2
+      WEBAGENT_RUNNER_DEFAULT_PATH: /workspace
+    volumes:
+      - webagent_private2:/workspace
+    depends_on: [gateway]
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256m, pids: 128 }
+    logging: *logging
+
+  # 可选：没有宿主机反代时用 Caddy（自动 HTTPS）：docker compose --profile caddy up -d
+  caddy:
+    profiles: ["caddy"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [admin, gateway, web]
+    logging: *logging
+
+volumes:
+  pgdata:
+  webagent_public:
+  webagent_private1:
+  webagent_private2:
+  caddy_data:
+  caddy_config:

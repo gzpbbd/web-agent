@@ -28,6 +28,7 @@ interface UserRow {
   email: string | null;
   password_hash: string | null;
   email_verified_at: Date | null;
+  role: string;
   created_at: Date;
 }
 
@@ -83,6 +84,7 @@ function toUserDto(row: UserRow): UserDto {
     displayName: row.display_name,
     email: row.email ?? null,
     emailVerified: Boolean(row.email_verified_at),
+    role: row.role === "admin" ? "admin" : "user",
     createdAt: iso(row.created_at),
   };
 }
@@ -318,15 +320,103 @@ export class AdminStore {
     displayName: string;
     email: string;
     passwordHash: string;
+    role?: "user" | "admin";
   }): Promise<UserDto | null> {
     const result = await this.pool.query<UserRow>(
-      `INSERT INTO admin_users (id, username, display_name, email, password_hash, email_verified_at)
-       VALUES ($1, $2, $3, $4, $5, now())
+      `INSERT INTO admin_users (id, username, display_name, email, password_hash, email_verified_at, role)
+       VALUES ($1, $2, $3, $4, $5, now(), $6)
        ON CONFLICT DO NOTHING
        RETURNING *`,
-      [input.id, input.username, input.displayName, input.email, input.passwordHash],
+      [input.id, input.username, input.displayName, input.email, input.passwordHash, input.role ?? "user"],
     );
     return result.rows[0] ? toUserDto(result.rows[0]) : null;
+  }
+
+  async setUserRole(userId: string, role: "user" | "admin"): Promise<void> {
+    await this.pool.query("UPDATE admin_users SET role = $2 WHERE id = $1", [userId, role]);
+  }
+
+  /* ---------------------- v9: rate limit / security ------------------ */
+
+  /**
+   * 固定窗口限流：同 key 在 windowSeconds 内最多 limit 次。
+   * 一条 SQL upsert 完成「过期则重置 / 未过期则 +1」，多实例并发安全（行锁）。
+   */
+  async consumeRateLimit(
+    key: string,
+    limit: number,
+    windowSeconds: number,
+  ): Promise<{ allowed: boolean; count: number; retryAfterSeconds: number }> {
+    const result = await this.pool.query<{ count: number; window_start: Date }>(
+      `INSERT INTO admin_rate_limits (key, window_start, count) VALUES ($1, now(), 1)
+       ON CONFLICT (key) DO UPDATE SET
+         count = CASE
+           WHEN admin_rate_limits.window_start < now() - ($2::int * interval '1 second') THEN 1
+           ELSE admin_rate_limits.count + 1 END,
+         window_start = CASE
+           WHEN admin_rate_limits.window_start < now() - ($2::int * interval '1 second') THEN now()
+           ELSE admin_rate_limits.window_start END
+       RETURNING count, window_start`,
+      [key, windowSeconds],
+    );
+    const row = result.rows[0]!;
+    const count = Number(row.count);
+    const elapsed = (Date.now() - new Date(row.window_start).getTime()) / 1000;
+    const retryAfterSeconds = Math.max(1, Math.ceil(windowSeconds - elapsed));
+    return { allowed: count <= limit, count, retryAfterSeconds };
+  }
+
+  async resetRateLimit(key: string): Promise<void> {
+    await this.pool.query("DELETE FROM admin_rate_limits WHERE key = $1", [key]);
+  }
+
+  async recordSecurityEvent(input: {
+    type: string;
+    userId?: string | null;
+    account?: string | null;
+    ip?: string | null;
+    detail?: Record<string, unknown> | null;
+  }): Promise<void> {
+    await this.pool
+      .query(
+        `INSERT INTO admin_security_events (type, user_id, account, ip, detail)
+         VALUES ($1, $2, $3, $4, $5::jsonb)`,
+        [
+          input.type,
+          input.userId ?? null,
+          input.account ?? null,
+          input.ip ?? null,
+          input.detail ? JSON.stringify(input.detail) : null,
+        ],
+      )
+      .catch(() => undefined);
+  }
+
+  async listSecurityEvents(limit = 100): Promise<
+    Array<{ id: number; at: string; type: string; userId: string | null; account: string | null; ip: string | null; detail: Record<string, unknown> | null }>
+  > {
+    const result = await this.pool.query<{
+      id: string;
+      at: Date;
+      type: string;
+      user_id: string | null;
+      account: string | null;
+      ip: string | null;
+      detail: Record<string, unknown> | null;
+    }>(
+      `SELECT id, at, type, user_id, account, ip, detail FROM admin_security_events
+       ORDER BY at DESC, id DESC LIMIT $1`,
+      [Math.min(Math.max(limit, 1), 500)],
+    );
+    return result.rows.map((row) => ({
+      id: Number(row.id),
+      at: iso(row.at),
+      type: row.type,
+      userId: row.user_id,
+      account: row.account,
+      ip: row.ip,
+      detail: row.detail,
+    }));
   }
 
   async setUserPassword(userId: string, passwordHash: string): Promise<void> {

@@ -34,6 +34,10 @@ const remoteDevice = computed(() => {
   const device = state.devices.find((item) => item.id === workspaceDeviceId.value);
   return device && device.kind !== "local" ? device : null;
 });
+/** v9：公开设备的工作区由服务端分配 <根目录>/<用户名> 子目录，不需要用户填路径。 */
+const workspaceIsPublic = computed(
+  () => state.devices.find((item) => item.id === workspaceDeviceId.value)?.visibility === "public",
+);
 let healthTimer: ReturnType<typeof setInterval> | null = null;
 let stopUrlRouting: (() => void) | null = null;
 
@@ -51,14 +55,14 @@ function onOffline(): void {
 
 async function submitWorkspace(): Promise<void> {
   const pathInput = workspacePath.value.trim();
-  if (!pathInput) {
+  if (!workspaceIsPublic.value && !pathInput) {
     state.workspaceError = "请输入工作区路径";
     workspacePathInput.value?.focus();
     return;
   }
   if (workspaceBusy.value) return;
   workspaceBusy.value = true;
-  const ok = await createWorkspace(pathInput, workspaceDeviceId.value ?? undefined);
+  const ok = await createWorkspace(workspaceIsPublic.value ? "" : pathInput, workspaceDeviceId.value ?? undefined);
   workspaceBusy.value = false;
   if (ok) {
     workspacePath.value = "";
@@ -261,12 +265,15 @@ onBeforeUnmount(() => {
               <span class="field-label">设备</span>
               <select v-model="workspaceDeviceId" class="field-select" aria-label="选择设备">
                 <option v-for="device in state.devices" :key="device.id" :value="device.id">
-                  {{ device.name }}{{ device.kind === "local" ? "" : device.online ? "" : "（离线）" }}
+                  {{ device.name }}{{ device.visibility === "public" ? "（公开）" : "" }}{{ device.kind === "local" ? "" : device.online ? "" : "（离线）" }}
                 </option>
               </select>
               <span class="field-hint">Agent 的文件工具与 shell 都在这台设备上运行。</span>
             </label>
-            <label class="field">
+            <p v-if="workspaceIsPublic" class="field-hint">
+              公开设备：会自动使用该设备上的「你的用户名」子目录作为工作区（首次使用时创建），不用填路径。
+            </p>
+            <label v-else class="field">
               <span class="field-label">工作区路径</span>
               <input
                 ref="workspacePathInput"
@@ -293,7 +300,7 @@ onBeforeUnmount(() => {
               <button
                 class="btn primary"
                 type="submit"
-                :disabled="workspaceBusy || !workspacePath.trim()"
+                :disabled="workspaceBusy || (!workspaceIsPublic && !workspacePath.trim())"
               >
                 {{ workspaceBusy ? "创建中…" : "创建工作区" }}
               </button>

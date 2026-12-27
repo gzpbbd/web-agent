@@ -94,10 +94,10 @@ export class EngineClient {
     return data.devices;
   }
 
-  async createDevice(userId: string, name: string): Promise<DeviceCreatedDto> {
+  async createDevice(userId: string, name: string, visibility: "private" | "public" = "private"): Promise<DeviceCreatedDto> {
     return this.json<DeviceCreatedDto>("/v1/devices", {
       method: "POST",
-      body: JSON.stringify({ userId, name }),
+      body: JSON.stringify({ userId, name, visibility }),
     });
   }
 

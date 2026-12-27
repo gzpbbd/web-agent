@@ -32,6 +32,9 @@ export interface GatewayEnv {
 
 export function loadGatewayEnv(raw: NodeJS.ProcessEnv = process.env): GatewayEnv {
   const parsed = envSchema.parse(raw);
+  if (raw.NODE_ENV === "production" && parsed.DEVICE_TOKEN_SECRET === "dev-device-secret") {
+    throw new Error("[gateway] 生产环境必须把 DEVICE_TOKEN_SECRET 换成随机值（不能用 dev 默认值）");
+  }
   return {
     host: parsed.GATEWAY_HOST,
     port: parsed.GATEWAY_PORT,

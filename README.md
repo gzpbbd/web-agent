@@ -87,6 +87,12 @@
 - **局域网手机访问**：`WEB_HOST=0.0.0.0 pnpm --filter @web-agent/web dev` 后，用 `http://<电脑 WLAN IP>:5173` 在手机浏览器打开（管理端 / 网关仍只监听 `127.0.0.1`，由 Vite 代理转发）。
 - 详情见 [docs/features/mobile-pwa.md](docs/features/mobile-pwa.md)。
 
+## v9 实现了什么
+
+- **公网部署**：`deploy/docker-compose.yml` 一套编排（postgres / redis / admin / engine×2 / gateway / web / 公开 runner / 私有 runner 示例 / 可选 caddy）；`deploy/nginx-agent.conf`（宿主机 nginx + certbot）与 `deploy/Caddyfile`（无 nginx 时自动 HTTPS；无域名可走 HTTP）；`.env.production.example` + `scripts/deploy.sh`；文档 [docs/deployment.md](docs/deployment.md)。
+- **安全加固**（[docs/security.md](docs/security.md)）：生产环境硬性校验（禁 header 鉴权、强制 Secure Cookie、内部 token / 设备密钥不得用默认值、不 seed 演示账号、`LOCAL_DEVICE_ENABLED=false`、`MCP_ENABLED=false`）；管理员引导账号；落库限流（登录 IP/账号、发码、注册、全站 API）+ `admin_rate_limits`；SSRF 收口（模型 baseUrl / discover 只允许公网 https）；安全响应头 + CSP；`admin_security_events` 审计 + pino 日志 + nginx 日志。
+- **公开 / 私有 runner**：设备分 private / public（仅管理员可建公开设备）；公开 runner 上每个账号用 `<工作区根>/<用户名>` 子目录，容器内按账号 Linux uid 隔离执行（`run_shell` 以该 uid 运行），compose 限额 cpus/memory/pids；用户可注册自己的私有 runner，一个 runner 进程支持多账号连接（`--token` 重复 / `--config runner.json`）。
+
 ### v1 明确不在范围内
 
 设备接入端（已从当前版本移除）、做梦机制、插件 / hooks（MCP、Skill 已在 v7 补齐）、OAuth 第三方登录、多引擎实例压测、生产部署。
