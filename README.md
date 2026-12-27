@@ -79,7 +79,9 @@
 
 ## v8 实现了什么
 
-- **手机 / PC 一套响应式界面**：≤900px 侧栏变抽屉（点遮罩关闭）、头部出现菜单按钮；≤720px 输入区工具条摊成两行（上排 附件 / 工作区 / 权限，下排 模型 + 发送），输入框字号 16px（iOS 聚焦不再放大页面），轨迹抽屉 tab 横向滚动不换行；≤620px 消息底部「时间 / 模型 / token」与操作按钮分成两行，操作按钮常显；设置弹窗在手机上变成底部卡片 + 顶部横排 tab；触控目标放大到 36–40px。
+- **手机 / PC 一套响应式界面**：≤900px 侧栏变抽屉（点遮罩关闭）、头部出现菜单按钮；≤720px 输入区换成「胶囊 chip 一行 + 右侧固定发送」（对齐 DeepSeek 移动端：附件圆钮 + 工作区 / 模型 / 权限 pill，放不下时横滑、右缘渐隐；顺序 附件→工作区→模型→权限），输入框字号 16px（iOS 聚焦不再放大页面），轨迹抽屉 tab 横向滚动不换行；≤620px 消息底部「时间 / 模型 / token」与操作按钮分成两行，操作按钮常显；设置弹窗在手机上变成底部卡片 + 顶部横排 tab；触控目标放大到 36–40px。
+- **计划条挂在输入区上方**：`todo_write` 的计划不再占对话顶部，而是在输入区上方一条胶囊「◐ 计划 1/3 · 当前步骤」，点一下向上展开完整清单（完成划线、可滚动），切会话自动收起。
+- **添加模型：先选厂商，再填 Key**：`config/model-providers.json` 预设 9 家（DeepSeek / 智谱 BigModel / 智谱 GLM Coding Plan / 阿里云百炼 / Kimi / 硅基流动 / OpenRouter / OpenAI / 自定义 OpenAI 兼容）；选中后 Base URL 与默认上下文窗口自动带出，填 API Key 点「拉取模型列表」调厂商 `GET /models`（`POST /api/models/discover`），点一个模型自动填好 模型 ID / 显示名称 / 上下文窗口；拉取失败回退预设并提示厂商报错。
 - **刘海屏 / 软键盘适配**：`viewport-fit=cover` + `env(safe-area-inset-*)` 变量用于头部、输入区、侧栏与弹层；整屏高度用 `100dvh`；`interactive-widget=resizes-content` 让 Android 软键盘弹出时压缩布局而不是盖住输入框。
 - **PWA**：`public/manifest.webmanifest`（standalone、theme_color、192 / 512 / maskable 图标，由 `scripts/make-pwa-icons.py` 按 favicon 几何生成）；手写 `public/sw.js`（导航 network-first 回退缓存的 `index.html`，同源静态资源 stale-while-revalidate，**永不缓存 `/api`**）；仅在 生产构建 + 安全上下文 注册；账号菜单提供「安装到主屏幕」（Chromium）或 iOS「添加到主屏幕…」提示；离线打开显示“当前处于离线状态”并在网络恢复后自动重连。
 - **局域网手机访问**：`WEB_HOST=0.0.0.0 pnpm --filter @web-agent/web dev` 后，用 `http://<电脑 WLAN IP>:5173` 在手机浏览器打开（管理端 / 网关仍只监听 `127.0.0.1`，由 Vite 代理转发）。
@@ -319,6 +321,7 @@ pnpm tsx scripts/smoke-auth-models.ts          # v6 账号 / 登录 / 改密 / �
 python scripts/ui-check-v6.py                  # v6 登录 / 注册 / 忘记密码 / 时间 / 分叉 / 重试 / 拖拽 / 导出 / 设置（14 项 Playwright）
 python scripts/ui-check-ask-user.py            # ask_user 输入区提问卡：选项 / 多题 / 多选 / 自由输入 / 跳过 / 轨迹（5 项 Playwright）
 python scripts/ui-check-v8-mobile.py            # v8 移动端布局（390×844）+ PWA（manifest / Service Worker / 离线重连，9 项 Playwright）
+python scripts/ui-check-v9-polish.py            # 输入区胶囊芯片 / 输入区上方计划条 / 选厂商拉模型（真实 DeepSeek Key，4 项 Playwright）
 pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 分钟，真实模型）
 ```
 
@@ -326,7 +329,7 @@ pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 
 
 - `pnpm typecheck`：7 个包全部通过
 - `pnpm docs:check`：21 个文档全部登记、Wiki 链接可解析
-- `pnpm test`：**118/118**（引擎 104：ReAct 7、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 7、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 8、后台进程与编码 4、v7 指令与技能 5、MCP 2、cron 6、定时任务 4；前端 13；runner 1）
+- `pnpm test`：**121/121**（引擎 104：ReAct 7、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 7、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 8、后台进程与编码 4、v7 指令与技能 5、MCP 2、cron 6、定时任务 4；前端 16；runner 1）
 - `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
   - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
   - DeepSeek run 2：`search_files → run_shell`，并触发 `context.compacted` 检查点事件
@@ -349,7 +352,8 @@ pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 
 - `python scripts/ui-check-v5.py`：**8/8**，附件 chip → agent 读附件 → 轨迹抽屉（步骤 / LLM 请求 / HTTP）→ 头部分叉 → `ask_user` 弹窗回答“蓝色”进入回复 → manual 模式 `write_file` 审批弹窗
 - `pnpm tsx scripts/smoke-auth-models.ts`：**8/8**，401 鉴权、用户名 / 邮箱登录、注册验证码建号、改密吊销旧会话、忘记密码重置、退出登录、模型增改删与账号隔离（明文 key 不出服务端）、会话重命名 / 删除隔离
 - `python scripts/ui-check-v6.py`：**14/14**，登录页与错密码、邮箱验证码注册 + 新账号引导、账号菜单 / 退出、忘记密码 + 邮箱登录、消息时间、回答下方的分叉与重新生成、从回答分叉、全窗口拖拽上传遮罩、导出 Markdown、侧栏重命名 / 删除、设置页模型增删与账号页
-- `python scripts/ui-check-v8-mobile.py`：**9/9**（390×844 手机视口 + `vite preview` 生产构建）：工具条两行且发送贴右、抽屉侧栏、消息底部操作独立成行、轨迹 tab 一行可横滑、设置底部卡片 + 横排 tab、`ask_user` 提问卡（答案入库）；manifest / 图标 / theme-color / apple-touch-icon / `viewport-fit=cover`、Service Worker 注册并接管、断网刷新仍打开 App 外壳且恢复网络自动重连
+- `python scripts/ui-check-v8-mobile.py`：**9/9**（390×844 手机视口 + `vite preview` 生产构建）：输入区控件同一行且发送贴右、抽屉侧栏、消息底部操作独立成行、轨迹 tab 一行可横滑、设置底部卡片 + 横排 tab、`ask_user` 提问卡（答案入库）；manifest / 图标 / theme-color / apple-touch-icon / `viewport-fit=cover`、Service Worker 注册并接管、断网刷新仍打开 App 外壳且恢复网络自动重连
+- `python scripts/ui-check-v9-polish.py`：**4/4**（390×844）：输入区四个控件同一行；计划条贴输入区上方（默认收起、点开向上展开、不在对话顶部）；选厂商 → 填 Key → 真实拉取模型列表 → 选中自动填好 → 保存 → 删除；错 Key 回退预设并带上厂商报错
 - `python scripts/ui-check-ask-user.py`：**5/5**（真实 GLM-5.4），`ask_user` 提问卡占住输入区且无弹窗（对话可见）、选选项提交后答案回到回复、轨迹抽屉出现「向用户提问 / 用户已回答」、多题分页 + 多选 + 自由输入写入结构化 `answers`、跳过写入 `skipped`
 - `pnpm tsx scripts/benchmark-blog.ts`：**16/16**（GLM-5.4，758s）：agent 用两个子智能体（后端 / 前端）在空工作区从零实现 Vue 3 + Express + SQLite 博客，后台启动服务、curl / node 自测、`npm run build` 通过；截图见 `docs/screenshots/benchmark/`，运行记录见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)
 

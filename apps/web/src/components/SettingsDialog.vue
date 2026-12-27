@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import { KeyRound, LoaderCircle, Pencil, Plus, Trash2, UserRound, X } from "lucide-vue-next";
-import type { ModelDto } from "@web-agent/contracts";
+import { Download, KeyRound, LoaderCircle, Pencil, Plus, Trash2, UserRound, X } from "lucide-vue-next";
+import type { DiscoveredModelDto, ModelDto, ModelProviderPresetDto } from "@web-agent/contracts";
 import { api } from "../api/client";
+import { compactTokens, describeModelChoice, filterDiscoveredModels } from "../lib/models";
 import { closeSettings, forceSignedOut, notify, refreshModels, state } from "../stores/chat";
 
 const tab = computed<"account" | "models">({
@@ -64,19 +65,114 @@ const modelError = ref("");
 
 const models = computed<ModelDto[]>(() => state.models);
 
+/* --- 添加模型：先选厂商（预设）→ 填 API Key → 拉取模型列表 → 点一个自动填好 --- */
+const providers = ref<ModelProviderPresetDto[]>([]);
+const provider = ref<ModelProviderPresetDto | null>(null);
+const discovering = ref(false);
+const discovered = ref<DiscoveredModelDto[]>([]);
+const modelFilter = ref("");
+const discoverNote = ref("");
+const discoverError = ref("");
+const filteredModels = computed(() => filterDiscoveredModels(discovered.value, modelFilter.value));
+
+async function loadProviders(): Promise<void> {
+  if (providers.value.length > 0) return;
+  try {
+    providers.value = (await api.listModelProviders()).providers;
+  } catch (error) {
+    modelError.value = `读取厂商列表失败：${messageOf(error)}`;
+  }
+}
+
+function resetDiscovery(): void {
+  discovered.value = [];
+  modelFilter.value = "";
+  discoverNote.value = "";
+  discoverError.value = "";
+}
+
 function startCreate(): void {
   editing.value = "new";
+  provider.value = null;
   modelError.value = "";
   form.name = "";
-  form.baseUrl = "https://api.deepseek.com";
+  form.baseUrl = "";
   form.model = "";
   form.apiKey = "";
   form.contextWindow = 128000;
+  resetDiscovery();
+  void loadProviders();
+}
+
+function pickProvider(preset: ModelProviderPresetDto): void {
+  provider.value = preset;
+  modelError.value = "";
+  resetDiscovery();
+  form.baseUrl = preset.baseUrl;
+  form.model = "";
+  form.name = "";
+  form.contextWindow = preset.defaultContextWindow;
+}
+
+/** 回到厂商选择步骤（顺带清掉上一个厂商的 key / 模型）。 */
+function changeProvider(): void {
+  provider.value = null;
+  modelError.value = "";
+  resetDiscovery();
+  form.apiKey = "";
+  form.model = "";
+  form.name = "";
+  form.baseUrl = "";
+}
+
+async function fetchModels(): Promise<void> {
+  if (discovering.value) return;
+  discoverError.value = "";
+  discoverNote.value = "";
+  if (!form.apiKey.trim()) {
+    discoverError.value = "先填 API Key，再拉取模型列表";
+    return;
+  }
+  if (!form.baseUrl.trim()) {
+    discoverError.value = "先填 Base URL，再拉取模型列表";
+    return;
+  }
+  discovering.value = true;
+  try {
+    const result = await api.discoverModels({
+      ...(provider.value ? { providerId: provider.value.id } : {}),
+      baseUrl: form.baseUrl.trim(),
+      apiKey: form.apiKey.trim(),
+    });
+    discovered.value = result.models;
+    modelFilter.value = "";
+    discoverNote.value =
+      result.source === "live"
+        ? `已从厂商获取 ${result.models.length} 个模型，点一下自动填好`
+        : result.models.length > 0
+          ? `未能实时拉取，已列出预设模型（${result.models.length} 个）`
+          : "";
+    discoverError.value = result.error ?? "";
+  } catch (error) {
+    discoverError.value = messageOf(error);
+  } finally {
+    discovering.value = false;
+  }
+}
+
+function pickModel(model: DiscoveredModelDto): void {
+  const choice = describeModelChoice(model, provider.value);
+  form.model = model.id;
+  form.name = choice.name;
+  form.contextWindow = choice.contextWindow;
+  modelError.value = "";
 }
 
 function startEdit(model: ModelDto): void {
   editing.value = model;
+  provider.value = null;
   modelError.value = "";
+  resetDiscovery();
   form.name = model.name;
   form.baseUrl = model.baseUrl;
   form.model = model.model;
@@ -148,7 +244,9 @@ watch(
     newPassword.value = "";
     confirmPassword.value = "";
     editing.value = null;
+    provider.value = null;
     modelError.value = "";
+    resetDiscovery();
     void refreshModels();
   },
 );
@@ -224,7 +322,7 @@ watch(
             <div class="pane-head">
               <div>
                 <h3>模型</h3>
-                <p class="pane-desc">每个账号自己的模型配置：填好 Base URL 与 API Key 即可用（OpenAI 兼容接口）。</p>
+                <p class="pane-desc">先选模型厂商、填 API Key，自动拉取模型列表；也可以自定义 OpenAI 兼容接口。</p>
               </div>
               <button class="btn ghost" type="button" @click="startCreate"><Plus :size="14" /> 添加模型</button>
             </div>
@@ -249,40 +347,128 @@ watch(
             </ul>
 
             <form v-if="editing !== null" class="model-form card" @submit.prevent="saveModel">
-              <h4>{{ editing === "new" ? "添加模型" : `编辑模型 · ${(editing as ModelDto).name}` }}</h4>
-              <label class="field">
-                <span>名称</span>
-                <input v-model="form.name" type="text" placeholder="例如 DeepSeek / GLM-5.4" />
-              </label>
-              <label class="field">
-                <span>模型 ID</span>
-                <input v-model="form.model" type="text" placeholder="例如 deepseek-chat / glm-5.4" />
-              </label>
-              <label class="field">
-                <span>Base URL</span>
-                <input v-model="form.baseUrl" type="text" placeholder="https://api.deepseek.com" />
-              </label>
-              <label class="field">
-                <span>API Key</span>
-                <input
-                  v-model="form.apiKey"
-                  type="password"
-                  autocomplete="off"
-                  :placeholder="editing === 'new' ? 'sk-…' : `留空表示不修改（当前 ${(editing as ModelDto).apiKeyHint ?? '未设置'}）`"
-                />
-              </label>
-              <label class="field">
-                <span>上下文窗口（tokens）</span>
-                <input v-model.number="form.contextWindow" type="number" min="1000" step="1000" />
-              </label>
-              <p v-if="modelError" class="pane-error" role="alert">{{ modelError }}</p>
-              <div class="form-actions">
-                <button class="btn ghost" type="button" :disabled="modelBusy" @click="cancelEdit">取消</button>
-                <button class="btn primary" type="submit" :disabled="modelBusy">
-                  <LoaderCircle v-if="modelBusy" :size="13" class="spin" />
-                  <span>保存</span>
-                </button>
-              </div>
+              <!-- 第 1 步：选厂商 -->
+              <template v-if="editing === 'new' && !provider">
+                <h4>添加模型 · 选择厂商</h4>
+                <p class="pane-desc">
+                  先选模型厂商，填 API Key 就能自动拉取模型列表；列表里没有合适的就选「自定义（OpenAI 兼容）」。
+                </p>
+                <div class="provider-grid">
+                  <button
+                    v-for="preset in providers"
+                    :key="preset.id"
+                    class="provider-card"
+                    type="button"
+                    @click="pickProvider(preset)"
+                  >
+                    <span class="provider-name">{{ preset.name }}</span>
+                    <span class="provider-hint">{{ preset.hint || preset.baseUrl || "手动填写 Base URL 与模型 ID" }}</span>
+                  </button>
+                </div>
+                <p v-if="providers.length === 0 && !modelError" class="discover-note">正在读取厂商列表…</p>
+                <p v-if="modelError" class="pane-error" role="alert">{{ modelError }}</p>
+                <div class="form-actions">
+                  <button class="btn ghost" type="button" @click="cancelEdit">取消</button>
+                </div>
+              </template>
+
+              <!-- 第 2 步：填 key → 拉模型 → 保存 -->
+              <template v-else>
+                <div class="model-form-head">
+                  <h4>{{ editing === "new" ? `添加模型 · ${provider?.name ?? ""}` : `编辑模型 · ${(editing as ModelDto).name}` }}</h4>
+                  <button v-if="editing === 'new'" class="link-button" type="button" @click="changeProvider">
+                    ← 换一个厂商
+                  </button>
+                </div>
+
+                <label class="field">
+                  <span class="field-label">
+                    API Key
+                    <a
+                      v-if="editing === 'new' && provider?.keyUrl"
+                      class="key-link"
+                      :href="provider.keyUrl"
+                      target="_blank"
+                      rel="noreferrer"
+                    >去申请 ↗</a>
+                  </span>
+                  <input
+                    v-model="form.apiKey"
+                    type="password"
+                    autocomplete="off"
+                    :placeholder="editing === 'new' ? '粘贴 API Key（如 sk-…）' : `留空表示不修改（当前 ${(editing as ModelDto).apiKeyHint ?? '未设置'}）`"
+                  />
+                </label>
+
+                <div v-if="editing === 'new'" class="discover-row">
+                  <button
+                    class="btn ghost"
+                    type="button"
+                    :disabled="discovering || !form.apiKey.trim()"
+                    @click="fetchModels"
+                  >
+                    <LoaderCircle v-if="discovering" :size="13" class="spin" />
+                    <Download v-else :size="14" />
+                    拉取模型列表
+                  </button>
+                  <span v-if="discoverNote" class="discover-note">{{ discoverNote }}</span>
+                </div>
+                <p v-if="discoverError" class="pane-error" role="alert">{{ discoverError }}</p>
+
+                <div v-if="editing === 'new' && discovered.length" class="model-picks">
+                  <input
+                    v-if="discovered.length > 6"
+                    v-model="modelFilter"
+                    class="model-filter"
+                    type="search"
+                    placeholder="筛选模型（如 glm-4 / deepseek）…"
+                    aria-label="筛选模型"
+                  />
+                  <div class="model-pick-list" role="listbox" aria-label="可用模型">
+                    <button
+                      v-for="model in filteredModels"
+                      :key="model.id"
+                      class="model-pick"
+                      :class="{ picked: form.model === model.id }"
+                      type="button"
+                      role="option"
+                      :aria-selected="form.model === model.id"
+                      @click="pickModel(model)"
+                    >
+                      <span class="model-pick-id">{{ model.id }}</span>
+                      <span v-if="model.name" class="model-pick-name">{{ model.name }}</span>
+                      <span v-if="model.contextWindow" class="model-pick-ctx">{{ compactTokens(model.contextWindow) }}</span>
+                    </button>
+                    <p v-if="filteredModels.length === 0" class="model-pick-empty">没有匹配「{{ modelFilter }}」的模型</p>
+                  </div>
+                </div>
+
+                <label class="field">
+                  <span>模型 ID</span>
+                  <input v-model="form.model" type="text" placeholder="点上面的模型，或手动填写（如 deepseek-chat）" />
+                </label>
+                <label class="field">
+                  <span>显示名称</span>
+                  <input v-model="form.name" type="text" placeholder="例如 DeepSeek-V4.1-Flash" />
+                </label>
+                <label class="field">
+                  <span>Base URL（OpenAI 兼容）</span>
+                  <input v-model="form.baseUrl" type="text" placeholder="https://api.deepseek.com" />
+                </label>
+                <label class="field">
+                  <span>上下文窗口（tokens）</span>
+                  <input v-model.number="form.contextWindow" type="number" min="1000" step="1" />
+                </label>
+
+                <p v-if="modelError" class="pane-error" role="alert">{{ modelError }}</p>
+                <div class="form-actions">
+                  <button class="btn ghost" type="button" :disabled="modelBusy" @click="cancelEdit">取消</button>
+                  <button class="btn primary" type="submit" :disabled="modelBusy">
+                    <LoaderCircle v-if="modelBusy" :size="13" class="spin" />
+                    <span>保存</span>
+                  </button>
+                </div>
+              </template>
             </form>
           </section>
         </div>
@@ -637,6 +823,173 @@ watch(
   }
 }
 
+/* ---- 添加模型：厂商预设 + 模型列表 ---- */
+.model-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.model-form-head h4 {
+  margin: 0;
+}
+
+.link-button {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.link-button:hover {
+  color: var(--ink);
+}
+
+.field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.key-link {
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.key-link:hover {
+  text-decoration: underline;
+}
+
+.provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+.provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  text-align: left;
+  transition:
+    border-color 0.14s var(--ease),
+    background 0.14s var(--ease),
+    box-shadow 0.14s var(--ease);
+}
+
+.provider-card:hover {
+  border-color: #c3cfea;
+  background: var(--accent-soft);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+}
+
+.provider-name {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.provider-hint {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.discover-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.discover-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.model-picks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.model-filter {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.model-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 208px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fafaf8;
+}
+
+.model-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 12.5px;
+}
+
+.model-pick:hover {
+  background: rgba(20, 22, 24, 0.045);
+}
+
+.model-pick.picked {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px #b7c8f5;
+}
+
+.model-pick-id {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.model-pick-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-pick-ctx {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.model-pick-empty {
+  margin: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 @media (max-width: 700px) {
   /* 手机：底部卡片（bottom sheet），分类 tab 放到顶部横排。 */
   .settings-backdrop {
@@ -682,6 +1035,23 @@ watch(
 
   .settings-pane {
     padding: 12px 16px calc(20px + var(--safe-bottom, 0px));
+  }
+
+  .provider-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .provider-card {
+    padding: 9px 10px;
+  }
+
+  .provider-hint {
+    font-size: 11px;
+  }
+
+  .model-pick {
+    padding: 9px;
   }
 
   .btn {

@@ -232,7 +232,6 @@ onMounted(() => {
   <div class="chat-view" :class="{ 'is-home': showHome }">
     <div v-if="!showHome" ref="scrollEl" class="chat-scroll" @scroll.passive="onScroll">
       <div class="chat-column">
-        <PlanPanel />
         <SchedulePanel />
         <Transition name="fade">
           <div v-if="offlineText" class="offline-banner" role="status">
@@ -297,6 +296,9 @@ onMounted(() => {
       </button>
     </div>
 
+    <div v-if="state.plan?.length" class="plan-dock">
+      <PlanPanel />
+    </div>
     <QuestionComposer v-if="currentQuestion" />
     <Composer v-else />
   </div>
@@ -464,9 +466,25 @@ onMounted(() => {
   }
 }
 
+.plan-dock {
+  flex: 0 0 auto;
+  padding: 0 24px 6px;
+  background: var(--paper);
+}
+
 @media (max-width: 900px) {
   .chat-scroll {
     padding: 6px 16px 0;
+  }
+
+  .plan-dock {
+    padding: 0 14px 6px;
+  }
+}
+
+@media (max-width: 720px) {
+  .plan-dock {
+    padding: 0 12px 6px;
   }
 }
 </style>

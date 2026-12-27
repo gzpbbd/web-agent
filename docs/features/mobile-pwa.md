@@ -10,7 +10,7 @@ v8 的目标：**同一套 Vue 代码同时服务 PC 和手机浏览器**，并�
 | 断点 | 变化 |
 | --- | --- |
 | `≤ 900px` | 侧栏变成抽屉（`position: fixed` + `translateX(-102%)`，点遮罩关闭）；`ChatHeader` 出现汉堡按钮；标题不再被 `40vw` 截断 |
-| `≤ 720px` | 输入区工具条摊成两行：上排 `附件 / 工作区 / 权限`，下排 `模型 … 发送`（`display: contents` 让桌面端仍是同一行）；`textarea / input` 字号 16px（iOS Safari 聚焦小于 16px 的输入框会放大页面）；轨迹抽屉 tab 横向滚动不换行；设置弹窗变成底部卡片（bottom sheet）+ 顶部横排 tab |
+| `≤ 720px` | 输入区换成「胶囊 chip 一行 + 右侧固定发送」（见下）；`textarea / input` 字号 16px（iOS Safari 聚焦小于 16px 的输入框会放大页面）；轨迹抽屉 tab 横向滚动不换行；设置弹窗变成底部卡片（bottom sheet）+ 顶部横排 tab |
 | `≤ 620px` | 助手消息底部拆成两行：元信息（时间 · 模型 · token · 步数）一行，操作按钮（复制 / 重新生成 / 分叉 / 轨迹）另一行靠右，`white-space: nowrap` 防止「复制」被挤成竖排；操作按钮常显（触屏没有 hover） |
 
 其它触屏细节：
@@ -19,6 +19,30 @@ v8 的目标：**同一套 Vue 代码同时服务 PC 和手机浏览器**，并�
 - 安全区：`--safe-top / --safe-bottom / --safe-left / --safe-right` 四个 CSS 变量（`env(safe-area-inset-*)`），用在头部、输入区、侧栏抽屉、设置/审批/提问弹层——独立 App 全屏时不会被刘海和 Home 条压住。
 - 视口高度：`.app-shell` 用 `height: 100dvh`（移动浏览器地址栏显隐会改变 `100vh`）。
 - 软键盘：viewport meta 加 `viewport-fit=cover, interactive-widget=resizes-content`，Android Chrome 弹键盘时压缩布局而不是盖住输入框。
+
+## 输入区（参考 DeepSeek 移动端 App）
+
+```text
+┌──────────────────────────────────────────┐
+│ 给 web-agent 发送消息…                    │  ← textarea（16px，iOS 聚焦不放大）
+│  [📎]  [📁 Smoke 工作区 ⌄]  [● DeepSeek-V4.1… ⌄]  ( [🛡 自动审批 ⌄] … )  ( ↑ )
+└──────────────────────────────────────────┘
+   圆钮        浅灰胶囊 chip（横滑，右侧渐隐）                 固定右侧
+```
+
+- 桌面端保持原样：`附件 / 工作区 / 权限 ……（靠右）模型 / 发送` 一行（`.toolbar-permission { display: contents }` 透明包装）。
+- 手机上所有控件收进 `.composer-tools` 一个横向滚动容器（隐藏滚动条 + 右缘渐隐），发送按钮在容器外、永远贴右。
+- chip 的视觉顺序用 flex `order` 排成 `附件 → 工作区 → 模型 → 权限`：390px 宽下 `附件 + 工作区 + 模型` 完整可见，最不常改的权限 chip 滑一下才出现。
+- chip 规格：高 32、圆角 999、`var(--bubble)` 底色、字号 12.5、文本上限 96px 省略号；附件是 32px 圆形按钮（同 DeepSeek 的 “+” 圆钮）。
+- 输入区下方的 token 汇总行（`.composer-foot`）在手机上隐藏，减少噪音。
+
+## 计划条（`todo_write`）挂在输入区上方
+
+`PlanPanel` 不再占对话顶部，而是放进 `ChatView` 的 `.plan-dock`（紧贴输入区上方，`flex: 0 0 auto`）：
+
+- 收起时是一条 34px 胶囊条：`◐ 计划 1/3 · 当前步骤`（运行中显示 `in_progress` 的条目，全部完成显示「全部完成」）；
+- 点一下**向上**展开完整清单（`flex-direction: column-reverse`，`max-height: min(38vh, 320px)` 可滚动），再点收起；
+- 切会话 / 计划更新时自动收起；不在对话流里，所以对话滚到哪都看得到进度，也不会把消息顶下去。
 
 ## PWA
 
@@ -68,9 +92,10 @@ $env:WEB_HOST = "0.0.0.0"; pnpm --filter @web-agent/web dev
 
 - 前端单测 `apps/web/test/pwa.test.ts`（3 项）：`isStandaloneMode`、`isIosDevice`（含 iPadOS 伪装 Mac 的触摸点判断）、`canRegisterServiceWorker`。
 - 浏览器检查 `scripts/ui-check-v8-mobile.py`（9 项）：
-  - 手机视口 390×844：无横向溢出；输入区工具条两行且发送按钮贴右；侧栏抽屉点遮罩关闭；消息底部操作独立成行（复制按钮不被挤竖排）；轨迹 tab 一行可横滑；设置底部卡片 + 顶部横排 tab；`ask_user` 提问卡占住输入区且答案写入数据库。
+  - 手机视口 390×844：无横向溢出；输入区控件同一行且发送按钮贴右；侧栏抽屉点遮罩关闭；消息底部操作独立成行（复制按钮不被挤竖排）；轨迹 tab 一行可横滑；设置底部卡片 + 顶部横排 tab；`ask_user` 提问卡占住输入区且答案写入数据库。
   - PWA（`vite preview` 生产构建）：manifest 字段 / 图标可访问 / theme-color / apple-touch-icon / `viewport-fit=cover`；Service Worker 注册并接管页面；断网刷新仍能打开 App 外壳且恢复网络后自动重连。
 - 桌面 1280×800 回归：输入区工具条仍是单行（`display: contents`）。
+- `scripts/ui-check-v9-polish.py`（4 项，390×844）：输入区四个控件同一行；计划条贴输入区上方（默认收起、点开向上展开、不在对话顶部）；选厂商 → 填 Key → 真实拉取模型列表 → 选中自动填好 → 保存 → 删除；错 Key 回退预设并带上厂商报错。
 
 ![手机端对话（截图，随界面调整可能过期）](../screenshots/mobile-conversation.png)
 

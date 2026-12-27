@@ -1,0 +1,131 @@
+{
+  "providers": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com",
+      "hint": "deepseek-flash / deepseek-v4-pro，官方 API",
+      "keyUrl": "https://platform.deepseek.com/api_keys",
+      "defaultContextWindow": 128000,
+      "models": [
+        {
+          "id": "deepseek-flash",
+          "contextWindow": 1048576
+        }
+      ]
+    },
+    {
+      "id": "bigmodel",
+      "name": "智谱 BigModel（GLM）",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "hint": "GLM 通用 API（按量计费）",
+      "keyUrl": "https://bigmodel.cn/usercenter/apikeys",
+      "defaultContextWindow": 200000,
+      "models": [
+        {
+          "id": "glm-4.6",
+          "contextWindow": 200000
+        },
+        {
+          "id": "glm-4.5",
+          "contextWindow": 128000
+        }
+      ]
+    },
+    {
+      "id": "bigmodel-coding",
+      "name": "智谱 GLM Coding Plan",
+      "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "hint": "GLM Coding Plan 专属端点（包月套餐）",
+      "keyUrl": "https://bigmodel.cn/claude-code",
+      "defaultContextWindow": 1000000,
+      "models": [
+        {
+          "id": "glm-5.4",
+          "contextWindow": 1000000
+        },
+        {
+          "id": "glm-5.2",
+          "contextWindow": 1000000
+        }
+      ]
+    },
+    {
+      "id": "dashscope",
+      "name": "阿里云百炼（通义千问）",
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "hint": "qwen-max / qwen-plus / qwen3-coder，OpenAI 兼容模式",
+      "keyUrl": "https://bailian.console.aliyun.com/?apiKey=1",
+      "defaultContextWindow": 131072,
+      "models": [
+        {
+          "id": "qwen-plus",
+          "contextWindow": 131072
+        },
+        {
+          "id": "qwen-max",
+          "contextWindow": 32768
+        }
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "月之暗面 Kimi（Moonshot）",
+      "baseUrl": "https://api.moonshot.cn/v1",
+      "hint": "kimi-k2 / moonshot-v1 系列",
+      "keyUrl": "https://platform.moonshot.cn/console/api-keys",
+      "defaultContextWindow": 256000,
+      "models": [
+        {
+          "id": "kimi-k2-0905-preview",
+          "contextWindow": 256000
+        }
+      ]
+    },
+    {
+      "id": "siliconflow",
+      "name": "硅基流动 SiliconFlow",
+      "baseUrl": "https://api.siliconflow.cn/v1",
+      "hint": "聚合开源模型（DeepSeek / Qwen / GLM …），一个 key 全都能用",
+      "keyUrl": "https://cloud.siliconflow.cn/account/ak",
+      "defaultContextWindow": 131072,
+      "models": [
+        {
+          "id": "deepseek-ai/DeepSeek-V3.2",
+          "contextWindow": 131072
+        }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "hint": "一个 key 访问上百家模型（按量计费）",
+      "keyUrl": "https://openrouter.ai/settings/keys",
+      "defaultContextWindow": 128000,
+      "models": []
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI",
+      "baseUrl": "https://api.openai.com/v1",
+      "hint": "GPT 系列（官方 API）",
+      "keyUrl": "https://platform.openai.com/api-keys",
+      "defaultContextWindow": 128000,
+      "models": [
+        {
+          "id": "gpt-5",
+          "contextWindow": 400000
+        }
+      ]
+    },
+    {
+      "id": "custom",
+      "name": "自定义（OpenAI 兼容）",
+      "baseUrl": "",
+      "hint": "自建网关 / 其它 OpenAI 兼容服务：手动填 Base URL 与模型 ID",
+      "defaultContextWindow": 128000,
+      "models": []
+    }
+  ]
+}

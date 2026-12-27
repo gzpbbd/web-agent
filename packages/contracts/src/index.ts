@@ -91,6 +91,15 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 export type CreateModelInput = z.infer<typeof createModelSchema>;
 export type UpdateModelInput = z.infer<typeof updateModelSchema>;
 
+/* ------------------- v8+: 模型厂商预设与模型发现 ------------------- */
+
+export const discoverModelsSchema = z.object({
+  providerId: z.string().trim().max(40).optional(),
+  baseUrl: z.string().trim().url("Base URL 必须是合法地址（如 https://api.deepseek.com）").max(300),
+  apiKey: z.string().trim().min(1, "请输入 API Key").max(600),
+});
+export type DiscoverModelsInput = z.infer<typeof discoverModelsSchema>;
+
 export const userIdQuerySchema = z.object({ userId: z.string().min(1) });
 
 export const updateWorkspaceSchema = z.object({
@@ -253,6 +262,38 @@ export interface ModelDto {
   apiKeyHint: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 「添加模型」里的厂商预设（config/model-providers.json）。 */
+export interface ModelProviderPresetDto {
+  id: string;
+  name: string;
+  /** OpenAI 兼容 Base URL；自定义厂商为空串，由用户自己填。 */
+  baseUrl: string;
+  /** 一句话说明（怎么申请 key / 适合谁）。 */
+  hint: string;
+  /** 申请 API Key 的页面。 */
+  keyUrl?: string;
+  /** 用户没填 / 厂商没返回上下文窗口时的默认值。 */
+  defaultContextWindow: number;
+  /** 拉不到 /models 时的兜底模型列表。 */
+  models?: Array<{ id: string; contextWindow?: number }>;
+}
+
+export interface DiscoveredModelDto {
+  id: string;
+  /** 厂商返回的展示名（没有就省略）。 */
+  name?: string;
+  /** 厂商返回的上下文窗口（没有就省略，前端用预设默认值）。 */
+  contextWindow?: number;
+}
+
+export interface DiscoverModelsResultDto {
+  models: DiscoveredModelDto[];
+  /** live = 厂商 /models 实时返回；preset = 预设兜底；none = 都没有。 */
+  source: "live" | "preset" | "none";
+  /** 拉取失败的原因（有值时仍返回预设列表，也可以手填模型 ID）。 */
+  error?: string;
 }
 
 /** 邮箱验证码已发送（dev 模式没有 SMTP 时把验证码带回给前端方便本地使用）。 */

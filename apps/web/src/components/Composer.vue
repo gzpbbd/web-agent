@@ -304,8 +304,8 @@ defineExpose({ focusInput });
         />
 
         <div class="composer-toolbar">
-          <!-- 桌面端两组用 display: contents 合成一行；窄屏拆成两行：上排 附件/工作区/权限，下排 模型 + 发送。 -->
-          <div class="toolbar-group toolbar-tools">
+          <!-- 桌面端：附件 / 工作区 / 权限 ……（靠右）模型 / 发送；窄屏：一行可横滑的胶囊 chip + 右侧固定发送（参考 DeepSeek 移动端）。 -->
+          <div class="composer-tools">
             <button
               class="attach-button"
               type="button"
@@ -335,70 +335,70 @@ defineExpose({ focusInput });
               </template>
             </AppSelect>
 
-            <AppSelect
-              label="选择权限模式"
-              :title="permissionTitle"
-              :model-value="permissionMode"
-              :options="permissionOptions"
-              :disabled="isBusy"
-              :tone="permissionMode === 'full-access' ? 'warn' : permissionMode === 'manual' ? 'accent' : null"
-              @update:model-value="onPermissionPick"
-            >
-              <template #lead>
-                <Shield :size="14" :stroke-width="1.75" />
-              </template>
-            </AppSelect>
+            <div class="toolbar-permission">
+              <AppSelect
+                label="选择权限模式"
+                :title="permissionTitle"
+                :model-value="permissionMode"
+                :options="permissionOptions"
+                :disabled="isBusy"
+                :tone="permissionMode === 'full-access' ? 'warn' : permissionMode === 'manual' ? 'accent' : null"
+                @update:model-value="onPermissionPick"
+              >
+                <template #lead>
+                  <Shield :size="14" :stroke-width="1.75" />
+                </template>
+              </AppSelect>
+            </div>
+
+            <div class="toolbar-model">
+              <AppSelect
+                label="选择模型"
+                align="right"
+                :title="modelTitle"
+                :model-value="state.selectedModelId ?? ''"
+                :options="modelOptions"
+                placeholder="未配置模型"
+                :disabled="isBusy || state.models.length === 0"
+                @update:model-value="onModelPick"
+              >
+                <template #lead>
+                  <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
+                </template>
+              </AppSelect>
+            </div>
           </div>
 
-          <div class="toolbar-group toolbar-model">
-            <span class="toolbar-spacer"></span>
-
-            <AppSelect
-              label="选择模型"
-              align="right"
-              :title="modelTitle"
-              :model-value="state.selectedModelId ?? ''"
-              :options="modelOptions"
-              placeholder="未配置模型"
-              :disabled="isBusy || state.models.length === 0"
-              @update:model-value="onModelPick"
-            >
-              <template #lead>
-                <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
-              </template>
-            </AppSelect>
-
-            <button
-              v-if="state.streaming && state.streaming.runId"
-              type="button"
-              class="send-button stop"
-              aria-label="停止生成"
-              title="停止生成"
-              @click="stop"
-            >
-              <LoaderCircle v-if="stopping" :size="16" class="spin" />
-              <Square v-else :size="12" fill="currentColor" :stroke-width="1" />
-            </button>
-            <button
-              v-else-if="state.streaming"
-              type="button"
-              class="send-button"
-              aria-label="正在创建回复"
-              disabled
-            >
-              <LoaderCircle :size="17" class="spin" />
-            </button>
-            <button
-              v-else
-              type="submit"
-              class="send-button"
-              :disabled="!canSend"
-              :aria-label="hasDraftContent && !draft.trim() ? '发送附件' : '发送消息'"
-              :title="hasDraftContent && !draft.trim() ? '发送附件' : '发送'"
-            >
-              <ArrowUp :size="18" :stroke-width="2.2" />
-            </button>
-          </div>
+          <button
+            v-if="state.streaming && state.streaming.runId"
+            type="button"
+            class="send-button stop"
+            aria-label="停止生成"
+            title="停止生成"
+            @click="stop"
+          >
+            <LoaderCircle v-if="stopping" :size="16" class="spin" />
+            <Square v-else :size="12" fill="currentColor" :stroke-width="1" />
+          </button>
+          <button
+            v-else-if="state.streaming"
+            type="button"
+            class="send-button"
+            aria-label="正在创建回复"
+            disabled
+          >
+            <LoaderCircle :size="17" class="spin" />
+          </button>
+          <button
+            v-else
+            type="submit"
+            class="send-button"
+            :disabled="!canSend"
+            :aria-label="hasDraftContent && !draft.trim() ? '发送附件' : '发送消息'"
+            :title="hasDraftContent && !draft.trim() ? '发送附件' : '发送'"
+          >
+            <ArrowUp :size="18" :stroke-width="2.2" />
+          </button>
         </div>
       </form>
 
@@ -478,19 +478,29 @@ defineExpose({ focusInput });
 .composer-toolbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 2px;
   min-height: 32px;
   margin-top: 2px;
 }
 
-/* 桌面端两组子项直接参与 toolbar 的 flex 布局（等价于没有这层 wrapper）。 */
-.toolbar-group {
-  display: contents;
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.toolbar-spacer {
-  flex: 1;
+/* 桌面端把模型选择推到右边、紧挨发送按钮；权限的 wrapper 透明（不改变布局）。 */
+.toolbar-model {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.toolbar-permission {
+  display: contents;
 }
 
 .file-input {
@@ -726,45 +736,91 @@ defineExpose({ focusInput });
     line-height: 1.5;
   }
 
+  /* 一行：可横滑的胶囊 chip + 固定在右侧的发送按钮。 */
   .composer-toolbar {
-    flex-direction: column;
-    align-items: stretch;
     gap: 4px;
-    margin-top: 4px;
+    margin-top: 6px;
   }
 
-  .toolbar-group {
+  .composer-tools {
+    gap: 4px;
+    padding: 2px 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    /* 右侧渐隐：提示 chips 还能继续横滑（权限排在模型后面）。 */
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+
+  .composer-tools::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 手机上一行放不下 4 个 chip：视觉顺序 附件 → 工作区 → 模型 → 权限（最不常改的权限横滑才看到）。 */
+  .toolbar-model {
+    order: 1;
+    flex: 0 0 auto;
+    margin-left: 0;
+  }
+
+  .toolbar-permission {
     display: flex;
-    align-items: center;
-    gap: 2px;
-    min-width: 0;
+    order: 2;
+    flex: 0 0 auto;
   }
 
-  .toolbar-spacer {
+  .composer-tools :deep(.app-select),
+  .composer-tools :deep(.ws-menu) {
+    flex: 0 0 auto;
+  }
+
+  .composer-tools :deep(.app-select-trigger),
+  .composer-tools :deep(.ws-trigger) {
+    height: 32px;
+    max-width: none;
+    padding: 0 8px;
+    gap: 4px;
+    border-radius: 999px;
+    background: var(--bubble);
+    color: var(--ink-soft);
+    font-size: 12.5px;
+  }
+
+  .composer-tools :deep(.app-select-trigger:hover:not(:disabled)),
+  .composer-tools :deep(.app-select.open .app-select-trigger),
+  .composer-tools :deep(.ws-trigger:hover),
+  .composer-tools :deep(.ws-trigger[aria-expanded="true"]) {
+    background: #e7e9ed;
+  }
+
+  .composer-tools :deep(.app-select-value),
+  .composer-tools :deep(.ws-trigger-name) {
+    max-width: 96px;
+  }
+
+  .composer-tools :deep(.ws-trigger-count) {
     display: none;
   }
 
   .attach-button {
-    width: 36px;
-    height: 36px;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--bubble);
+    color: var(--ink-soft);
   }
 
   .send-button {
+    flex: 0 0 36px;
     width: 36px;
     height: 36px;
-    flex-basis: 36px;
-    margin-left: auto;
   }
 
-  .composer-toolbar :deep(.app-select-trigger) {
-    height: 34px;
-    max-width: 42vw;
-    font-size: 13.5px;
-  }
-
-  /* 模型名单独占一行，右侧只剩发送按钮，可以多给点宽度。 */
-  .toolbar-model :deep(.app-select-trigger) {
-    max-width: 58vw;
+  /* 手机上不显示 token 汇总那行，减少输入区下方噪音。 */
+  .composer-foot {
+    display: none;
   }
 }
 

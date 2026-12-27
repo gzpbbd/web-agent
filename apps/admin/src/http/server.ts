@@ -7,6 +7,7 @@ import {
   createDeviceSchema,
   createModelSchema,
   createWorkspaceSchema,
+  discoverModelsSchema,
   forkConversationSchema,
   approvalDecisionSchema,
   enrollDeviceSchema,
@@ -263,6 +264,17 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     const { modelId } = request.params as { modelId: string };
     await chats.deleteUserModel(user.id, modelId);
     return { deleted: true };
+  });
+
+  app.get("/api/model-providers", async (request) => {
+    await currentUser(request);
+    return { providers: chats.listModelProviders() };
+  });
+
+  app.post("/api/models/discover", async (request) => {
+    await currentUser(request);
+    const input = parseInput(discoverModelsSchema, request.body);
+    return chats.discoverModels(input);
   });
 
   app.get("/api/bootstrap", async (request) => {

@@ -11,10 +11,13 @@ import type {
   DeviceCreatedDto,
   DeviceDto,
   DeviceTokenDto,
+  DiscoverModelsInput,
+  DiscoverModelsResultDto,
   ErrorBody,
   EmailCodeSentDto,
   HealthDto,
   ModelDto,
+  ModelProviderPresetDto,
   PermissionMode,
   RegisterRequest,
   ResetPasswordInput,
@@ -206,6 +209,11 @@ export const api = {
       `/api/conversations/${encodeURIComponent(conversationId)}`,
       input,
     ),
+
+  listModelProviders: () => request<{ providers: ModelProviderPresetDto[] }>("GET", "/api/model-providers"),
+
+  discoverModels: (input: DiscoverModelsInput) =>
+    request<DiscoverModelsResultDto>("POST", "/api/models/discover", input),
 
   listApprovals: () => request<{ approvals: ApprovalDto[] }>("GET", "/api/approvals"),
 

@@ -109,9 +109,10 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 
 ## 计划面板（todo_write）的实时更新
 
-`todo_write` 每次成功都会写 `engine_threads.plan` 并追加一条 `plan.updated { todos }` 事件（与工具事件同一 SSE 流），前端 `state.plan` 收到即更新：
-运行中计划面板**吸顶**成一行摘要（`计划 3/6 · ◐ 当前步骤`，点开看完整列表），run 结束后恢复为对话顶部的完整列表（完成的条目划线）。
-这样用户不用滚动到对话开头、也不用等 run 结束就能看到 agent 的路线和进度。轨迹抽屉的「步骤」里同样能看到每次 `plan.updated`。
+`todo_write` 每次成功都会写 `engine_threads.plan` 并追加一条 `plan.updated { todos }` 事件（与工具事件同一 SSE 流），前端 `state.plan` 收到即更新。
+计划**挂在输入区上方**（`PlanPanel` 放在 `ChatView` 的 `.plan-dock`，不再占对话顶部）：
+收起时只占一行胶囊条「◐ 计划 1/3 · 当前步骤」，点一下**向上**展开完整清单（完成的条目划线），运行中显示当前步骤、跑完显示「全部完成」。
+这样无论对话滚到哪里，进度都在输入区旁边，不用回头翻到对话开头；切会话时自动收起。轨迹抽屉的「步骤」里同样能看到每次 `plan.updated`。
 
 ## 后台进程（background shell）
 
