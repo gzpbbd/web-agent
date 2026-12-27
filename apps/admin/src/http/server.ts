@@ -126,7 +126,30 @@ async function pipeSse(
  */
 export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInstance> {
   const { env, store, chats, engine, auth } = deps;
-  const app = Fastify({ logger: { level: "warn" } });
+  const app = Fastify({ logger: { level: env.logLevel }, trustProxy: env.trustProxy });
+
+  // v9 安全响应头（API 响应；HTML 页面的 CSP / HSTS 由反向代理负责）
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("referrer-policy", "strict-origin-when-cross-origin");
+    reply.header("x-frame-options", "DENY");
+    reply.header("permissions-policy", "camera=(), microphone=(), geolocation=()");
+    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+    return payload;
+  });
+
+  // v9 全局限流：每 IP 每分钟 600 次（SSE 事件流 / 健康检查不计；登录 / 发码另有更严的阈值）
+  app.addHook("onRequest", async (request, reply) => {
+    const url = request.url;
+    if (url.startsWith("/api/health")) return;
+    if (url.includes("/events")) return;
+    const gate = await chats.hitRateLimit(`api:ip:${request.ip}`, 600, 60);
+    if (!gate.allowed) {
+      reply.header("retry-after", String(gate.retryAfterSeconds));
+      await chats.recordSecurityEvent(request.ip, "ratelimit.blocked", { scope: "api", path: url.split("?")[0] });
+      throw new AppError(429, "RATE_LIMITED", "请求过于频繁，请稍后再试");
+    }
+  });
 
   /**
    * 登录态：优先读 HttpOnly 会话 cookie；ADMIN_ALLOW_HEADER_AUTH 打开时兼容
@@ -190,21 +213,29 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
 
   /* ------------------------------ auth v6 ---------------------------- */
 
+  app.get("/api/security-events", async (request) => {
+    const user = await currentUser(request);
+    if (user.role !== "admin") throw new AppError(403, "ADMIN_REQUIRED", "需要管理员权限");
+    const query = request.query as Record<string, string | string[] | undefined>;
+    const limit = Number(headerValue(query.limit) ?? 100);
+    return { events: await chats.listSecurityEvents(Number.isFinite(limit) ? limit : 100) };
+  });
+
   app.post("/api/auth/register/code", async (request) => {
     const input = parseInput(requestEmailCodeSchema, request.body);
-    return auth.requestRegisterCode(input.email);
+    return auth.requestRegisterCode(input.email, request.ip);
   });
 
   app.post("/api/auth/register", async (request, reply) => {
     const input = parseInput(registerRequestSchema, request.body);
-    const grant = await auth.register(input);
+    const grant = await auth.register(input, request.ip);
     setSession(reply, grant);
     return reply.code(201).send({ user: grant.user });
   });
 
   app.post("/api/auth/login", async (request, reply) => {
     const input = parseInput(loginRequestSchema, request.body);
-    const grant = await auth.login(input);
+    const grant = await auth.login(input, request.ip);
     setSession(reply, grant);
     return { user: grant.user };
   });
@@ -222,12 +253,12 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
 
   app.post("/api/auth/password/code", async (request) => {
     const input = parseInput(requestEmailCodeSchema, request.body);
-    return auth.requestResetCode(input.email);
+    return auth.requestResetCode(input.email, request.ip);
   });
 
   app.post("/api/auth/password/reset", async (request) => {
     const input = parseInput(resetPasswordSchema, request.body);
-    await auth.resetPassword(input);
+    await auth.resetPassword(input, request.ip);
     return { ok: true };
   });
 
@@ -321,7 +352,7 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   app.post("/api/devices", async (request, reply) => {
     const user = await currentUser(request);
     const input = parseInput(createDeviceSchema, { ...(request.body as object), userId: user.id });
-    return reply.code(201).send(await chats.createDevice(user.id, input.name));
+    return reply.code(201).send(await chats.createDevice(user.id, input.name, input.visibility ?? "private"));
   });
 
   /** 重新签发 Runner 凭证：对话框关闭后仍能拿回启动命令。 */

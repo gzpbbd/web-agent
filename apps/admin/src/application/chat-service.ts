@@ -40,6 +40,7 @@ import { NEW_CONVERSATION_TITLE, deriveConversationTitle } from "../domain/defau
 import type { EngineClient } from "../infrastructure/engine-client.ts";
 import type { AdminStore, ConversationRecord } from "../infrastructure/admin-store.ts";
 import { discoverProviderModels, listModelProviders } from "../infrastructure/model-providers.ts";
+import { assertOutboundUrl } from "../domain/outbound-guard.ts";
 
 function toPublicConversation(record: ConversationRecord): ConversationDto {
   return {
@@ -83,7 +84,23 @@ export class ChatService {
     private readonly engine: EngineClient,
     /** Runner 接入信息（仓库路径、网关地址），随设备凭证一起返回给前端。 */
     private readonly deviceSetup: DeviceSetupDto,
+    /** v9 安全选项：生产环境对模型 baseUrl / discover 做 SSRF 校验（禁止私网 http）。 */
+    private readonly security: { outboundAllowPrivate: boolean } = { outboundAllowPrivate: false },
   ) {}
+
+  /* --------------------------- v9: 限流 / 审计 ---------------------- */
+
+  async hitRateLimit(key: string, limit: number, windowSeconds: number): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+    return this.store.consumeRateLimit(key, limit, windowSeconds);
+  }
+
+  async recordSecurityEvent(ip: string | null, type: string, detail?: Record<string, unknown>): Promise<void> {
+    await this.store.recordSecurityEvent({ type, ip, detail: detail ?? null });
+  }
+
+  async listSecurityEvents(limit?: number) {
+    return this.store.listSecurityEvents(limit);
+  }
 
   /* ------------------------------ users ----------------------------- */
 
@@ -135,9 +152,25 @@ export class ChatService {
    * 名称默认取文件夹名，后续可在侧栏里改。
    */
   async createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto> {
-    await this.requireUser(userId);
+    const user = await this.requireUser(userId);
     const deviceId = input.deviceId ?? localDeviceId(userId);
     const isLocalDevice = deviceId === localDeviceId(userId);
+
+    if (!isLocalDevice) {
+      const devices = await this.engine.listDevices(userId);
+      const device = devices.find((item) => item.id === deviceId);
+      if (!device) throw new AppError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
+      if (device.visibility === "public") {
+        // 公开 runner：每个账号用自己的子目录 <根目录>/<用户名>；已经建过就直接复用。
+        const existing = (await this.store.listWorkspaces(userId)).find((item) => item.deviceId === deviceId);
+        if (existing) return existing;
+        const root = (device.defaultPath || "/workspace").replace(/\/+$/, "");
+        const path_ = `${root}/${user.username}`;
+        const wsId = `ws_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        return this.store.createWorkspace({ id: wsId, userId, name: device.name, path: path_, deviceId });
+      }
+    }
+
     let target = input.path.trim();
     if (isLocalDevice) {
       // 只有本机目录能在这里检查；远程设备的路径要在那台设备上才存在。
@@ -156,12 +189,6 @@ export class ChatService {
       }
     } else if (!target) {
       throw new AppError(400, "WORKSPACE_PATH_INVALID", "请输入设备上的目录路径");
-    }
-    if (!isLocalDevice) {
-      const devices = await this.engine.listDevices(userId);
-      if (!devices.some((device) => device.id === deviceId)) {
-        throw new AppError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
-      }
     }
 
     const id = `ws_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -354,19 +381,26 @@ export class ChatService {
     return this.engine.listDevices(userId);
   }
 
-  async createDevice(userId: string, name: string): Promise<DeviceCreatedDto> {
-    await this.requireUser(userId);
-    return { ...(await this.engine.createDevice(userId, name)), setup: this.deviceSetup };
+  async createDevice(userId: string, name: string, visibility: "private" | "public" = "private"): Promise<DeviceCreatedDto> {
+    const user = await this.requireUser(userId);
+    if (visibility === "public" && user.role !== "admin") {
+      throw new AppError(403, "ADMIN_REQUIRED", "只有管理员可以注册公开设备");
+    }
+    return { ...(await this.engine.createDevice(userId, name, visibility)), setup: this.deviceSetup };
   }
 
-  /** Re-issues the Runner credential of an existing device (ownership checked by the engine). */
+  /** Re-issues the Runner credential of an existing device (only the owner / admin). */
   async deviceToken(userId: string, deviceId: string): Promise<DeviceTokenDto> {
     await this.requireUser(userId);
+    const device = (await this.engine.listDevices(userId)).find((item) => item.id === deviceId);
+    if (!device || !device.owned) throw new AppError(403, "DEVICE_FORBIDDEN", "只能为自己名下的设备签发凭证");
     return { token: await this.engine.issueDeviceToken(userId, deviceId), setup: this.deviceSetup };
   }
 
   async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto> {
     await this.requireUser(userId);
+    const device = (await this.engine.listDevices(userId)).find((item) => item.id === deviceId);
+    if (!device || !device.owned) throw new AppError(403, "DEVICE_FORBIDDEN", "只能吊销自己名下的设备");
     return this.engine.revokeDevice(userId, deviceId);
   }
 
@@ -520,6 +554,8 @@ export class ChatService {
 
   /** 用用户的 key 调厂商 /models 拉模型列表（失败回退预设，不落库 key）。 */
   async discoverModels(input: DiscoverModelsInput): Promise<DiscoverModelsResultDto> {
+    // SSRF 防护：只允许公网 https 地址（本地开发可用 OUTBOUND_ALLOW_PRIVATE 放行 mock）。
+    await assertOutboundUrl(input.baseUrl, this.security.outboundAllowPrivate);
     return discoverProviderModels(input);
   }
 
@@ -530,6 +566,7 @@ export class ChatService {
 
   async createUserModel(userId: string, input: CreateModelInput): Promise<ModelDto> {
     await this.requireUser(userId);
+    await assertOutboundUrl(input.baseUrl, this.security.outboundAllowPrivate);
     return this.store.createUserModel({
       id: `mdl_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
       userId,
@@ -547,6 +584,7 @@ export class ChatService {
     input: UpdateModelInput,
   ): Promise<ModelDto> {
     await this.requireUser(userId);
+    if (input.baseUrl) await assertOutboundUrl(input.baseUrl, this.security.outboundAllowPrivate);
     const updated = await this.store.updateUserModel(userId, modelId, {
       name: input.name,
       baseUrl: input.baseUrl?.replace(/\/+$/, ""),

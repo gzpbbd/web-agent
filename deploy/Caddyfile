@@ -1,0 +1,26 @@
+# 可选：没有宿主机 nginx 时用 Caddy 做入口（自动 HTTPS）。
+#   DOMAIN=agent.example.com  → https://agent.example.com（自动证书）
+#   DOMAIN 为空               → 纯 HTTP :80（无域名内测；PWA/wss/Secure Cookie 受限）
+{$DOMAIN::80} {
+    encode gzip
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        X-Frame-Options DENY
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    handle /api/* {
+        reverse_proxy admin:4300
+    }
+
+    handle /runner {
+        reverse_proxy gateway:4200
+    }
+
+    handle {
+        reverse_proxy web:80
+    }
+}

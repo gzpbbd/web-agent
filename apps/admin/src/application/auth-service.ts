@@ -28,30 +28,67 @@ export interface SessionGrant {
 const CODE_TTL_MS = 10 * 60_000;
 const CODE_RESEND_MS = 60_000;
 const CODE_MAX_ATTEMPTS = 5;
-const LOGIN_FAIL_WINDOW_MS = 10 * 60_000;
-const LOGIN_FAIL_LIMIT = 10;
 
-interface LoginFailure {
-  count: number;
-  firstAt: number;
-}
+/** v9 限流阈值（落库的固定窗口计数，多实例 / 重启都不丢）。 */
+const LIMITS = {
+  loginIp: { limit: 30, windowSeconds: 300 },
+  loginAccount: { limit: 10, windowSeconds: 600 },
+  codeEmail: { limit: 5, windowSeconds: 3600 },
+  codeIp: { limit: 20, windowSeconds: 3600 },
+  registerIp: { limit: 10, windowSeconds: 3600 },
+  resetIp: { limit: 10, windowSeconds: 3600 },
+} as const;
 
 /**
  * 账号用例：注册（邮箱验证码）、登录（用户名或邮箱 + 密码）、退出、改密码、
  * 忘记密码（邮箱验证码重置）。验证码只存 sha256，会话 token 也只存 sha256。
+ * v9：按 IP / 账号限流（admin_rate_limits），关键动作写安全审计事件（admin_security_events）。
  */
 export class AuthService {
-  private readonly loginFailures = new Map<string, LoginFailure>();
-
   constructor(
     private readonly store: AdminStore,
     private readonly mail: MailSender,
-    private readonly options: { sessionDays: number },
+    private readonly options: { sessionDays: number; emailDevMode: boolean },
   ) {}
+
+  /* ----------------------------- helpers ---------------------------- */
+
+  private async hitLimit(
+    key: string,
+    rule: { limit: number; windowSeconds: number },
+    scope: string,
+    context: { account?: string | null; ip?: string | null } = {},
+  ): Promise<void> {
+    const result = await this.store.consumeRateLimit(key, rule.limit, rule.windowSeconds);
+    if (!result.allowed) {
+      await this.store.recordSecurityEvent({
+        type: "ratelimit.blocked",
+        account: context.account ?? null,
+        ip: context.ip ?? null,
+        detail: { scope, retryAfterSeconds: result.retryAfterSeconds },
+      });
+      throw new AppError(429, "RATE_LIMITED", "操作过于频繁，请稍后再试");
+    }
+  }
+
+  private event(
+    type: string,
+    input: { userId?: string | null; account?: string | null; ip?: string | null; detail?: Record<string, unknown> | null } = {},
+  ): Promise<void> {
+    return this.store.recordSecurityEvent({ type, ...input });
+  }
 
   /* --------------------------- email codes -------------------------- */
 
-  private async issueCode(email: string, purpose: "register" | "reset"): Promise<EmailCodeSentDto> {
+  private async issueCode(
+    email: string,
+    purpose: "register" | "reset",
+    ip?: string,
+  ): Promise<EmailCodeSentDto> {
+    // 生产环境没有可用 SMTP 时，不允许再回显验证码（devCode），直接告知暂不可用。
+    if (!this.mail.real && !this.options.emailDevMode) {
+      throw new AppError(503, "EMAIL_UNAVAILABLE", "邮件服务尚未配置，暂时无法发送验证码");
+    }
     const latest = await this.store.latestEmailCode(email, purpose);
     if (latest && Date.now() - latest.createdAt.getTime() < CODE_RESEND_MS) {
       throw new AppError(429, "CODE_TOO_FREQUENT", "验证码刚发送过，请 1 分钟后再试");
@@ -64,7 +101,17 @@ export class AuthService {
     const text =
       `你的${purpose === "register" ? "注册" : "重置密码"}验证码是：${code}\n` +
       "10 分钟内有效，请勿转发给他人。如果不是你本人操作，请忽略这封邮件。";
-    await this.mail.send({ to: email, subject, text });
+    try {
+      await this.mail.send({ to: email, subject, text });
+    } catch (error) {
+      await this.event("auth.mail.failed", {
+        account: email,
+        ip: ip ?? null,
+        detail: { purpose, message: error instanceof Error ? error.message : String(error) },
+      });
+      throw new AppError(502, "MAIL_SEND_FAILED", "验证码邮件发送失败，请稍后再试");
+    }
+    await this.event("auth.code.sent", { account: email, ip: ip ?? null, detail: { purpose } });
     return {
       ok: true,
       expiresInSeconds: CODE_TTL_MS / 1000,
@@ -73,17 +120,21 @@ export class AuthService {
   }
 
   /** 注册：给未注册的邮箱发验证码。 */
-  async requestRegisterCode(email: string): Promise<EmailCodeSentDto> {
+  async requestRegisterCode(email: string, ip?: string): Promise<EmailCodeSentDto> {
+    await this.hitLimit(`code:ip:${ip ?? "unknown"}`, LIMITS.codeIp, "code-ip", { account: email, ip });
+    await this.hitLimit(`code:email:${email}`, LIMITS.codeEmail, "code-email", { account: email, ip });
     const existing = await this.store.findUserByEmail(email);
     if (existing) throw new AppError(409, "EMAIL_TAKEN", "这个邮箱已经注册过了，可以直接登录");
-    return this.issueCode(email, "register");
+    return this.issueCode(email, "register", ip);
   }
 
   /** 忘记密码：给已注册的邮箱发重置验证码（邮箱不存在也返回成功，避免枚举账号）。 */
-  async requestResetCode(email: string): Promise<EmailCodeSentDto> {
+  async requestResetCode(email: string, ip?: string): Promise<EmailCodeSentDto> {
+    await this.hitLimit(`code:ip:${ip ?? "unknown"}`, LIMITS.codeIp, "code-ip", { account: email, ip });
     const existing = await this.store.findUserByEmail(email);
     if (!existing) return { ok: true, expiresInSeconds: CODE_TTL_MS / 1000 };
-    return this.issueCode(email, "reset");
+    await this.hitLimit(`code:email:${email}`, LIMITS.codeEmail, "code-email", { account: email, ip });
+    return this.issueCode(email, "reset", ip);
   }
 
   private async verifyCode(email: string, purpose: "register" | "reset", code: string): Promise<void> {
@@ -121,7 +172,8 @@ export class AuthService {
 
   /* ------------------------------ register -------------------------- */
 
-  async register(input: RegisterRequest): Promise<SessionGrant> {
+  async register(input: RegisterRequest, ip?: string): Promise<SessionGrant> {
+    await this.hitLimit(`register:ip:${ip ?? "unknown"}`, LIMITS.registerIp, "register-ip", { account: input.email, ip });
     const emailTaken = await this.store.findUserByEmail(input.email);
     if (emailTaken) throw new AppError(409, "EMAIL_TAKEN", "这个邮箱已经注册过了，可以直接登录");
     const usernameTaken = await this.store.findUserForLogin(input.username);
@@ -136,50 +188,28 @@ export class AuthService {
       passwordHash: hashPassword(input.password),
     });
     if (!created) throw new AppError(409, "USER_EXISTS", "用户名或邮箱已被占用");
+    await this.event("auth.register", { userId: created.id, account: created.username, ip: ip ?? null });
     return this.grantSession(created);
   }
 
   /* -------------------------------- login --------------------------- */
 
-  private checkLoginThrottle(account: string): void {
-    const key = account.toLowerCase();
-    const failure = this.loginFailures.get(key);
-    if (!failure) return;
-    if (Date.now() - failure.firstAt > LOGIN_FAIL_WINDOW_MS) {
-      this.loginFailures.delete(key);
-      return;
-    }
-    if (failure.count >= LOGIN_FAIL_LIMIT) {
+  async login(input: LoginRequest, ip?: string): Promise<SessionGrant> {
+    const accountKey = input.account.trim().toLowerCase();
+    await this.hitLimit(`login:ip:${ip ?? "unknown"}`, LIMITS.loginIp, "login-ip", { account: accountKey, ip });
+    const gate = await this.store.consumeRateLimit(`login:acct:${accountKey}`, LIMITS.loginAccount.limit, LIMITS.loginAccount.windowSeconds);
+    if (!gate.allowed) {
+      await this.event("auth.login.blocked", { account: accountKey, ip: ip ?? null });
       throw new AppError(429, "LOGIN_TOO_MANY_ATTEMPTS", "登录失败次数过多，请 10 分钟后再试");
     }
-  }
-
-  private recordLoginFailure(account: string): void {
-    const key = account.toLowerCase();
-    const failure = this.loginFailures.get(key);
-    if (!failure || Date.now() - failure.firstAt > LOGIN_FAIL_WINDOW_MS) {
-      this.loginFailures.set(key, { count: 1, firstAt: Date.now() });
-    } else {
-      failure.count += 1;
-    }
-  }
-
-  async login(input: LoginRequest): Promise<SessionGrant> {
-    this.checkLoginThrottle(input.account);
     const user: UserAuthRecord | null = await this.store.findUserForLogin(input.account);
     if (!user || !verifyPassword(input.password, user.passwordHash)) {
-      this.recordLoginFailure(input.account);
+      await this.event("auth.login.failed", { account: accountKey, ip: ip ?? null });
       throw new AppError(401, "BAD_CREDENTIALS", "用户名/邮箱或密码不正确");
     }
-    this.loginFailures.delete(input.account.toLowerCase());
-    return this.grantSession({
-      id: user.id,
-      username: user.username,
-      displayName: user.displayName,
-      email: user.email,
-      emailVerified: user.emailVerified,
-      createdAt: user.createdAt,
-    });
+    await this.store.resetRateLimit(`login:acct:${accountKey}`);
+    await this.event("auth.login.ok", { userId: user.id, account: user.username, ip: ip ?? null });
+    return this.grantSession(user);
   }
 
   /* ---------------------------- passwords --------------------------- */
@@ -192,13 +222,16 @@ export class AuthService {
     }
     await this.store.setUserPassword(userId, hashPassword(input.newPassword));
     await this.store.deleteUserSessions(userId);
+    await this.event("auth.password.changed", { userId, account: user.username });
   }
 
-  async resetPassword(input: ResetPasswordInput): Promise<void> {
+  async resetPassword(input: ResetPasswordInput, ip?: string): Promise<void> {
+    await this.hitLimit(`reset:ip:${ip ?? "unknown"}`, LIMITS.resetIp, "reset-ip", { account: input.email, ip });
     await this.verifyCode(input.email, "reset", input.code);
     const user = await this.store.findUserByEmail(input.email);
     if (!user) throw new AppError(400, "CODE_INVALID", "验证码不正确或已过期，请重新获取");
     await this.store.setUserPassword(user.id, hashPassword(input.newPassword));
     await this.store.deleteUserSessions(user.id);
+    await this.event("auth.password.reset", { userId: user.id, account: user.username, ip: ip ?? null });
   }
 }

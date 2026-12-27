@@ -136,7 +136,7 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
 
   app.post("/v1/devices", async (request, reply) => {
     const parsed = parseInput(createDeviceSchema, request.body);
-    return reply.code(201).send(await threadService.createDevice(parsed.userId, parsed.name));
+    return reply.code(201).send(await threadService.createDevice(parsed.userId, parsed.name, parsed.visibility ?? "private"));
   });
 
   app.post("/v1/devices/:deviceId/token", async (request) => {

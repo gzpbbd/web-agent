@@ -1,128 +1,101 @@
-# 公网部署
+# 公网部署（v9）
 
-web-agent 是公网项目：任何人在自己的机器上运行 `npx -y web-agent-runner …` 就能把这台机器注册为某个 web-agent 实例的设备。本文说明如何把一套 web-agent 部署到公网服务器，以及**上线前必须处理的安全问题**。
+给两类人看：**自己把 web-agent 部署到一台服务器**（有域名或没有域名都行），以及**把服务器部署好以后，用户在自己电脑上跑 device runner 连上来**。
 
 ## 拓扑
 
+```text
+浏览器 ──https──▶ 反代（宿主机 nginx 或 compose 里的 caddy，80/443）
+                   ├─ /          → web 容器（静态 dist，带 CSP）
+                   ├─ /api/*     → admin  127.0.0.1:4300（容器内网 / docker 网络）
+                   └─ /runner    → gateway 127.0.0.1:4200（WebSocket，wss）
+
+admin ──x-engine-token──▶ engine ×N（并发消费 DB run 队列） ──▶ postgres / redis（仅容器网络）
+
+runner-public（容器，按账号 uid 隔离 + 资源限额）──wss──▶ gateway
+用户自己的电脑：npx -y web-agent-runner --server wss://<域名>/runner --token dvt_…  → 注册成私有设备
 ```
-浏览器 ──https──▶ 反向代理（Caddy / nginx，终止 TLS）
-                   ├─ /            → web 静态文件（apps/web/dist，SPA 回退到 index.html）
-                   ├─ /api/*       → admin   127.0.0.1:4300
-                   └─ /runner  ────→ gateway 127.0.0.1:4200（WebSocket，wss）
 
-Runner ──wss://<域名>/runner──▶ 反向代理 → gateway → Redis 总线 → engine ×N ──▶ PostgreSQL
-admin ──内部 HTTP + x-engine-token──▶ engine
-```
+- 只有反代对外；admin / gateway 只绑 `127.0.0.1`，engine / postgres / redis 不发布端口。
+- 引擎可以水平扩：`ENGINE_REPLICAS`（默认 2），RunWorker 用 `FOR UPDATE SKIP LOCKED` 抢 run，多节点并发安全。
 
-原则：**只有反向代理对外监听 443**。admin / engine / gateway / web 继续只绑 `127.0.0.1`（默认值不变），数据库与 Redis 不暴露端口（生产建议 `docker-compose.yml` 里去掉 `ports`，只走容器网络）。
+## 步骤（单机 Docker Compose）
 
-## 前置条件
-
-- 一台 Linux 服务器，一个指向它的域名（如 `agent.example.com`），开放 80 / 443
-- Node.js ≥ 24、pnpm 10、Docker（跑 PostgreSQL + Redis）
-- 至少一个模型 provider 的 API key（`DEEPSEEK_API_KEY` 或 `GLM_API_KEY`）
-
-## 步骤
-
-### 1. 构建前端
+前置：Linux 服务器、Docker + compose v2、域名（可选，见下）、开放 80/443。
 
 ```bash
-git clone https://github.com/gzpbbd/web-agent.git && cd web-agent
-pnpm install
-pnpm --filter @web-agent/web build        # 产物在 apps/web/dist
+# 1. 代码放到服务器（git clone 或 rsync 上传）
+cd /srv/webagent/app
+
+# 2. 配置
+cp .env.production.example deploy/.env
+vim deploy/.env      # 按注释填：POSTGRES_PASSWORD / ENGINE_INTERNAL_TOKEN / DEVICE_TOKEN_SECRET /
+                     # ADMIN_BOOTSTRAP_* / SMTP_* / DOMAIN / GATEWAY_PUBLIC_URL / RUNNER_PUBLIC_TOKEN
+
+# 3. 起服务（构建 + 迁移自动执行 + 健康检查）
+bash scripts/deploy.sh
 ```
 
-### 2. 配置 `.env`
+启动后 admin 会在空库里创建管理员账号（`ADMIN_BOOTSTRAP_EMAIL` / 密码 = `ADMIN_BOOTSTRAP_PASSWORD`）。
+
+### 入口：两种反代
+
+**A. 宿主机已有 nginx（本项目的服务器就是这样）**
 
 ```bash
-cp .env.example .env
+sudo cp deploy/nginx-agent.conf /etc/nginx/sites-available/agent.bemessage.cn.conf
+sudo ln -sf /etc/nginx/sites-available/agent.bemessage.cn.conf /etc/nginx/sites-enabled/
+sudo mkdir -p /var/www/certbot
+sudo nginx -t && sudo systemctl reload nginx
+sudo apt-get install -y certbot
+sudo certbot certonly --webroot -w /var/www/certbot -d agent.bemessage.cn   # 首次签证书
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-必须修改 / 填写的项：
-
-| 变量 | 说明 |
-| --- | --- |
-| `ENGINE_INTERNAL_TOKEN` | admin → engine 的内部凭证，用 `openssl rand -base64 32` 生成 |
-| `DEVICE_TOKEN_SECRET` | Runner 设备凭证的签名密钥，用 `openssl rand -base64 32` 生成 |
-| `GATEWAY_PUBLIC_URL` | `wss://agent.example.com/runner`。设备对话框里的 `npx` 命令会用它作为 `--server` |
-| `DEEPSEEK_API_KEY` / `GLM_API_KEY` | 至少一个 |
-
-可选加固：`ADMIN_HOST` / `ENGINE_HOST` / `GATEWAY_HOST` 保持 `127.0.0.1`（反向代理在同一台机器即可）；若反向代理在别的容器/机器，把对应服务改成 `0.0.0.0` 并用防火墙只放行代理来源。
-
-### 3. 数据库与迁移
+**B. 没有 nginx：用 compose 自带的 caddy（自动 HTTPS）**
 
 ```bash
-pnpm db:up          # postgres + redis
-pnpm db:migrate     # 也可以直接让服务启动时自动迁移
+# deploy/.env: DOMAIN=agent.example.com（有域名） 或留空（纯 HTTP :80，无域名内测）
+sudo docker compose --env-file .env --profile caddy up -d --build
 ```
 
-### 4. 启动服务
+无域名时（`DOMAIN=` 空）也能部署：页面走 `http://<服务器IP>`；但 **PWA 安装、Service Worker、`wss://` runner、Secure Cookie 都用不了**（浏览器只在 HTTPS/localhost 允许），只适合内测。
 
-三个后端进程都用进程管理器（systemd / pm2 / docker）常驻，各自目录下 `pnpm start`：
+### 公开 runner（给没有自己设备的用户用）
+
+1. 管理员登录 → 「设备 → 添加设备」勾选「公开设备」→ 拿到 `dvt_...`；
+2. 填到 `deploy/.env` 的 `RUNNER_PUBLIC_TOKEN`，`sudo docker compose --env-file .env up -d runner-public`；
+3. 公开设备的工作区由管理员在工作区里创建（例如路径根 `/workspace`）；普通用户选择它时，实际目录 = `/workspace/<用户名>`（服务端自动创建并隔离）。
+
+隔离与限额：容器内每个账号对应独立 Linux uid（`run_shell` 以该 uid 执行、目录 700），容器 `cpus 1.0 / memory 1g / pids 256`，workspace 在独立 volume。
+
+### 私有 runner（示例：服务器上再挂两台给管理员账号）
 
 ```bash
-pnpm --filter @web-agent/engine  start     # 127.0.0.1:4100
-pnpm --filter @web-agent/gateway start     # 127.0.0.1:4200
-pnpm --filter @web-agent/admin   start     # 127.0.0.1:4300，启动时自动迁移 + seed
+# 在页面里创建两台私有设备，把 token 填到 RUNNER_PRIVATE1_TOKEN / RUNNER_PRIVATE2_TOKEN
+sudo docker compose --env-file .env --profile private-runners up -d
 ```
 
-admin 与 engine 启动时会自动执行迁移；重复启动是幂等的。
-
-### 5. 反向代理（Caddy 示例）
-
-```caddyfile
-agent.example.com {
-    root * /srv/web-agent/apps/web/dist
-
-    handle /api/* {
-        reverse_proxy 127.0.0.1:4300
-    }
-    handle /runner {
-        reverse_proxy 127.0.0.1:4200
-    }
-    handle {
-        try_files {path} /index.html
-        file_server
-    }
-}
-```
-
-Caddy 自动申请并续期证书，WebSocket 透传无需额外配置。SSE（`/api/conversations/*/runs/*/events`）默认支持；nginx 用户需关闭该路径的 `proxy_buffering` 并把 `proxy_read_timeout` 调大。
-
-### 6. 注册设备
-
-打开 `https://agent.example.com`，「设备 → 添加设备」，对话框会给出：
+用户自己的电脑（Mac / Windows / Linux）直接：
 
 ```bash
-npx -y web-agent-runner --server wss://agent.example.com/runner --token dvt_…
+npx -y web-agent-runner --server wss://agent.bemessage.cn/runner --token dvt_…
+# 一个进程连多个账号（每个 token = 该账号下一个独立私有设备）：
+npx -y web-agent-runner --server wss://agent.bemessage.cn/runner --token dvt_a --token dvt_b
+# 或者用配置文件：--config runner.json（{ "connections": [{ "server": "...", "token": "...", "name": "..." }] }）
 ```
 
-在任意一台有 Node.js ≥ 18 的机器上运行即可（首次运行 npx 会自动下载）。容器环境用对话框里的 Docker 方式。
+## 运维
 
-## 上线前必须：登录鉴权
+- 健康检查：`curl -s https://agent.bemessage.cn/api/health` → `{"status":"ok","engine":"up"}`
+- 日志：`sudo docker compose logs -f admin`（json-file 10m×4 自动轮转）；nginx 访问日志 `/var/log/nginx/agent.access.log`
+- 备份：每日 `pg_dump`（`/etc/cron.d/webagent-backup` → `/var/backups/webagent/`，保留 7 天）
+- 升级：`git pull && bash scripts/deploy.sh`（迁移在服务启动时自动执行，幂等）
+- 安全：见 [[security.md|安全加固]] 的检查清单（限流、审计事件、SSRF、安全头、SSH 密钥）
 
-> **当前版本没有登录。** 管理端只靠请求头 `x-user-id` 区分用户，任何人都能冒充任意用户：读取会话、创建设备、**拿到设备 token 后在其 Runner 所在机器上执行 shell**。
->
-> 在真正的鉴权落地之前，请**不要**把这套服务直接暴露到公网。可选的临时门禁：
->
-> - 只在内网 / VPN（Tailscale、WireGuard）里使用；
-> - 或在反向代理层加一层认证：Caddy `basic_auth`、`forward_auth` 接 oauth2-proxy / Authelia，只放行你信任的账号。
+## 安全提示
 
-真正的登录 / 角色权限在 [[design-decisions.md|设计取舍]] 的下一步清单里。
-
-## 安全清单
-
-- [ ] `ENGINE_INTERNAL_TOKEN`、`DEVICE_TOKEN_SECRET` 已替换为随机值
-- [ ] 只开放 443；admin / engine / gateway / postgres / redis 均未直接暴露
-- [ ] Runner 走 `wss://`（明文 `ws://` 会泄露设备 token）
-- [ ] 反向代理已加认证（或在 VPN 内）
-- [ ] `HTTP_LOG_ENABLED=false`（默认；开启会落库提示词与响应原文）
-- [ ] Runner 只指向你信任的目录：`run_shell` 不是沙箱，web-agent 的使用者可以在 Runner 所在机器执行命令
-
-## 验证
-
-```bash
-curl -s https://agent.example.com/api/health        # {"status":"ok","engine":"up"}
-```
-
-页面上添加设备 → 复制 `npx` 命令 → 在另一台机器运行 → 对话框显示「已上线」→ 新建该设备上的工作区 → 发一条消息，工具卡片里应显示「在「<设备名>」」。
+- 生产环境 `ADMIN_ALLOW_HEADER_AUTH=false`（否则任何人可以伪造 `x-user-id`）；`ADMIN_COOKIE_SECURE=true`。
+- 服务器本机默认**不是**可操作设备（`LOCAL_DEVICE_ENABLED=false`）：要用文件 / shell，请用户在自己电脑上跑 runner，或用公开 runner。
+- `HTTP_LOG_ENABLED=false`（默认）；开启会落库提示词与响应原文。
+- `run_shell` 不是 OS 级沙箱：私有 runner 跑在用户自己的机器上，风险由用户承担；公开 runner 用 uid 隔离 + 资源限额，但仍是共享体验环境，深度使用建议让用户注册自己的私有设备。

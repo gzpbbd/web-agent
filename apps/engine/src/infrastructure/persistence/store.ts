@@ -144,6 +144,8 @@ export interface DeviceRecord {
   userId: string;
   name: string;
   kind: "local" | "runner";
+  /** v9：private 只有主人可用；public 是管理员注册的公开 runner，所有用户可用。 */
+  visibility: "private" | "public";
   platform: string | null;
   defaultPath: string | null;
   revokedAt: string | null;
@@ -201,6 +203,7 @@ interface DeviceRow {
   user_id: string;
   name: string;
   kind: "local" | "runner";
+  visibility: "private" | "public";
   platform: string | null;
   default_path: string | null;
   revoked_at: Date | null;
@@ -381,6 +384,7 @@ function toDeviceRecord(row: DeviceRow): DeviceRecord {
     userId: row.user_id,
     name: row.name,
     kind: row.kind,
+    visibility: row.visibility === "public" ? "public" : "private",
     platform: row.platform,
     defaultPath: row.default_path,
     revokedAt: isoOrNull(row.revoked_at),
@@ -703,22 +707,27 @@ export class EngineStore {
     userId: string;
     name: string;
     kind: "local" | "runner";
+    visibility?: "private" | "public";
   }): Promise<DeviceRecord> {
     const result = await this.pool.query<DeviceRow>(
-      `INSERT INTO engine_devices (id, user_id, name, kind)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO engine_devices (id, user_id, name, kind, visibility)
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
-      [input.id, input.userId, input.name, input.kind],
+      [input.id, input.userId, input.name, input.kind, input.visibility ?? "private"],
     );
     return toDeviceRecord(result.rows[0]!);
   }
 
-  async listDevices(userId: string): Promise<DeviceRecord[]> {
-    await this.ensureLocalDevice(userId);
+  /**
+   * 列出用户可见的设备：自己的（含本机设备，若启用）+ 所有公开 runner。
+   * 公开设备 owned=false（除非就是自己注册的）。
+   */
+  async listDevices(userId: string, includeLocal = true): Promise<DeviceRecord[]> {
+    if (includeLocal) await this.ensureLocalDevice(userId);
     const result = await this.pool.query<DeviceRow>(
       `SELECT * FROM engine_devices
-       WHERE user_id = $1 AND revoked_at IS NULL
-       ORDER BY kind = 'local' DESC, created_at ASC`,
+       WHERE revoked_at IS NULL AND (user_id = $1 OR visibility = 'public')
+       ORDER BY (user_id = $1) DESC, kind = 'local' DESC, created_at ASC`,
       [userId],
     );
     return result.rows.map(toDeviceRecord);

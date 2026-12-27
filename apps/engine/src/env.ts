@@ -51,6 +51,17 @@ const envSchema = z.object({
   HTTP_LOG_MAX_BODY_CHARS: z.coerce.number().int().min(256).max(10_000_000).default(5_000_000),
   HTTP_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).max(365).default(3),
   SCHEDULER_TICK_MS: z.coerce.number().int().min(1000).max(600_000).default(15_000),
+  NODE_ENV: z.string().optional(),
+  /** 公网部署默认关：引擎所在服务器本身不再作为「本机设备」暴露给用户。 */
+  LOCAL_DEVICE_ENABLED: z
+    .string()
+    .optional()
+    .transform((value) => (value === undefined ? true : value === "true" || value === "1")),
+  /** 公网部署默认关：MCP stdio 会在引擎主机上 spawn 进程（用户的工作区配置可触发）。 */
+  MCP_ENABLED: z
+    .string()
+    .optional()
+    .transform((value) => (value === undefined ? true : value === "true" || value === "1")),
 });
 
 export interface EngineEnv {
@@ -85,11 +96,26 @@ export interface EngineEnv {
   httpLogMaxBodyChars: number;
   httpLogRetentionDays: number;
   schedulerTickMs: number;
+  production: boolean;
+  localDeviceEnabled: boolean;
+  mcpEnabled: boolean;
 }
 
 export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
   const parsed = envSchema.parse(raw);
+  const production = raw.NODE_ENV === "production";
+  if (production) {
+    if (parsed.ENGINE_INTERNAL_TOKEN === "dev-internal-token") {
+      throw new Error("[engine] 生产环境必须把 ENGINE_INTERNAL_TOKEN 换成随机值（不能用 dev 默认值）");
+    }
+    if (parsed.DEVICE_TOKEN_SECRET === "dev-device-secret") {
+      throw new Error("[engine] 生产环境必须把 DEVICE_TOKEN_SECRET 换成随机值（不能用 dev 默认值）");
+    }
+  }
   return {
+    production,
+    localDeviceEnabled: parsed.LOCAL_DEVICE_ENABLED,
+    mcpEnabled: parsed.MCP_ENABLED,
     host: parsed.ENGINE_HOST,
     port: parsed.ENGINE_PORT,
     databaseUrl: parsed.DATABASE_URL,
