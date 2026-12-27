@@ -209,7 +209,16 @@ export class AuthService {
     }
     await this.store.resetRateLimit(`login:acct:${accountKey}`);
     await this.event("auth.login.ok", { userId: user.id, account: user.username, ip: ip ?? null });
-    return this.grantSession(user);
+    // 注意：user 是带 passwordHash 的登录记录，绝不能原样返回给前端。
+    return this.grantSession({
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      email: user.email,
+      emailVerified: user.emailVerified,
+      role: user.role,
+      createdAt: user.createdAt,
+    });
   }
 
   /* ---------------------------- passwords --------------------------- */
