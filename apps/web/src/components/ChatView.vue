@@ -8,6 +8,8 @@ import PlanPanel from "./PlanPanel.vue";
 import type { AssistantStepView, DisplayTool } from "./ToolTraceList.vue";
 import {
   deviceLabel,
+  openSettings,
+  openWorkspaceDialog,
   refreshHealth,
   selectedModel,
   state,
@@ -151,6 +153,12 @@ const offlineText = computed(() => {
   return "";
 });
 
+/** 新账号还没有任何配置时，在首页引导一步（比禁用输入框更明确）。 */
+const needsModel = computed(() => showHome.value && state.models.length === 0);
+const needsWorkspace = computed(
+  () => showHome.value && state.models.length > 0 && state.workspaces.length === 0,
+);
+
 function scheduleScroll(force = false): void {
   if (force) stickToBottom.value = true;
   if (!stickToBottom.value || scrollScheduled) return;
@@ -241,12 +249,13 @@ onMounted(() => {
 
         <div v-else class="message-list">
           <MessageItem
-            v-for="entry in displayEntries"
+            v-for="(entry, index) in displayEntries"
             :key="entry.key"
             :message="entry.message"
             :steps="entry.kind === 'assistant' ? entry.steps : undefined"
             :live="entry.kind === 'assistant' && entry.live"
             :model-label="selectedModel?.name"
+            :is-last="index === displayEntries.length - 1"
           />
         </div>
       </div>
@@ -263,6 +272,25 @@ onMounted(() => {
           <ArrowDown :size="15" />
         </button>
       </Transition>
+    </div>
+
+    <div v-if="needsModel" class="onboarding" role="status">
+      <div class="onboarding-copy">
+        <strong>还没有模型配置</strong>
+        <span>到「设置 → 模型」添加一个 OpenAI 兼容模型（Base URL + API Key）后就能开始对话。</span>
+      </div>
+      <button class="onboarding-action" type="button" @click="openSettings('models')">
+        去添加模型
+      </button>
+    </div>
+    <div v-else-if="needsWorkspace" class="onboarding" role="status">
+      <div class="onboarding-copy">
+        <strong>还没有工作区</strong>
+        <span>工作区是 Agent 读写文件、执行命令的目录，先创建一个再开始对话。</span>
+      </div>
+      <button class="onboarding-action" type="button" @click="openWorkspaceDialog()">
+        新建工作区
+      </button>
     </div>
 
     <Composer />
@@ -309,6 +337,56 @@ onMounted(() => {
 
 .message-list {
   padding-top: 6px;
+}
+
+.onboarding {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: min(760px, calc(100% - 48px));
+  margin-bottom: 12px;
+  padding: 11px 12px 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.onboarding-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.onboarding-copy strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.onboarding-copy span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.onboarding-action {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 0.15s var(--ease);
+}
+
+.onboarding-action:hover {
+  background: #000;
 }
 
 .loading-state {

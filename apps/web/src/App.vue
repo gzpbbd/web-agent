@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { LoaderCircle, RotateCcw, X } from "lucide-vue-next";
+import { LoaderCircle, RotateCcw, Upload, X } from "lucide-vue-next";
 import AppSidebar from "./components/AppSidebar.vue";
 import BrandMark from "./components/BrandMark.vue";
 import ChatHeader from "./components/ChatHeader.vue";
@@ -8,10 +8,14 @@ import ChatView from "./components/ChatView.vue";
 import ApprovalDialog from "./components/ApprovalDialog.vue";
 import TraceDrawer from "./components/TraceDrawer.vue";
 import DeviceDialog from "./components/DeviceDialog.vue";
+import AuthView from "./components/AuthView.vue";
+import SettingsDialog from "./components/SettingsDialog.vue";
 import {
+  attachFiles,
   bootstrap,
   clearNotice,
   closeDeviceDialog,
+  closeSettings,
   closeSidebar,
   closeWorkspaceDialog,
   createWorkspace,
@@ -56,9 +60,45 @@ function closeDialog(): void {
 
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key !== "Escape") return;
-  if (state.deviceDialogOpen) closeDeviceDialog();
+  if (state.settingsOpen) closeSettings();
+  else if (state.deviceDialogOpen) closeDeviceDialog();
   else if (state.workspaceDialogOpen) closeDialog();
   else if (state.sidebarOpen) closeSidebar();
+}
+
+/* ------------------------- 全窗口拖拽上传文件 ------------------------- */
+
+const dragDepth = ref(0);
+const dropOverlay = computed(
+  () => dragDepth.value > 0 && state.auth === "signed-in" && state.ready,
+);
+
+function dragHasFiles(event: DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
+}
+
+function onWindowDragEnter(event: DragEvent): void {
+  if (!dragHasFiles(event)) return;
+  dragDepth.value += 1;
+}
+
+function onWindowDragOver(event: DragEvent): void {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+}
+
+function onWindowDragLeave(event: DragEvent): void {
+  if (!dragHasFiles(event)) return;
+  dragDepth.value = Math.max(0, dragDepth.value - 1);
+}
+
+function onWindowDrop(event: DragEvent): void {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  dragDepth.value = 0;
+  if (state.auth !== "signed-in" || !state.ready) return;
+  void attachFiles(Array.from(event.dataTransfer?.files ?? []));
 }
 
 watch(
@@ -83,6 +123,10 @@ watch(
 
 onMounted(() => {
   window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("dragenter", onWindowDragEnter);
+  window.addEventListener("dragover", onWindowDragOver);
+  window.addEventListener("dragleave", onWindowDragLeave);
+  window.addEventListener("drop", onWindowDrop);
   stopUrlRouting = installUrlRouting();
   void bootstrap();
   void refreshHealth();
@@ -93,13 +137,18 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("dragenter", onWindowDragEnter);
+  window.removeEventListener("dragover", onWindowDragOver);
+  window.removeEventListener("dragleave", onWindowDragLeave);
+  window.removeEventListener("drop", onWindowDrop);
   stopUrlRouting?.();
   if (healthTimer) clearInterval(healthTimer);
 });
 </script>
 
 <template>
-  <div class="app-shell">
+  <AuthView v-if="state.auth === 'signed-out'" />
+  <div v-else class="app-shell">
     <template v-if="!state.bootError">
       <AppSidebar />
       <DeviceDialog />
@@ -163,6 +212,17 @@ onBeforeUnmount(() => {
 
     <ApprovalDialog />
     <TraceDrawer />
+    <SettingsDialog />
+
+    <Transition name="fade">
+      <div v-if="dropOverlay" class="drop-overlay" role="status" aria-live="polite">
+        <div class="drop-card">
+          <span class="drop-icon"><Upload :size="22" /></span>
+          <p class="drop-title">松开即可上传文件</p>
+          <p class="drop-sub">文件会作为当前会话下一条消息的附件</p>
+        </div>
+      </div>
+    </Transition>
 
     <Transition name="fade">
       <div v-if="state.workspaceDialogOpen" class="modal-backdrop" @click.self="closeDialog">
@@ -399,6 +459,56 @@ onBeforeUnmount(() => {
   padding: 18px;
   background: rgba(16, 18, 22, 0.34);
   backdrop-filter: blur(4px);
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(16, 18, 22, 0.34);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+}
+
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 30px 46px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.6);
+  border-radius: 18px;
+  background: rgba(28, 30, 33, 0.86);
+  box-shadow: 0 24px 60px rgba(10, 12, 14, 0.34);
+  color: #f5f6f7;
+}
+
+.drop-icon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.drop-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+
+.drop-sub {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
 }
 
 .modal {

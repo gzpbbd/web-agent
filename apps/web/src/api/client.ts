@@ -2,21 +2,29 @@ import type {
   AttachmentDto,
   ApprovalDto,
   ApprovalDecisionInput,
+  AuthMeDto,
   BootstrapDto,
+  ChangePasswordInput,
   ConversationTraceDto,
   ConversationDto,
+  CreateModelInput,
   DeviceCreatedDto,
   DeviceDto,
   DeviceTokenDto,
   ErrorBody,
+  EmailCodeSentDto,
   HealthDto,
+  ModelDto,
   PermissionMode,
+  RegisterRequest,
+  ResetPasswordInput,
   RunEvent,
   SendMessageResponse,
   ThreadMessagesDto,
   ForkConversationInput,
   ThreadDeviceDto,
   UpdateConversationInput,
+  UpdateModelInput,
   WorkspaceDto,
 } from "@web-agent/contracts";
 
@@ -94,6 +102,54 @@ export const api = {
   health: () => request<HealthDto>("GET", "/api/health"),
 
   bootstrap: () => request<BootstrapDto>("GET", "/api/bootstrap"),
+
+  /* ------------------------------ auth v6 --------------------------- */
+
+  me: () => request<AuthMeDto>("GET", "/api/auth/me"),
+
+  login: (account: string, password: string) =>
+    request<AuthMeDto>("POST", "/api/auth/login", { account, password }),
+
+  logout: () => request<{ ok: true }>("POST", "/api/auth/logout"),
+
+  requestRegisterCode: (email: string) =>
+    request<EmailCodeSentDto>("POST", "/api/auth/register/code", { email }),
+
+  register: (input: RegisterRequest) => request<AuthMeDto>("POST", "/api/auth/register", input),
+
+  requestResetCode: (email: string) =>
+    request<EmailCodeSentDto>("POST", "/api/auth/password/code", { email }),
+
+  resetPassword: (input: ResetPasswordInput) =>
+    request<{ ok: true }>("POST", "/api/auth/password/reset", input),
+
+  changePassword: (input: ChangePasswordInput) =>
+    request<{ ok: true }>("POST", "/api/auth/password/change", input),
+
+  /* ----------------------------- models v6 -------------------------- */
+
+  listModels: () => request<{ models: ModelDto[] }>("GET", "/api/models"),
+
+  createModel: (input: CreateModelInput) =>
+    request<{ model: ModelDto }>("POST", "/api/models", input),
+
+  updateModel: (modelId: string, input: UpdateModelInput) =>
+    request<{ model: ModelDto }>("PATCH", `/api/models/${encodeURIComponent(modelId)}`, input),
+
+  deleteModel: (modelId: string) =>
+    request<{ deleted: true }>("DELETE", `/api/models/${encodeURIComponent(modelId)}`),
+
+  /* ------------------------- conversation mgmt ---------------------- */
+
+  deleteConversation: (conversationId: string) =>
+    request<{ deleted: true }>("DELETE", `/api/conversations/${encodeURIComponent(conversationId)}`),
+
+  retryConversation: (conversationId: string, modelId?: string) =>
+    request<SendMessageResponse>(
+      "POST",
+      `/api/conversations/${encodeURIComponent(conversationId)}/retry`,
+      { modelId },
+    ),
 
   createWorkspace: (input: { path: string; deviceId?: string }) =>
     request<{ workspace: WorkspaceDto }>("POST", "/api/workspaces", input),

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Check, Copy, GitFork, ListTree, LoaderCircle, Paperclip } from "lucide-vue-next";
+import { Check, Copy, GitFork, ListTree, LoaderCircle, Paperclip, RotateCcw } from "lucide-vue-next";
 import type { MessageDto } from "@web-agent/contracts";
 import BrandMark from "./BrandMark.vue";
 import MarkdownContent from "./MarkdownContent.vue";
 import ToolTraceList, { type AssistantStepView } from "./ToolTraceList.vue";
 import { copyText } from "../lib/markdown";
-import { forkCurrent, isBusy, openTrace, state } from "../stores/chat";
+import { formatFullTime, formatMessageTime } from "../lib/time";
+import { forkCurrent, isBusy, openTrace, retryLastRun, state } from "../stores/chat";
 
 const props = defineProps<{
   message: MessageDto;
@@ -14,10 +15,19 @@ const props = defineProps<{
   steps?: AssistantStepView[];
   live?: boolean;
   modelLabel?: string;
+  /** True for the newest turn in the transcript (offered 「重新生成」). */
+  isLast?: boolean;
 }>();
 
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+const timeText = computed(() => formatMessageTime(props.message.createdAt));
+const fullTime = computed(() => formatFullTime(props.message.createdAt));
+
+/** 分叉点 = 这一轮回答的末尾（服务端会吸附到 user / 最终 assistant 消息边界）。 */
+const canFork = computed(() => !props.live && props.message.ordinal > 0 && !isBusy.value);
+const canRetry = computed(() => Boolean(props.isLast) && !props.live && !isBusy.value);
 
 /**
  * The server appends uploaded file paths to the user message as a
@@ -133,6 +143,7 @@ function openRunTrace(runId: string | null | undefined): void {
           </div>
           <div v-if="userParts.text" class="user-bubble">{{ userParts.text }}</div>
           <div class="user-actions">
+            <span class="msg-time" :title="fullTime">{{ timeText }}</span>
             <button
               v-if="userParts.text"
               class="copy-button"
@@ -144,17 +155,6 @@ function openRunTrace(runId: string | null | undefined): void {
               <Check v-if="copied" :size="12" />
               <Copy v-else :size="12" />
               <span>{{ copied ? "已复制" : "复制" }}</span>
-            </button>
-            <button
-              v-if="message.ordinal > 0 && !isBusy"
-              class="copy-button"
-              type="button"
-              title="复制这条消息之前的对话到新会话，从这里继续"
-              @click="forkCurrent(message.ordinal)"
-            >
-              <LoaderCircle v-if="state.forking" :size="12" class="spin" />
-              <GitFork v-else :size="12" />
-              <span>从此分叉</span>
             </button>
           </div>
         </div>
@@ -186,7 +186,9 @@ function openRunTrace(runId: string | null | undefined): void {
             已达到最大推理步数 · 以上是已经生成的部分
           </div>
 
-          <footer v-if="!live && message.content" class="assistant-footer">
+          <footer v-if="!live" class="assistant-footer">
+            <span class="msg-time" :title="fullTime">{{ timeText }}</span>
+            <span v-if="modelText || usageText" class="meta-separator">·</span>
             <span v-if="modelText" class="meta-text">{{ modelText }}</span>
             <template v-if="modelText && usageText">
               <span class="meta-separator">·</span>
@@ -197,6 +199,7 @@ function openRunTrace(runId: string | null | undefined): void {
             </span>
             <span class="footer-spacer"></span>
             <button
+              v-if="message.content"
               class="copy-button"
               type="button"
               :aria-label="copied ? '已复制回复' : '复制回复'"
@@ -206,6 +209,29 @@ function openRunTrace(runId: string | null | undefined): void {
               <Check v-if="copied" :size="13" />
               <Copy v-else :size="13" />
               <span>{{ copied ? "已复制" : "复制" }}</span>
+            </button>
+            <button
+              v-if="canRetry"
+              class="copy-button"
+              type="button"
+              aria-label="重新生成这条回答"
+              title="重新生成（用当前模型重跑这一轮）"
+              @click="retryLastRun()"
+            >
+              <RotateCcw :size="13" />
+              <span>重新生成</span>
+            </button>
+            <button
+              v-if="canFork"
+              class="copy-button"
+              type="button"
+              aria-label="从这条回答分叉新会话"
+              title="从这条回答分叉：复制到这里为止的对话到新会话，继续往下聊"
+              @click="forkCurrent(message.ordinal)"
+            >
+              <LoaderCircle v-if="state.forking" :size="13" class="spin" />
+              <GitFork v-else :size="13" />
+              <span>分叉</span>
             </button>
             <button
               v-if="message.runId && !live"
@@ -276,6 +302,7 @@ function openRunTrace(runId: string | null | undefined): void {
 
 .user-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 2px;
   min-height: 18px;
@@ -387,6 +414,14 @@ function openRunTrace(runId: string | null | undefined): void {
   color: var(--faint);
   font-size: 11px;
   line-height: 1.5;
+}
+
+.msg-time {
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .meta-text {

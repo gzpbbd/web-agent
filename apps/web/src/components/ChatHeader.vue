@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Folder, GitFork, ListTree, LoaderCircle, Menu } from "lucide-vue-next";
+import { Download, Folder, ListTree, Menu } from "lucide-vue-next";
+import { downloadText, transcriptMarkdown } from "../lib/export";
 import {
   currentConversation,
-  forkCurrent,
   openSidebar,
   openTrace,
   selectedWorkspace,
@@ -11,6 +11,12 @@ import {
 } from "../stores/chat";
 
 const title = computed(() => currentConversation.value?.title ?? "新会话");
+
+function exportTranscript(): void {
+  if (state.messages.length === 0) return;
+  const safe = title.value.replace(/[\\/:*?"<>|]/g, "_").slice(0, 60) || "conversation";
+  downloadText(`${safe}.md`, transcriptMarkdown(title.value, state.messages));
+}
 </script>
 
 <template>
@@ -42,13 +48,12 @@ const title = computed(() => currentConversation.value?.title ?? "新会话");
         <button
           class="icon-action"
           type="button"
-          title="把当前对话复制为一个新会话（分叉）"
-          aria-label="分叉会话"
-          :disabled="Boolean(state.streaming) || state.forking || state.messages.length === 0"
-          @click="forkCurrent()"
+          title="导出当前对话为 Markdown"
+          aria-label="导出对话"
+          :disabled="state.messages.length === 0"
+          @click="exportTranscript"
         >
-          <LoaderCircle v-if="state.forking" :size="15" class="spin" />
-          <GitFork v-else :size="16" />
+          <Download :size="16" />
         </button>
       </div>
     </div>

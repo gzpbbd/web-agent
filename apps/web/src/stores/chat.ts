@@ -17,7 +17,7 @@ import type {
   UserDto,
   WorkspaceDto,
 } from "@web-agent/contracts";
-import { api, ApiClientError, setApiUserId, subscribeRunEvents } from "../api/client";
+import { api, ApiClientError, subscribeRunEvents } from "../api/client";
 import {
   currentConversationIdFromUrl,
   onConversationUrlChange,
@@ -62,6 +62,12 @@ export interface Notice {
 interface ChatState {
   ready: boolean;
   bootError: string | null;
+  /** v6 账号：unknown（还没探测）→ signed-in / signed-out */
+  auth: "unknown" | "signed-in" | "signed-out";
+  authBusy: boolean;
+  authError: string | null;
+  settingsOpen: boolean;
+  settingsTab: "account" | "models";
   users: UserDto[];
   user: UserDto | null;
   models: ModelDto[];
@@ -110,6 +116,11 @@ interface ChatState {
 export const state = reactive<ChatState>({
   ready: false,
   bootError: null,
+  auth: "unknown",
+  authBusy: false,
+  authError: null,
+  settingsOpen: false,
+  settingsTab: "account",
   users: [],
   user: null,
   models: [],
@@ -735,8 +746,6 @@ async function applyBootstrap(data: BootstrapDto): Promise<void> {
   state.workspaceError = null;
   state.deviceDialogOpen = false;
   state.deviceError = null;
-  setApiUserId(data.user.id);
-  safeLocalSet("wa.userId", data.user.id);
 
   const savedModel = safeLocalGet(`wa.modelId.${data.user.id}`);
   state.selectedModelId =
@@ -762,43 +771,154 @@ export async function bootstrap(): Promise<void> {
   state.bootError = null;
   state.ready = false;
   stopSubscription();
-  setApiUserId(safeLocalGet("wa.userId"));
   try {
     const data = await api.bootstrap();
+    state.auth = "signed-in";
+    state.authError = null;
     state.ready = true;
     await applyBootstrap(data);
     startApprovalPolling();
     void refreshApprovals();
   } catch (error) {
     state.ready = false;
-    state.bootError = errorMessage(error);
+    if (error instanceof ApiClientError && error.status === 401) {
+      // 没有登录态：显示登录页（不是错误）。
+      state.auth = "signed-out";
+      state.user = null;
+      state.conversations = [];
+      state.messages = [];
+      state.currentId = null;
+      state.streaming = null;
+      state.authError = null;
+    } else {
+      state.bootError = errorMessage(error);
+    }
   }
 }
 
-export async function switchUser(userId: string): Promise<void> {
-  if (!state.users.some((user) => user.id === userId) || state.user?.id === userId) return;
-  const previousUserId = state.user?.id ?? null;
+/* ------------------------------------------------------------------ */
+/*  v6: 账号（登录 / 注册 / 退出 / 设置）                               */
+/* ------------------------------------------------------------------ */
+
+function resetToSignedOut(): void {
   stopSubscription();
   selectGeneration += 1;
-  state.currentId = null;
+  state.auth = "signed-out";
+  state.ready = false;
+  state.user = null;
+  state.users = [];
+  state.models = [];
+  state.workspaces = [];
+  state.conversations = [];
   state.messages = [];
+  state.currentId = null;
   state.messagesLoading = false;
   state.streaming = null;
   state.reconnecting = false;
   state.runError = null;
   state.sidebarOpen = false;
   state.workspaceDialogOpen = false;
-  setApiUserId(userId);
-  safeLocalSet("wa.userId", userId);
+  state.settingsOpen = false;
+  state.authError = null;
+}
+
+export async function signIn(account: string, password: string): Promise<boolean> {
+  if (state.authBusy) return false;
+  state.authBusy = true;
+  state.authError = null;
   try {
-    const data = await api.bootstrap();
-    await applyBootstrap(data);
+    await api.login(account.trim(), password);
+    await bootstrap();
+    return state.auth === "signed-in";
   } catch (error) {
-    if (previousUserId) {
-      setApiUserId(previousUserId);
-      safeLocalSet("wa.userId", previousUserId);
+    state.authError = errorMessage(error);
+    return false;
+  } finally {
+    state.authBusy = false;
+  }
+}
+
+export async function signOut(): Promise<void> {
+  try {
+    await api.logout();
+  } catch {
+    // 会话可能已经失效，清本地状态即可。
+  }
+  resetToSignedOut();
+}
+
+/** 改密 / 重置密码成功后服务端已吊销所有会话，本地回到登录页。 */
+export function forceSignedOut(message?: string): void {
+  resetToSignedOut();
+  state.authError = message ?? null;
+}
+
+export function openSettings(tab: "account" | "models" = "account"): void {
+  state.settingsTab = tab;
+  state.settingsOpen = true;
+}
+
+export function closeSettings(): void {
+  state.settingsOpen = false;
+}
+
+/** 设置页改完模型后刷新模型列表（输入框的模型下拉跟着变）。 */
+export async function refreshModels(): Promise<void> {
+  try {
+    const { models } = await api.listModels();
+    state.models = models;
+    if (!state.selectedModelId || !models.some((model) => model.id === state.selectedModelId)) {
+      state.selectedModelId = models[0]?.id ?? null;
+      persistModel(state.selectedModelId);
     }
-    notify(`切换用户失败：${errorMessage(error)}`, "error");
+  } catch (error) {
+    notify(`读取模型配置失败：${errorMessage(error)}`, "error");
+  }
+}
+
+export async function renameConversation(conversationId: string, title: string): Promise<boolean> {
+  const next = title.trim();
+  if (!next) return false;
+  try {
+    const { conversation } = await api.updateConversation(conversationId, { title: next });
+    upsertConversation(conversation);
+    return true;
+  } catch (error) {
+    notify(`重命名失败：${errorMessage(error)}`, "error");
+    return false;
+  }
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  try {
+    await api.deleteConversation(conversationId);
+    state.conversations = state.conversations.filter((item) => item.id !== conversationId);
+    if (state.currentId === conversationId) startNewChat(undefined, { url: "replace" });
+  } catch (error) {
+    notify(`删除会话失败：${errorMessage(error)}`, "error");
+  }
+}
+
+/** 重新生成最后一条回答：删掉上一轮回答、保留用户消息，再用当前模型重跑。 */
+export async function retryLastRun(): Promise<void> {
+  const conversationId = state.currentId;
+  if (!conversationId || state.streaming) return;
+  state.runError = null;
+  const lastUserIndex = state.messages.map((message) => message.role).lastIndexOf("user");
+  if (lastUserIndex >= 0) state.messages = state.messages.slice(0, lastUserIndex + 1);
+  state.streaming = { runId: null, steps: [], startedAt: Date.now() };
+  state.reconnecting = false;
+  try {
+    const response = await api.retryConversation(conversationId, state.selectedModelId ?? undefined);
+    upsertConversation(response.conversation);
+    if (state.currentId !== conversationId) return;
+    if (state.streaming) {
+      state.streaming.runId = response.runId;
+      openRunStream(conversationId, response.runId);
+    }
+  } catch (error) {
+    state.streaming = null;
+    state.runError = errorMessage(error);
   }
 }
 

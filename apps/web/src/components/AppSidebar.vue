@@ -1,27 +1,33 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   ChevronDown,
   Folder,
   FolderPlus,
+  LogOut,
   Monitor,
   Pencil,
   Plus,
   Search,
+  Settings as SettingsIcon,
+  Trash2,
   X,
 } from "lucide-vue-next";
 import BrandMark from "./BrandMark.vue";
 import {
+  deleteConversation,
   deviceLabel,
   localDevice,
   onlineDeviceCount,
   openDeviceDialog,
+  openSettings,
   openWorkspaceDialog,
+  renameConversation,
   renameWorkspace,
   selectConversation as select,
+  signOut,
   startNewChat,
   state,
-  switchUser,
 } from "../stores/chat";
 
 const query = ref("");
@@ -108,11 +114,61 @@ function newChatIn(workspaceId: string): void {
   startNewChat(workspaceId);
 }
 
-async function onUserChange(event: Event): Promise<void> {
-  const value = (event.target as HTMLSelectElement).value;
-  query.value = "";
-  searchOpen.value = false;
-  await switchUser(value);
+/* ----------------------------- 账号菜单 ---------------------------- */
+
+const accountMenuOpen = ref(false);
+const accountAnchor = ref<HTMLElement | null>(null);
+
+function onDocumentClick(event: MouseEvent): void {
+  if (!accountMenuOpen.value) return;
+  if (accountAnchor.value?.contains(event.target as Node)) return;
+  accountMenuOpen.value = false;
+}
+
+onMounted(() => document.addEventListener("click", onDocumentClick));
+onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
+
+function openSettingsFromMenu(): void {
+  accountMenuOpen.value = false;
+  openSettings();
+}
+
+async function logoutFromMenu(): Promise<void> {
+  accountMenuOpen.value = false;
+  await signOut();
+}
+
+/* -------------------------- 会话重命名 / 删除 ----------------------- */
+
+const renamingConvId = ref<string | null>(null);
+const renamingConvTitle = ref("");
+
+async function startConvRename(conversation: { id: string; title: string }): Promise<void> {
+  renamingConvId.value = conversation.id;
+  renamingConvTitle.value = conversation.title;
+  await nextTick();
+  const input = document.querySelector<HTMLInputElement>(".conv-rename-input");
+  input?.focus();
+  input?.select();
+}
+
+function cancelConvRename(): void {
+  renamingConvId.value = null;
+  renamingConvTitle.value = "";
+}
+
+async function commitConvRename(conversation: { id: string; title: string }): Promise<void> {
+  if (renamingConvId.value !== conversation.id) return;
+  const next = renamingConvTitle.value.trim();
+  renamingConvId.value = null;
+  renamingConvTitle.value = "";
+  if (!next || next === conversation.title) return;
+  await renameConversation(conversation.id, next);
+}
+
+async function removeConversation(conversation: { id: string; title: string }): Promise<void> {
+  if (!window.confirm(`确定删除会话「${conversation.title}」？此操作不可撤销。`)) return;
+  await deleteConversation(conversation.id);
 }
 
 async function startRename(workspace: { id: string; name: string }): Promise<void> {
@@ -276,22 +332,54 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
           v-show="!isCollapsed(group.workspace.id) || Boolean(query)"
           class="conv-list"
         >
-          <button
-            v-for="conversation in group.conversations"
-            :key="conversation.id"
-            type="button"
-            class="conv-item"
-            :class="{ active: conversation.id === state.currentId }"
-            :aria-current="conversation.id === state.currentId ? 'page' : undefined"
-            :title="conversation.title"
-            @click="choose(conversation.id)"
-          >
-            <span
-              class="conv-dot"
-              :class="{ live: conversation.id === state.currentId && state.streaming }"
-            ></span>
-            <span class="conv-title">{{ conversation.title }}</span>
-          </button>
+          <div v-for="conversation in group.conversations" :key="conversation.id" class="conv-row">
+            <input
+              v-if="renamingConvId === conversation.id"
+              v-model="renamingConvTitle"
+              class="conv-rename-input"
+              type="text"
+              maxlength="200"
+              aria-label="会话标题"
+              @click.stop
+              @keydown.enter.prevent="commitConvRename(conversation)"
+              @keydown.esc.prevent="cancelConvRename"
+              @blur="commitConvRename(conversation)"
+            />
+            <template v-else>
+              <button
+                type="button"
+                class="conv-item"
+                :class="{ active: conversation.id === state.currentId }"
+                :aria-current="conversation.id === state.currentId ? 'page' : undefined"
+                :title="conversation.title"
+                @click="choose(conversation.id)"
+              >
+                <span
+                  class="conv-dot"
+                  :class="{ live: conversation.id === state.currentId && state.streaming }"
+                ></span>
+                <span class="conv-title">{{ conversation.title }}</span>
+              </button>
+              <button
+                class="conv-action"
+                type="button"
+                :aria-label="`重命名会话 ${conversation.title}`"
+                title="重命名会话"
+                @click.stop="startConvRename(conversation)"
+              >
+                <Pencil :size="12" />
+              </button>
+              <button
+                class="conv-action"
+                type="button"
+                :aria-label="`删除会话 ${conversation.title}`"
+                title="删除会话"
+                @click.stop="removeConversation(conversation)"
+              >
+                <Trash2 :size="12" />
+              </button>
+            </template>
+          </div>
           <p v-if="group.conversations.length === 0" class="conv-empty">
             {{ query ? "没有匹配的对话" : "还没有会话" }}
           </p>
@@ -308,25 +396,40 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
     </div>
 
     <div class="sidebar-foot">
-      <div class="user-card">
-        <div class="avatar" aria-hidden="true">{{ initial }}</div>
-        <div class="user-meta">
-          <select
-            class="user-select"
-            :value="state.user?.id ?? ''"
-            aria-label="切换用户"
-            title="切换用户"
-            @change="onUserChange"
-          >
-            <option v-for="user in state.users" :key="user.id" :value="user.id">
-              {{ user.displayName }} (@{{ user.username }})
-            </option>
-          </select>
-          <div class="user-sub" :class="statusClass">
-            <span class="status-dot"></span>
-            <span>{{ statusText }}</span>
+      <div ref="accountAnchor" class="account-wrap">
+        <button
+          class="user-card account-trigger"
+          type="button"
+          aria-label="账号菜单"
+          :aria-expanded="accountMenuOpen"
+          @click="accountMenuOpen = !accountMenuOpen"
+        >
+          <div class="avatar" aria-hidden="true">{{ initial }}</div>
+          <div class="user-meta">
+            <span class="account-name">{{ state.user?.displayName }}</span>
+            <span class="user-sub" :class="statusClass">
+              <span class="status-dot"></span>
+              <span>{{ statusText }}</span>
+            </span>
           </div>
-        </div>
+          <ChevronDown :size="13" class="account-chevron" :class="{ open: accountMenuOpen }" />
+        </button>
+        <Transition name="pop">
+          <div v-if="accountMenuOpen" class="account-menu" role="menu" aria-label="账号菜单">
+            <div class="account-head">
+              <div class="account-head-name">
+                {{ state.user?.displayName }} <span>@{{ state.user?.username }}</span>
+              </div>
+              <div class="account-head-email">{{ state.user?.email ?? "未绑定邮箱" }}</div>
+            </div>
+            <button class="account-item" type="button" role="menuitem" @click="openSettingsFromMenu">
+              <SettingsIcon :size="14" /> 设置
+            </button>
+            <button class="account-item danger" type="button" role="menuitem" @click="logoutFromMenu">
+              <LogOut :size="14" /> 退出登录
+            </button>
+          </div>
+        </Transition>
       </div>
     </div>
   </aside>
@@ -651,11 +754,80 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   gap: 1px;
 }
 
+.conv-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+  transition: background 0.14s var(--ease);
+}
+
+.conv-row:hover {
+  background: rgba(20, 22, 24, 0.045);
+}
+
+.conv-row:has(.conv-item.active) {
+  background: #e9eae6;
+}
+
+.conv-row .conv-item:hover,
+.conv-row .conv-item.active {
+  background: transparent;
+}
+
+.conv-action {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--faint);
+  opacity: 0;
+  transition:
+    opacity 0.12s var(--ease),
+    background 0.12s var(--ease),
+    color 0.12s var(--ease);
+}
+
+.conv-row:hover .conv-action,
+.conv-row:focus-within .conv-action {
+  opacity: 1;
+}
+
+.conv-action:hover {
+  background: rgba(20, 22, 24, 0.08);
+  color: var(--ink);
+}
+
+.conv-action:last-child {
+  margin-right: 3px;
+}
+
+.conv-action:last-child:hover {
+  background: #fbecea;
+  color: var(--danger);
+}
+
+.conv-rename-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  outline: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
 .conv-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  flex: 1;
   min-width: 0;
   height: 30px;
   padding: 0 8px;
@@ -669,14 +841,12 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
     color 0.14s var(--ease);
 }
 
-.conv-item:hover {
-  background: rgba(20, 22, 24, 0.045);
+.conv-row:hover .conv-item,
+.conv-row .conv-item.active {
   color: var(--ink);
 }
 
-.conv-item.active {
-  background: #e9eae6;
-  color: var(--ink);
+.conv-row .conv-item.active {
   font-weight: 500;
 }
 
@@ -765,17 +935,30 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .sidebar-foot {
+  position: relative;
   margin-top: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
+}
+
+.account-wrap {
+  position: relative;
 }
 
 .user-card {
   display: flex;
   align-items: center;
   gap: 9px;
+  width: 100%;
   padding: 4px 6px;
   min-width: 0;
+  border-radius: 9px;
+  text-align: left;
+  transition: background 0.14s var(--ease);
+}
+
+.account-trigger:hover {
+  background: rgba(20, 22, 24, 0.045);
 }
 
 .avatar {
@@ -794,33 +977,110 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 .user-meta {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
-.user-select {
+.account-name {
   display: block;
-  width: 100%;
-  margin: 0 0 1px 0;
-  padding: 0 16px 0 0;
-  border: 0;
-  border-radius: 4px;
-  outline-offset: 2px;
-  appearance: none;
-  -webkit-appearance: none;
-  background:
-    linear-gradient(45deg, transparent 50%, var(--muted) 50%) calc(100% - 9px) 55% / 4px 4px no-repeat,
-    linear-gradient(135deg, var(--muted) 50%, transparent 50%) calc(100% - 5px) 55% / 4px 4px no-repeat;
   color: var(--ink);
-  font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.4;
-  cursor: pointer;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
-.user-select option {
-  color: var(--ink);
+.account-chevron {
+  flex: 0 0 auto;
+  color: var(--faint);
+  transition: transform 0.15s var(--ease);
+}
+
+.account-chevron.open {
+  transform: rotate(180deg);
+}
+
+.account-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
   background: var(--surface);
+  box-shadow: 0 12px 34px rgba(15, 18, 22, 0.14);
+}
+
+.account-head {
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.account-head-name {
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-head-name span {
+  color: var(--faint);
+  font-weight: 500;
+}
+
+.account-head-email {
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  text-align: left;
+  transition: background 0.12s var(--ease);
+}
+
+.account-item:hover {
+  background: rgba(20, 22, 24, 0.05);
+  color: var(--ink);
+}
+
+.account-item.danger:hover {
+  background: #fbecea;
+  color: var(--danger);
+}
+
+.pop-enter-active,
+.pop-leave-active {
+  transition:
+    opacity 0.13s var(--ease),
+    transform 0.13s var(--ease);
+}
+
+.pop-enter-from,
+.pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
 }
 
 .user-sub {
