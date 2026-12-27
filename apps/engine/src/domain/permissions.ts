@@ -39,6 +39,8 @@ const READ_TOOLS = new Set([
   "grep",
   "read_tool_output",
   "search_memories",
+  "skill",
+  "schedule_list",
 ]);
 // Orchestration tools run without approval: subagents inherit the parent's
 // permission mode, so every write they make is still gated by the same policy.

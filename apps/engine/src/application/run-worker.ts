@@ -24,6 +24,7 @@ import type { EngineStore, RunRecord } from "../infrastructure/persistence/store
 import { CompactionService } from "./compaction-service.ts";
 import { DeviceToolRouter, type DeviceInvokePort } from "./device-router.ts";
 import { DeltaBatcher } from "./delta-batcher.ts";
+import { loadWorkspaceContext } from "./workspace-context.ts";
 
 export interface RunWorkerOptions {
   store: EngineStore;
@@ -319,6 +320,11 @@ export class RunWorker {
           console.error("[worker] load memories failed:", error);
           return [] as string[];
         });
+      // AGENTS.md / CLAUDE.md instructions + SKILL.md catalog (read fresh on every run).
+      const workspaceContext = await loadWorkspaceContext(thread.workspacePath).catch(() => ({
+        instructions: [],
+        skills: [],
+      }));
 
       let outcome = await compaction.maybeCompact({
         run: fresh,
@@ -334,6 +340,8 @@ export class RunWorker {
           memories,
           plan: thread.plan,
           permissionMode: fresh.permissionMode,
+          instructions: workspaceContext.instructions,
+          skills: workspaceContext.skills,
         });
         const historyMessages = sanitizeHistory(
           history

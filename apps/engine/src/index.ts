@@ -12,6 +12,7 @@ import { EngineStore } from "./infrastructure/persistence/store.ts";
 import { buildBuiltinTools } from "./infrastructure/tools/builtin.ts";
 import { buildAskUserTool } from "./infrastructure/tools/ask-user.ts";
 import { buildMemoryTools } from "./infrastructure/tools/memory.ts";
+import { buildSkillTool } from "./infrastructure/tools/skill.ts";
 import { buildSubagentTools, type SubagentPort } from "./infrastructure/tools/subagent.ts";
 import { buildToolOutputTools } from "./infrastructure/tools/tool-outputs.ts";
 import { buildTodoTools } from "./infrastructure/tools/todo.ts";
@@ -61,6 +62,7 @@ const tools = new ToolRegistry([
   ...buildTodoTools(store),
   ...buildSubagentTools(subagentPort),
   buildAskUserTool(store, { timeoutMs: env.approvalTimeoutMs }),
+  buildSkillTool(),
 ]);
 const compaction = new CompactionService({
   store,
