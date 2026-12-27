@@ -32,6 +32,9 @@
 | `search_memories` | 记忆 | 关键词检索长期记忆 |
 | `read_tool_output` | 读 | 读取因过长而落盘的工具输出 |
 | `todo_write` | 计划 | 维护当前任务的计划/待办清单；写 `engine_threads.plan` 并推 `plan.updated` 事件（UI 实时吸顶显示进度与当前步骤） |
+| `skill` | 读（v6） | 按名称加载 `SKILL.md` 全文（目录见上下文消息的「可用技能」段），见 [[features/instructions-skills.md|项目指令与技能]] |
+| `mcp__<server>__<tool>` | 外接（v6） | MCP 服务器暴露的工具，由 `@modelcontextprotocol/sdk` 动态发现，见 [[features/mcp.md|MCP]] |
+| `schedule_create` / `schedule_list` / `schedule_update` / `schedule_delete` | 定时（v6） | 在当前会话创建 / 列出 / 修改 / 删除定时任务，见 [[features/schedules.md|定时任务]] |
 
 风险分级（决定是否需要审批，见 [[features/permissions.md|权限与审批]]）：`read_file` / `glob` / `grep` / `search_files` / `read_tool_output` / `search_memories` 为 **read**；
 `todo_write` / `ask_user` / 四个子智能体工具为 **plan**（任何模式直接放行）；`run_shell` 为 **shell**；其余（含 `read_process` / `kill_process` / `save_memory`）为 **write**。

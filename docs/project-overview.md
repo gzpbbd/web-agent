@@ -50,6 +50,7 @@ Vue 3 前端（5173）
 | v3 | 多设备：Runner + 网关 + Redis 总线、设备凭证、会话挂载设备、设备管理 UI |
 | v4 | 稳定性：run 租约/回收、step 重试、步骤级消息、优雅停止、工具超时/落盘/并行、压缩补强 |
 | v5 | 能力、安全与交互：更多工具（edit/apply_patch/glob/grep/todo/ask_user/后台进程）、子智能体、三档权限审批 + 命令策略 + 审计、执行轨迹导出（LLM 请求体 / curl）、会话分叉、文件上传、提问弹窗、提示词重写、复杂任务基准 |
+| v6 | 可组合的 harness 能力：项目指令（AGENTS.md / CLAUDE.md，兼容 codex / dsh / claude-code）、技能（SKILL.md + `skill` 工具）、MCP 客户端（官方 SDK）、绑定会话的定时任务（cron 调度器 + 工具 + API + 面板） |
 
 ## 关键设计决策
 

@@ -60,9 +60,16 @@
 - **复杂任务基准**：`scripts/benchmark-blog.ts` 让 agent 在空工作区从零实现 Vue 3 + Express + SQLite 的个人博客并本地启动，预算 1000 步 / 30 分钟，GLM-5.4；自动校验文件、接口、登录写入、持久化、前端构建与截图，见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)。
 - 详情见 [docs/features/permissions.md](docs/features/permissions.md)、[docs/features/tools.md](docs/features/tools.md)、[docs/features/subagents.md](docs/features/subagents.md)、[docs/features/interaction.md](docs/features/interaction.md)。
 
+## v6 实现了什么
+
+- **项目指令（AGENTS.md / CLAUDE.md）**：不设 `.web-agent/` 专属目录，直接扫描 codex / dsh / claude-code 的既有位置——用户级 `~/.agents/AGENTS.md`、`~/.codex/AGENTS.md`、`~/.claude/CLAUDE.md`、`~/.dsh/AGENTS.md`；项目级从 `.git` 根逐层向下到工作区，每层取 `AGENTS.override.md` > `AGENTS.md` > `CLAUDE.md` 再加 `AGENTS.local.md` / `CLAUDE.local.md`；内容去重、合计 24,000 字符预算，注入每轮上下文消息的 `## 项目指令` 段。
+- **技能（SKILL.md）**：扫描 `<工作区>/.agents|.claude|.codex|.dsh/skills` 与 `~/.agents|.claude|.codex|.dsh/skills` 下的 `<name>/SKILL.md`（frontmatter 取 `name` / `description`，项目优先、同名先到先得）；目录（最多 60 个）注入上下文 `## 可用技能`，全文由只读工具 `skill(name)` 按需加载（最多 24k 字符）——渐进式披露。
+- **MCP 客户端**：基于官方 SDK `@modelcontextprotocol/sdk`（stdio + Streamable HTTP）；配置发现 `~/.claude.json`、`~/.codex/config.toml`（`[mcp_servers.*]`，支持 `bearer_token_env_var`）、`~/.cursor/mcp.json`、`<工作区>/.mcp.json`、`.cursor/mcp.json`、`.vscode/mcp.json`，项目级覆盖用户级；工具以 `mcp__<server>__<tool>` 暴露，连接按 `(server, 配置)` 缓存、失败不缓存并在上下文里告知模型；按非只读走权限管线。
+- **定时任务**：`engine_scheduled_tasks`（迁移 `006`），任务绑定会话；5 段 cron + IANA 时区（自实现解析与时区换算）；`ScheduleRunner` 每 15s 扫描，用 `next_run_at` 乐观更新 claim（多实例不重复触发），到点在会话里发 `[定时任务] 标题\n\nprompt` 用户消息并创建普通 run（模型 / 权限用任务创建时的快照），会话忙时 60 秒后重试。工具 `schedule_create / schedule_list / schedule_update / schedule_delete`；管理端 `GET /api/conversations/:id/schedules`、`PATCH/DELETE /api/schedules/:id`；会话顶部 `SchedulePanel` 可暂停 / 恢复 / 删除。
+- 详情见 [docs/features/instructions-skills.md](docs/features/instructions-skills.md)、[docs/features/mcp.md](docs/features/mcp.md)、[docs/features/schedules.md](docs/features/schedules.md)。
 ### v1 明确不在范围内
 
-设备接入端（已从当前版本移除）、做梦机制、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
+设备接入端（已从当前版本移除）、做梦机制、插件 / hooks（MCP、Skill 已在 v6 补齐）、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
 
 ## 分层架构
 
@@ -234,6 +241,7 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 | `HTTP_LOG_ENABLED` | `false` | HTTP 请求日志总开关 |
 | `HTTP_LOG_MAX_BODY_CHARS` | `5000000` | 请求体/响应体各自截断上限（字符数；按 1M token 上下文折算 ≈ 4M 字符 + 余量，最大 10M） |
 | `HTTP_LOG_RETENTION_DAYS` | `3` | 日志保留天数（启动时 + 每 6 小时分批清理；0 = 不清理） |
+| `SCHEDULER_TICK_MS` | `15000` | v6：定时任务调度器扫描间隔（毫秒，1000–600000） |
 
 provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `apiKeyEnv` 时对应 provider 会被跳过并打印提示。启动时管理端会 seed：Alice / Bob 两个用户 + 每个用户每个可用模型一行 `admin_models`。修改 `.env` 或 `config/providers.json` 后重启管理端即可同步。
 
@@ -253,6 +261,12 @@ provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `
 | `search_memories` | `query?`, `limit?` | v2：关键词检索工作区长期记忆，返回最近使用的条目 |
 | `read_tool_output` | `id`, `offset?`, `limit?` | v4：读取因过长而落盘的工具输出（按会话归属校验） |
 | `todo_write` | `todos` | v5：维护计划/待办清单（整体替换），UI 显示进度 |
+| `skill` | `name` | v6：加载 `SKILL.md` 全文（技能目录见上下文消息「可用技能」段） |
+| `mcp__<server>__<tool>` | 由 MCP 服务器定义 | v6：MCP 工具（官方 SDK 动态发现），按非只读走权限审批 |
+| `schedule_create` | `title`, `prompt`, `cron`, `timezone?` | v6：在当前会话创建定时任务（5 段 cron） |
+| `schedule_list` | — | v6：列出当前会话的定时任务 |
+| `schedule_update` | `id`, `cron?`, `enabled?` | v6：修改 cron 或暂停 / 恢复 |
+| `schedule_delete` | `id` | v6：删除当前会话的定时任务 |
 
 - 文件工具会拒绝解析后跳出工作区目录的路径（`../` 等）。
 - **v5 三档权限**：`full-access`（不审批）/ `auto`（安全操作自动、危险命令拒绝）/ `manual`（非读操作逐次审批）；审批请求落 `engine_approvals`，危险命令在 auto/manual 直接拒绝。详见 [docs/features/permissions.md](docs/features/permissions.md)。
@@ -274,6 +288,7 @@ pnpm test:smoke      # API 端到端：真实模型 + 工具 + 压缩/记忆/HTT
 pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 token；需要 Python + Playwright）
 pnpm tsx scripts/smoke-subagents.ts            # 子智能体 spawn → wait → 转述（真实模型）
 pnpm tsx scripts/smoke-trace-fork-upload.ts    # 上传 → 读取 → 轨迹 → 分叉（真实模型）
+pnpm tsx scripts/smoke-v6.ts                   # v6：项目指令 / skill / MCP / 定时任务（真实模型）
 python scripts/ui-check-v5.py                  # 轨迹抽屉 / 分叉 / 附件 / ask_user / 审批弹窗（Playwright）
 pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 分钟，真实模型）
 ```
@@ -281,8 +296,8 @@ pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 
 最近一次验证结果：
 
 - `pnpm typecheck`：7 个包全部通过
-- `pnpm docs:check`：14 个文档全部登记、Wiki 链接可解析
-- `pnpm test`：**83/83**（引擎 79：ReAct 5、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 4、后台进程与编码 4；前端路由 3；runner 1）
+- `pnpm docs:check`：17 个文档全部登记、Wiki 链接可解析
+- `pnpm test`：**107/107**（引擎 100：ReAct 5、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 4、后台进程与编码 4、v6 指令与技能 5、MCP 5、cron 6、定时任务 4；前端 6；runner 1）
 - `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
   - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
   - DeepSeek run 2：`search_files → run_shell`，并触发 `context.compacted` 检查点事件
@@ -301,6 +316,7 @@ pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 
 - `pnpm test:ui`：**11/11**，真实浏览器操作：纯输入框首页、输入框里按路径创建工作区、真实模型 `write_file → read_file`、侧栏行内改名（Esc/Enter）、输入框切换工作区/模型、`/c/:id` 刷新保留会话、新会话回到 `/`、后退恢复会话、切换 Bob 验证隔离与 SSE、移动端首页
 - `pnpm tsx scripts/smoke-subagents.ts`：真实 GLM-5.4 `spawn_agent → wait_agent`，父级只回复子智能体读到的口令
 - `pnpm tsx scripts/smoke-trace-fork-upload.ts`：上传 → `read_file` 读附件 → 轨迹（4 条消息含工具步骤、1 条真实 HTTP 日志、`llmRequest.source=http-log`）→ 分叉到 user 消息 / 整段 / 非法边界 400
+- `pnpm tsx scripts/smoke-v6.ts`：真实 GLM-5.4 在临时工作区调 `skill` → `mcp__echo__echo` → `schedule_create`；上下文含 `项目指令（AGENTS.md` 与 `可用技能（skills）`；`llmRequest.tools` 60 个（含 `skill`、`mcp__echo__echo`、`schedule_*`）；任务改为 `* * * * *` 后一分钟内在同会话触发 `[定时任务] …` 用户消息；暂停 / 删除接口生效
 - `python scripts/ui-check-v5.py`：**8/8**，附件 chip → agent 读附件 → 轨迹抽屉（步骤 / LLM 请求 / HTTP）→ 头部分叉 → `ask_user` 弹窗回答“蓝色”进入回复 → manual 模式 `write_file` 审批弹窗
 - `pnpm tsx scripts/benchmark-blog.ts`：**16/16**（GLM-5.4，758s）：agent 用两个子智能体（后端 / 前端）在空工作区从零实现 Vue 3 + Express + SQLite 博客，后台启动服务、curl / node 自测、`npm run build` 通过；截图见 `docs/screenshots/benchmark/`，运行记录见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)
 
@@ -324,30 +340,33 @@ web-agent/
 │  ├─ gateway/src/     设备网关：Runner WebSocket 接入 + Redis 路由 / 调用中转（index.ts · runner-connections.ts）
 │  ├─ runner/          公网 npm 包 web-agent-runner：src/index.ts · scripts/build.mjs（esbuild 单文件）· Dockerfile
 │  ├─ engine/src/
-│  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts · compaction.ts · permissions.ts
-│  │  ├─ application/   run-worker.ts · compaction-service.ts · thread-service.ts · delta-batcher.ts
+│  │  ├─ domain/        agent-loop.ts · model.ts · tools.ts · system-prompt.ts · compaction.ts · permissions.ts · cron.ts
+│  │  ├─ application/   run-worker.ts · compaction-service.ts · thread-service.ts · delta-batcher.ts ·
+│  │  │                 workspace-context.ts · mcp-manager.ts · schedule-service.ts · schedule-runner.ts
 │  │  ├─ infrastructure/ models/openai.ts · persistence/store.ts · tools/builtin.ts ·
-│  │  │                 tools/memory.ts · tools/tool-outputs.ts · tools/todo.ts · tools/apply-patch.ts · logging/http-log.ts
+│  │  │                 tools/memory.ts · tools/tool-outputs.ts · tools/todo.ts · tools/apply-patch.ts · logging/http-log.ts ·
+│  │  │                 tools/skill.ts · tools/schedule.ts
 │  │  ├─ http/          server.ts
 │  │  ├─ env.ts · index.ts
 │  │  └─ test/          agent-loop · tools · openai-provider · delta-batcher · compaction ·
 │  │                    http-log · memory-tools · retry · tool-parallel · tool-timeout ·
 │  │                    tool-output-spill · realpath · permissions · edit-tools · todo ·
-│  │                    shell-background · ask-user · subagent-tools · subagent-service
+│  │                    shell-background · ask-user · subagent-tools · subagent-service ·
+│  │                    workspace-context · mcp-manager · cron · schedule
 │  └─ web/src/
 │     ├─ api/client.ts · stores/chat.ts · lib/routing.ts
 │     ├─ test/          routing.test.ts
 │     ├─ components/    AppSidebar · ChatHeader · ChatView · MessageItem · Composer ·
-│     │                 ToolTraceList · MarkdownContent · ApprovalDialog · PlanPanel · TraceDrawer
+│     │                 ToolTraceList · MarkdownContent · ApprovalDialog · PlanPanel · TraceDrawer · SchedulePanel
 │     ├─ lib/markdown.ts · styles/main.css · App.vue
 ├─ packages/
 │  ├─ contracts/        DTO、Zod schema、SSE 事件联合类型
 │  └─ database/         pg 连接池、001_init.sql、迁移 CLI
-├─ scripts/             smoke.ts · smoke-subagents.ts · smoke-trace-fork-upload.ts（真实模型 API e2e）·
+├─ scripts/             smoke.ts · smoke-subagents.ts · smoke-trace-fork-upload.ts · smoke-v6.ts（真实模型 API e2e）·
 │                       benchmark-blog.ts（复杂任务基准）· ui-check.py / ui-check-v5.py（Playwright）·
 │                       screenshot.py · docs-check.mjs
 └─ docs/                 index.md（Wiki 索引）· design-decisions.md · deployment.md（公网部署）·
-                         features/*.md（compaction · memory · http-request-logs · stability ·
+                         features/*.md（compaction · memory · http-request-logs · stability · instructions-skills · mcp · schedules ·
                          multi-device · permissions · tools · subagents · interaction）·
                          benchmarks/blog-task.md · screenshots/
 ```
@@ -357,7 +376,7 @@ web-agent/
 1. 真正的账号登录 / 角色权限（当前只有两个种子用户 + 前端选择器）——**公网部署前的硬门槛**，见 [docs/deployment.md](docs/deployment.md)
 2. OS 级沙箱（Windows sandbox / seatbelt / 容器）与细粒度权限（按工具 / 路径 / 设备）
 3. 做梦机制、记忆自动抽取（Codex 式两阶段）与记忆管理 UI
-4. MCP / Skill / 插件
+4. 插件 / hooks 机制（MCP、Skill 已在 v6 实现）
 5. 多设备：Runner 镜像发布到镜像仓库、设备权限审批、远程设备的文件上传（走设备总线）
 6. 多实例运行租约、生产部署（当前只有单机部署文档，见 docs/deployment.md）
 7. 页面内模型管理（增删 provider / key，当前先通过 config + .env 配置）

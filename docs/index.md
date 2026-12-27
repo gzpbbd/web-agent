@@ -19,6 +19,9 @@
 | [[features/tools.md|工具体系]] | `features/tools.md` | v5：新增 edit_file/apply_patch/glob/grep/todo_write，结果格式与设备路由 |
 | [[features/subagents.md|子智能体]] | `features/subagents.md` | v5：spawn/wait/send/close 子智能体工具、隐藏线程、继承权限、深度/并发限制、进程内执行与清理 |
 | [[features/interaction.md|交互：轨迹、分叉、附件、提问]] | `features/interaction.md` | v5：执行轨迹导出（LLM 请求体 / curl）、会话分叉、文件上传、ask_user 提问、后台进程 |
+| [[features/instructions-skills.md|项目指令与技能]] | `features/instructions-skills.md` | v6：不使用 `.web-agent/`，兼容 codex / dsh / claude-code 的 AGENTS.md / CLAUDE.md 与 SKILL.md 发现、注入和 `skill` 工具 |
+| [[features/mcp.md|MCP]] | `features/mcp.md` | v6：官方 `@modelcontextprotocol/sdk` 客户端、各 harness 配置发现（`.mcp.json` / `~/.codex/config.toml` 等）、`mcp__server__tool` 命名空间与连接缓存 |
+| [[features/schedules.md|定时任务]] | `features/schedules.md` | v6：绑定会话的 5 段 cron 定时任务、乐观 claim 调度器、`schedule_*` 工具、API 与面板 |
 | [[benchmarks/blog-task.md|复杂任务基准]] | `benchmarks/blog-task.md` | v5：让 agent 从零实现并启动个人博客的基准：预算、校验项、运行记录与 harness 迭代 |
 | [[deployment.md|公网部署]] | `deployment.md` | 公网拓扑、环境变量与密钥、Caddy 反向代理、Runner 分发（npx）、上线前的鉴权警告与安全清单 |
 
