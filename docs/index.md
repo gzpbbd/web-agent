@@ -19,6 +19,8 @@
 | [[features/tools.md|工具体系]] | `features/tools.md` | v5：新增 edit_file/apply_patch/glob/grep/todo_write，结果格式与设备路由 |
 | [[features/subagents.md|子智能体]] | `features/subagents.md` | v5：spawn/wait/send/close 子智能体工具、隐藏线程、继承权限、深度/并发限制、进程内执行与清理 |
 | [[features/interaction.md|交互：轨迹、分叉、附件、提问]] | `features/interaction.md` | v5：执行轨迹导出（LLM 请求体 / curl）、会话分叉、文件上传、ask_user 提问、后台进程 |
+| [[features/accounts.md|账号与登录]] | `features/accounts.md` | v6：邮箱验证码注册、用户名/邮箱 + 密码登录、HttpOnly 会话 cookie、改密、忘记密码、SMTP 与 dev 模式、鉴权兼容开关 |
+| [[features/models.md|每账号模型配置]] | `features/models.md` | v6：账号自己的模型增删改、apiKey 只回打码 hint、被会话引用的模型不可删 |
 | [[benchmarks/blog-task.md|复杂任务基准]] | `benchmarks/blog-task.md` | v5：让 agent 从零实现并启动个人博客的基准：预算、校验项、运行记录与 harness 迭代 |
 | [[deployment.md|公网部署]] | `deployment.md` | 公网拓扑、环境变量与密钥、Caddy 反向代理、Runner 分发（npx）、上线前的鉴权警告与安全清单 |
 

@@ -1,6 +1,6 @@
 # 产品交互：执行轨迹、会话分叉、文件上传、提问与后台进程
 
-相关：[[project-overview.md|项目速览]] · [[features/subagents.md|子智能体]] · [[features/http-request-logs.md|HTTP 请求日志]] · [[features/permissions.md|权限与审批]]
+相关：[[project-overview.md|项目速览]] · [[features/subagents.md|子智能体]] · [[features/http-request-logs.md|HTTP 请求日志]] · [[features/permissions.md|权限与审批]] · [[features/accounts.md|账号与登录]]
 
 v5 的目标之一是补齐 harness 的“常用交互”：能看到 agent 到底做了什么（轨迹）、能从任意节点重开（分叉）、能把文件交给 agent（上传）、能在关键处被问一句（`ask_user`）、能跑长时间命令（后台进程）。下面按功能说明数据流与取舍。
 
@@ -54,7 +54,9 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 - **边界对齐**：分叉点会回退到最近的一条 user 消息或“无 tool_calls 的 assistant 消息”，保证不会从 tool_call ↔ tool_result 中间切开（模型会拒绝这种历史）。
 - 源会话有活动 run 时返回 `409 THREAD_BUSY`。
 - 复制的消息 `run_id = NULL`：它们不属于任何 run，轨迹里仍可见，但不会把旧 run 的 token 统计算到新会话。
-- 入口：头部“分叉”（整段历史）、user 消息 hover 的“从此分叉”（到这条消息为止，便于改写后重发）。
+- 入口（v6 起）：**assistant 回答底部操作条的“分叉”**——以这一轮回答的最后一条消息的 ordinal 作为
+  `throughOrdinal`，即复制“到这里为止”的整段对话到新会话继续聊；参考 codex / dsh，分叉只挂在回答下方，
+  不再挂在 user 消息下方（改写后重发由「重新生成」覆盖）。
 
 ## 文件上传（Attachments）
 
@@ -74,6 +76,29 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 - 只支持本机设备工作区：远程 Runner 的文件系统不在 admin 进程所在机器，需要走设备总线上传（暂缓）。
 - 未随消息发送的附件可以删除（`DELETE …/attachments/:id`，仅 `run_id IS NULL`），已发送的保留。
 - 单文件上限 20MB、每次最多 10 个；文件名去路径/控制字符，落盘名加时间戳避免覆盖。
+- **拖拽上传（v6）**：`App.vue` 在 `window` 上监听 dragenter / dragover / dragleave / drop，只处理
+  `dataTransfer.types` 含 `Files` 的拖拽；拖入整个窗口即出现「松开即可上传文件」遮罩，松手调用
+  `attachFiles(files)`（与回形针按钮同一条链路）。输入框上的 `dragging` 虚线框保留，拖到输入框时同样生效。
+
+## v6 交互补充：时间、重新生成、会话管理、导出
+
+| 功能 | 位置 | 说明 |
+| --- | --- | --- |
+| 消息时间 | user 气泡下方 / assistant 操作条开头 | `今天 HH:mm`（今年内 `M月D日 HH:mm`，跨年带年份），`title` 悬停给完整 `YYYY-MM-DD HH:mm:ss`；由 `lib/time.ts` 的 `formatMessageTime` 生成 |
+| 重新生成 | 最新一轮 assistant 回答的操作条 | `POST /api/conversations/:id/retry`：事务内删掉最近 run 的非 user 消息与 run 行（事件级联），保留用户消息后重新入队；前端先本地截到最后一个 user 消息，再开新的流 |
+| 分叉 | 每轮 assistant 回答的操作条 | 见上文「会话分叉」；`forkCurrent(message.ordinal)` 的 ordinal 是该轮最后一条 assistant 消息 |
+| 查看轨迹 | assistant 操作条 / 会话头部 | 见上文「执行轨迹」 |
+| 会话重命名 / 删除 | 侧栏会话行 hover 的铅笔 / 垃圾桶 | `PATCH /api/conversations/:id {title}`；`DELETE /api/conversations/:id`（删当前会话时回到新会话页） |
+| 导出对话 | 会话头部下载图标 | 前端把 `state.messages` 拼成 Markdown（`lib/export.ts`：`# 标题` + 每轮 `## 用户/助手 · 时间`，同一 run 的多个 assistant step 合并），`Blob` 下载 `<标题>.md` |
+
+```text
+重新生成：POST /api/conversations/:id/retry  { modelId?, permissionMode? }
+  → admin 校验会话归属 → engine POST /v1/threads/:id/retry
+      → 事务：SELECT thread FOR UPDATE
+          → 找到最近 run → 删除该 run 的 role <> 'user' 的消息 + 删除 run 行（事件级联）
+          → 插入新的 queued run（沿用最后一条 user 消息）→ 返回 runId
+  → 前端 openRunStream(conversationId, runId) 接同一条 SSE 流
+```
 
 ## `ask_user`：向用户提问
 
@@ -122,6 +147,7 @@ ask_user(question, options?)
 ```powershell
 $env:ADMIN_URL="http://127.0.0.1:4301"; pnpm tsx scripts/smoke-trace-fork-upload.ts  # 上传 → 读取 → 轨迹 → 分叉（真模型）
 $env:WEB_URL="http://127.0.0.1:5174"; python scripts/ui-check-v5.py                 # 8 项 Playwright 交互检查
+$env:WEB_URL="http://127.0.0.1:5174"; python scripts/ui-check-v6.py                 # 14 项 Playwright：登录/注册/重置 + 时间/分叉/重试/拖拽/导出/设置
 pnpm --filter @web-agent/engine test                                                 # ask-user / shell-background 单测
 ```
 

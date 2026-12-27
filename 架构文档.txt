@@ -79,3 +79,16 @@
            子智能体使用独立的“角色 + 汇报”提示词；工具描述补全参数与使用时机；tool result 带稳定错误码。
         基准：scripts/benchmark-blog.ts 让 web-agent 在空工作区从零实现 Vue 3 + Express + SQLite 的个人博客并在本地启动，
            预算 1000 步 / 30 分钟，GLM-5.4（1M 上下文），脚本自动校验文件、接口、持久化、前端构建与截图；结果见 docs/benchmarks/。
+
+第六版（产品化 / 可开源给他人使用）：
+    1. 页面交互：消息显示时间；会话分叉从 user 消息下方改到 assistant 回答下方（对齐 codex / dsh）；最新一轮回答支持重新生成；
+       整个窗口支持拖拽上传文件（遮罩提示）；侧栏会话行内重命名 / 删除；会话头部导出 Markdown；新账号首页引导（去添加模型 / 新建工作区）。
+    2. 账号系统：邮箱验证码注册、用户名或邮箱 + 密码登录、HttpOnly 会话 cookie（服务端只存 token 的 sha256）、退出登录、
+       修改密码、忘记密码（邮箱验证码重置）；scrypt 密码哈希、登录限流、验证码 10 分钟 / 5 次尝试 / 用后即焚；改密或重置后吊销全部会话。
+       没配 SMTP 时验证码走 dev 模式（打印日志 + 接口回显 devCode）；ADMIN_ALLOW_HEADER_AUTH 默认 true 以兼容脚本的 x-user-id 头，公网部署应关掉。
+    3. 每账号模型配置：设置页「模型」增 / 改 / 删自己的 OpenAI 兼容模型（名称、模型 ID、Base URL、API Key、上下文窗口）；
+       对外只回打码的 apiKeyHint，编辑时 key 留空不改；仍被会话引用的模型不可删（409 MODEL_IN_USE）；新注册账号不再自动获得厂商密钥。
+    4. 数据表（migration 006_v6_auth.sql）：admin_users 加 email / password_hash / email_verified_at 与 lower(email) 唯一索引；
+       新增 admin_sessions（id = sha256(token)、expires_at）与 admin_email_codes（email、purpose、code_hash、attempts、expires_at、consumed_at）。
+    5. 文档：docs/ 下新增 features/accounts.md、features/models.md，更新 features/interaction.md（分叉位置 / 时间 / 重新生成 / 拖拽 / 导出）与 index.md。
+    验证：scripts/smoke-auth-models.ts 8 项接口检查；scripts/ui-check-v6.py 14 项 Playwright 检查；scripts/smoke.ts 16 项（真实模型）回归通过。

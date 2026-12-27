@@ -60,9 +60,18 @@
 - **复杂任务基准**：`scripts/benchmark-blog.ts` 让 agent 在空工作区从零实现 Vue 3 + Express + SQLite 的个人博客并本地启动，预算 1000 步 / 30 分钟，GLM-5.4；自动校验文件、接口、登录写入、持久化、前端构建与截图，见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)。
 - 详情见 [docs/features/permissions.md](docs/features/permissions.md)、[docs/features/tools.md](docs/features/tools.md)、[docs/features/subagents.md](docs/features/subagents.md)、[docs/features/interaction.md](docs/features/interaction.md)。
 
+## v6 实现了什么
+
+- **账号系统**：邮箱验证码注册（SMTP 未配置时 dev 模式回显验证码）、用户名或邮箱 + 密码登录、HttpOnly 会话 cookie（`wa_session`，服务端只存 sha256）、退出登录、修改密码、忘记密码（邮箱验证码重置后吊销全部会话）；scrypt 密码哈希、登录限流、验证码 10 分钟 / 5 次尝试 / 用后即焚。详见 [docs/features/accounts.md](docs/features/accounts.md)。
+- **每账号模型配置**：设置页「模型」增 / 改 / 删自己的 OpenAI 兼容模型（名称、模型 ID、Base URL、API Key、上下文窗口）；API 只回打码的 `apiKeyHint`，编辑时 key 留空不改；仍被会话引用的模型返回 409 `MODEL_IN_USE`。详见 [docs/features/models.md](docs/features/models.md)。
+- **对话交互对齐 codex / dsh**：消息显示时间（`今天 HH:mm`，悬停看完整时间）；「分叉」移到 assistant 回答底部（不再挂在 user 消息下）；最新一轮回答支持「重新生成」（保留用户消息、替换上一轮回答）；整窗口拖拽上传文件（遮罩提示，松手即传）；侧栏会话行支持行内重命名 / 删除；会话头部可导出 Markdown。
+- **新账号引导**：新注册账号没有模型 / 工作区时，首页给一条引导（「去添加模型」直接打开设置 → 模型 / 「新建工作区」）。
+- 详情见 [docs/features/accounts.md](docs/features/accounts.md)、[docs/features/models.md](docs/features/models.md)、[docs/features/interaction.md](docs/features/interaction.md)。
+
 ### v1 明确不在范围内
 
-设备接入端（已从当前版本移除）、做梦机制、MCP / Skill / 插件、正式登录密码 / OAuth、多引擎实例压测、生产部署。目前用户切换是本地开发用的账号选择器，不是安全认证。
+设备接入端（已从当前版本移除）、做梦机制、MCP / Skill / 插件、OAuth 第三方登录、多引擎实例压测、生产部署。
+（v1–v5 的用户切换只是本地开发用的账号选择器；v6 起换成了正式的邮箱验证码注册 + 密码登录 + HttpOnly 会话 cookie。）
 
 ## 分层架构
 
@@ -191,10 +200,11 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 
 首次使用的顺序：
 
-1. 打开页面，默认用户是 **Alice**；左下角可以切换 Alice / Bob。
-2. 在居中输入框的「工作区」下拉里选 `＋ 新建工作区…`，只填一个已存在文件夹的绝对路径（例如 `D:\code\agent-project\tmp`）→ 创建工作区；名称默认取文件夹名。侧栏顶部也有新建工作区按钮。
-3. 工作区创建后，可在左侧工作区行内重命名；在输入框确认 **工作区**、**模型**（预置 DeepSeek-V4.1-Flash 与 GLM-5.2）。
-4. 发送消息，例如：`请用工具看看当前工作区有哪些文件，然后总结。`
+1. 打开页面先到登录页：种子账号 `alice` / `bob`，密码都是 `webagent123`（也可以用邮箱 `alice@web-agent.local` 登录）；或者点「注册」用邮箱验证码注册新账号（没配 SMTP 时验证码直接显示在页面上）。
+2. 新账号先去「设置 → 模型」添加一个模型（任意 OpenAI 兼容接口：Base URL + API Key）；左下角头像 → 账号菜单里有「设置」和「退出登录」。
+3. 在居中输入框的「工作区」下拉里选 `＋ 新建工作区…`，只填一个已存在文件夹的绝对路径（例如 `D:\code\agent-project\tmp`）→ 创建工作区；名称默认取文件夹名。侧栏顶部也有新建工作区按钮。
+4. 工作区创建后，可在左侧工作区行内重命名；在输入框确认 **工作区**、**模型**（种子账号预置 DeepSeek-V4.1-Flash、GLM-5.4、GLM-5.2）。
+5. 发送消息，例如：`请用工具看看当前工作区有哪些文件，然后总结。`
 
 - `pnpm dev` 会自动执行迁移；数据库不可用时先确认 `pnpm db:up` 成功、`5432` 没有被占用。
 - Windows 可能保留 `4000` 端口，因此管理端默认用 `4300`。修改 `ADMIN_PORT` 时，把 `ADMIN_PROXY_TARGET=http://127.0.0.1:<新端口>` 传给 Vite。
@@ -234,6 +244,11 @@ pnpm dev                           # 迁移 + 并行启动 engine / gateway / ad
 | `HTTP_LOG_ENABLED` | `false` | HTTP 请求日志总开关 |
 | `HTTP_LOG_MAX_BODY_CHARS` | `5000000` | 请求体/响应体各自截断上限（字符数；按 1M token 上下文折算 ≈ 4M 字符 + 余量，最大 10M） |
 | `HTTP_LOG_RETENTION_DAYS` | `3` | 日志保留天数（启动时 + 每 6 小时分批清理；0 = 不清理） |
+| `ADMIN_SESSION_DAYS` | `30` | 登录会话 cookie 的有效期（天） |
+| `ADMIN_COOKIE_SECURE` | `false` | HTTPS 部署时设为 `true`，会话 cookie 带 `Secure` |
+| `ADMIN_ALLOW_HEADER_AUTH` | `true` | 兼容脚本 / 测试的 `x-user-id` 头鉴权（与 SSE `?userId=`）；**公网部署请设 `false`** |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | 空 / `465` / `true` | 发验证码邮件的 SMTP；`SMTP_HOST` 留空 = dev 模式（验证码打印日志并在响应里回显 `devCode`） |
+| `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | 空 | SMTP 账号密码与发件人 |
 
 provider 的 baseUrl 与模型列表在 `config/providers.json`；缺少某个 `apiKeyEnv` 时对应 provider 会被跳过并打印提示。启动时管理端会 seed：Alice / Bob 两个用户 + 每个用户每个可用模型一行 `admin_models`。修改 `.env` 或 `config/providers.json` 后重启管理端即可同步。
 
@@ -275,13 +290,15 @@ pnpm test:ui         # Playwright 浏览器端到端：真实模型（会消耗 
 pnpm tsx scripts/smoke-subagents.ts            # 子智能体 spawn → wait → 转述（真实模型）
 pnpm tsx scripts/smoke-trace-fork-upload.ts    # 上传 → 读取 → 轨迹 → 分叉（真实模型）
 python scripts/ui-check-v5.py                  # 轨迹抽屉 / 分叉 / 附件 / ask_user / 审批弹窗（Playwright）
+pnpm tsx scripts/smoke-auth-models.ts          # v6 账号 / 登录 / 改密 / 重置 / 模型配置 / 会话管理（8 项）
+python scripts/ui-check-v6.py                  # v6 登录 / 注册 / 忘记密码 / 时间 / 分叉 / 重试 / 拖拽 / 导出 / 设置（14 项 Playwright）
 pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 分钟，真实模型）
 ```
 
 最近一次验证结果：
 
 - `pnpm typecheck`：7 个包全部通过
-- `pnpm docs:check`：14 个文档全部登记、Wiki 链接可解析
+- `pnpm docs:check`：16 个文档全部登记、Wiki 链接可解析
 - `pnpm test`：**83/83**（引擎 79：ReAct 5、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 5、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 4、后台进程与编码 4；前端路由 3；runner 1）
 - `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
   - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
@@ -302,6 +319,8 @@ pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 
 - `pnpm tsx scripts/smoke-subagents.ts`：真实 GLM-5.4 `spawn_agent → wait_agent`，父级只回复子智能体读到的口令
 - `pnpm tsx scripts/smoke-trace-fork-upload.ts`：上传 → `read_file` 读附件 → 轨迹（4 条消息含工具步骤、1 条真实 HTTP 日志、`llmRequest.source=http-log`）→ 分叉到 user 消息 / 整段 / 非法边界 400
 - `python scripts/ui-check-v5.py`：**8/8**，附件 chip → agent 读附件 → 轨迹抽屉（步骤 / LLM 请求 / HTTP）→ 头部分叉 → `ask_user` 弹窗回答“蓝色”进入回复 → manual 模式 `write_file` 审批弹窗
+- `pnpm tsx scripts/smoke-auth-models.ts`：**8/8**，401 鉴权、用户名 / 邮箱登录、注册验证码建号、改密吊销旧会话、忘记密码重置、退出登录、模型增改删与账号隔离（明文 key 不出服务端）、会话重命名 / 删除隔离
+- `python scripts/ui-check-v6.py`：**14/14**，登录页与错密码、邮箱验证码注册 + 新账号引导、账号菜单 / 退出、忘记密码 + 邮箱登录、消息时间、回答下方的分叉与重新生成、从回答分叉、全窗口拖拽上传遮罩、导出 Markdown、侧栏重命名 / 删除、设置页模型增删与账号页
 - `pnpm tsx scripts/benchmark-blog.ts`：**16/16**（GLM-5.4，758s）：agent 用两个子智能体（后端 / 前端）在空工作区从零实现 Vue 3 + Express + SQLite 博客，后台启动服务、curl / node 自测、`npm run build` 通过；截图见 `docs/screenshots/benchmark/`，运行记录见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)
 
 测试输出与截图：`.local-artifacts/ui/`、`.local-artifacts/ui-v5/`、`.local-artifacts/benchmark/`。smoke、UI 与基准测试都会创建测试工作区。
