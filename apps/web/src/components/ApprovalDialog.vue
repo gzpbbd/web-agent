@@ -1,25 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { MessageCircleQuestion, SkipForward } from "lucide-vue-next";
 import { decideApproval, state } from "../stores/chat";
 
+/** 只处理工具权限审批；ask_user 的提问由输入区的 QuestionComposer 负责。 */
 const approval = computed(() => state.pendingApprovals[0] ?? null);
 const reason = ref("");
 const busy = ref(false);
-
-/** ask_user arrives as a risk=question approval: reason carries the answer. */
-const question = computed(() => {
-  const item = approval.value;
-  if (!item || item.toolName !== "ask_user") return null;
-  const args = item.args as { question?: unknown; options?: unknown };
-  const options = Array.isArray(args.options)
-    ? args.options.filter((entry): entry is string => typeof entry === "string")
-    : [];
-  return {
-    text: typeof args.question === "string" ? args.question : "",
-    options,
-  };
-});
 
 async function decide(approved: boolean): Promise<void> {
   if (!approval.value || busy.value) return;
@@ -31,69 +17,10 @@ async function decide(approved: boolean): Promise<void> {
     busy.value = false;
   }
 }
-
-function choose(option: string): void {
-  reason.value = option;
-}
 </script>
 
 <template>
-  <div
-    v-if="approval && question"
-    class="approval-backdrop"
-    @click.self="decide(false)"
-  >
-    <div class="approval-modal question" role="dialog" aria-modal="true" aria-label="Agent 提问">
-      <div class="approval-head">
-        <div>
-          <p class="approval-eyebrow">AGENT QUESTION</p>
-          <h2>Agent 需要你的决定</h2>
-        </div>
-        <span class="approval-risk risk-question">
-          <MessageCircleQuestion :size="12" />
-          提问
-        </span>
-      </div>
-      <p class="question-text">{{ question.text }}</p>
-      <div v-if="question.options.length" class="question-options">
-        <button
-          v-for="option in question.options"
-          :key="option"
-          class="question-option"
-          type="button"
-          :class="{ selected: reason === option }"
-          @click="choose(option)"
-        >
-          {{ option }}
-        </button>
-      </div>
-      <label class="approval-field">
-        <span>你的回答{{ question.options.length ? "（可以选上面的选项，也可以自由输入）" : "" }}</span>
-        <textarea
-          v-model="reason"
-          rows="3"
-          placeholder="写下你的回答或补充说明…"
-          @keydown.enter.exact.prevent="decide(true)"
-        />
-      </label>
-      <div class="approval-actions">
-        <button class="approval-btn secondary" type="button" :disabled="busy" @click="decide(false)">
-          <SkipForward :size="13" />
-          跳过，让它自己决定
-        </button>
-        <button
-          class="approval-btn primary"
-          type="button"
-          :disabled="busy || !reason.trim()"
-          @click="decide(true)"
-        >
-          回答
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <div v-else-if="approval" class="approval-backdrop" @click.self="decide(false)">
+  <div v-if="approval" class="approval-backdrop" @click.self="decide(false)">
     <div class="approval-modal" role="dialog" aria-modal="true" aria-label="工具审批">
       <div class="approval-head">
         <div>
@@ -143,10 +70,6 @@ function choose(option: string): void {
   box-shadow: 0 24px 70px rgba(20, 24, 18, 0.22);
 }
 
-.approval-modal.question {
-  width: min(560px, 100%);
-}
-
 .approval-head {
   display: flex;
   align-items: flex-start;
@@ -182,50 +105,6 @@ function choose(option: string): void {
 .approval-risk.risk-network {
   background: #fcf1e2;
   color: var(--warn);
-}
-
-.approval-risk.risk-question {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  text-transform: none;
-}
-
-.question-text {
-  margin: 14px 0 10px;
-  color: var(--ink);
-  font-size: 15px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-}
-
-.question-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.question-option {
-  padding: 6px 11px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--ink-soft);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition:
-    border-color 0.14s var(--ease),
-    background 0.14s var(--ease);
-}
-
-.question-option:hover {
-  border-color: #b8c4ea;
-}
-
-.question-option.selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
 }
 
 .approval-copy {

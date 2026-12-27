@@ -19,6 +19,7 @@ import {
   updateScheduleSchema,
   updateWorkspaceSchema,
   updateConversationSchema,
+  userQuestionReplySchema,
   type ErrorBody,
   type HealthDto,
   type HttpLogsResponse,
@@ -456,6 +457,18 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
         input.reason,
       ),
     };
+  });
+
+  app.get("/api/questions", async (request) => {
+    const user = await currentUser(request);
+    return { questions: await chats.listPendingQuestions(user.id) };
+  });
+
+  app.post("/api/questions/:questionId/reply", async (request) => {
+    const user = await currentUser(request);
+    const { questionId } = request.params as { questionId: string };
+    const input = parseInput(userQuestionReplySchema, request.body);
+    return { question: await chats.replyQuestion(user.id, questionId, input) };
   });
 
   app.get("/api/conversations/:conversationId/messages", async (request) => {

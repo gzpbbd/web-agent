@@ -102,22 +102,8 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 
 ## `ask_user`：向用户提问
 
-复用审批管线，但语义不同：
-
-```text
-ask_user(question, options?)
-  → INSERT engine_approvals(tool_name = ask_user, risk = question, args = {question, options})
-  → emit approval.requested → 前端 ApprovalDialog 以“提问”样式展示：选项 chips + 自由输入
-  → 用户“回答” = approved + reason(回答文本)；“跳过” = denied
-  → 工具返回 “用户的回答：…”，或 “用户跳过了这个问题，请基于已有信息继续并说明假设”
-  → 超时：expire + ASK_USER_TIMEOUT（模型据此继续并声明假设）
-```
-
-- `ask_user` 归为 `plan` 风险，任何权限模式都不需要“审批”它本身。
-- 子智能体调用直接返回 `ASK_USER_FORBIDDEN`，并在系统提示里要求把问题写进报告。
-- 审计：`ask_user` / `ask_user.answered` 两条记录。
-
-![ask_user 提问弹窗](../screenshots/ask-user.png)
+提问已独立成输入区提问卡（dsh 的 question composer / codex 的 `request_user_input` 风格）：`engine_user_questions` + `question.*` 事件，不再复用审批弹窗与 `engine_approvals`。
+数据模型、工具参数、接口与取舍见 [[features/ask-user.md|`ask_user` 提问]]。
 
 ![附件 chips 与发送](../screenshots/attachment-upload.png)
 

@@ -23,7 +23,7 @@
 | `run_shell` | shell | 在工作区执行命令，默认 30s、最长 120s；`background=true` 后台运行返回 `processId` |
 | `read_process` | shell | 读取后台进程的新输出 / 等待结束（`wait_ms` 最长 30s） |
 | `kill_process` | shell | 终止后台进程树并清理记录 |
-| `ask_user` | 交互 | 向用户提问并等待回答（存为 risk=question 的审批行） |
+| `ask_user` | 交互 | 向用户提问 1–3 题并等待回答（`engine_user_questions` + 输入区提问卡），见 [[features/ask-user.md|`ask_user` 提问]] |
 | `spawn_agent` | 编排 | 启动子智能体（深度 1、每父最多 3 个并发） |
 | `wait_agent` | 编排 | 等待子智能体完成并取回最终回答 |
 | `send_input` | 编排 | 向已完成的子智能体续发消息 |
@@ -68,4 +68,4 @@ pnpm test   # tools / edit-tools / todo / tool-timeout / shell-background / ask-
 - **为什么 apply_patch 要两阶段？** 先解析并校验所有文件，再统一写入，避免中途失败留下半套修改。
 - **为什么工具结果要结构化错误码？** 让模型能区分“文件不存在/上下文不匹配/权限拒绝/超时”，而不是靠字符串猜。
 - **为什么 run_shell 要有 background 模式？** 前台命令有硬超时（最长 120s），`npm install` / dev server 这类命令必须能跨 run 存活，并用读游标按需拉取输出，否则要么超时要么撑爆上下文。
-- **为什么 ask_user 复用审批表？** 提问和审批都是“agent 阻塞等待用户决定”，同一套 pending 行 + 轮询 + 弹窗管线即可，只是 `risk=question` 与 UI 语义不同。
+- **为什么 `ask_user` 不再复用审批表？** 审批是“给不给权限”的决策，提问是“用户提供信息”；复用会把状态机、轨迹和界面语义混在一起，所以拆成 `engine_user_questions` + 输入区提问卡（见 [[features/ask-user.md|`ask_user` 提问]]）。

@@ -45,7 +45,7 @@ function roleSections(input: SystemPromptInput): string[] {
     "- 用用户使用的语言回答；用户用中文时用中文。",
     "- 先给结论，再给必要细节；不要长篇复述工具输出或整段代码。",
     "- 完成任务后说明：改了什么、怎么验证的、还有什么风险或下一步。",
-    "- 需求不明确且会影响方案时，用 ask_user 向用户提问（给出可选项）；小问题自行做合理假设并说明。不要编造事实、文件内容或工具结果。",
+    "- 需求不明确且会影响方案时，用 ask_user 向用户提问（给出 2–4 个选项、推荐项放第一）；小问题自行做合理假设并说明。只是同步进度或澄清、不要求用户拍板时，直接用普通回复说明并继续，不要调 ask_user。不要编造事实、文件内容或工具结果。",
     "- 引用文件用相对工作区的路径；最终回答给 1–3 条编号的下一步建议（如果确实有）。",
   ];
 }
@@ -99,7 +99,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     "- write_file：新建或覆盖；edit_file：精确字符串替换；apply_patch：多文件/多段补丁。",
     "- glob：按模式找文件；grep：按正则搜内容；search_files：文件名+内容子串搜索。",
     "- run_shell：执行命令；默认 30 秒超时，可设 timeout_ms 到 120 秒；background=true 时后台运行并返回 processId，用 read_process / kill_process 管理。危险命令会被拒绝。",
-    "- ask_user：需要用户决定时提问；用户回答会作为工具结果返回。",
+    "- ask_user：只在必须由用户拍板才能继续时用；questions 1–3 题，每题 header / question / options[{label, description}] / multiSelect，用户可自由输入“其他”。用户跳过时按你的合理假设继续并说明。子智能体不能调用。",
     "- 设备工具的 device 参数省略时用主设备；可指定设备名或 id。",
     "- 工具返回错误时读取错误信息并调整；不要重复相同的失败调用。",
     "- 只读工具可以并行；写文件、shell、保存记忆等保持顺序。",

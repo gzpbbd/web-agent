@@ -53,7 +53,7 @@
 - **提示词重写**：参考 Codex / dsh / cc-haha，覆盖环境、沟通、任务执行、工具使用、编码规范、上下文/记忆、安全与最终回答；稳定 system prompt + 动态 context message。
 - **子智能体**：`spawn_agent` / `wait_agent` / `send_input` / `close_agent`；子智能体有独立上下文（隐藏线程），继承父级模型与权限模式，深度 1 层、每个父级最多 3 个并发，父 run 结束时取消未完成的子智能体。
 - **长命令与后台进程**：`run_shell background=true` 立即返回 `processId`，`read_process` 按游标读取新输出 / 等待结束，`kill_process` 终止进程树；安装依赖、开发服务器可以跨 run 存活。
-- **`ask_user` 提问**：agent 在必须由用户决定时弹窗提问（选项 chips + 自由输入），回答作为工具结果返回；复用审批管线（`risk=question`）。
+- **`ask_user` 提问**：agent 需要用户拍板时在**输入区**弹出提问卡（dsh / codex 风格：选项带说明 + 必有的自由输入，支持 1–3 题、多选、跳过），结构化答案作为工具结果返回；提问独立存 `engine_user_questions` + `question.*` 事件（不再复用审批），详见 [docs/features/ask-user.md](docs/features/ask-user.md)。
 - **执行轨迹与导出**：会话头部 / 每条回复可打开轨迹抽屉：步骤时间线、完整消息（含工具步骤）、LLM 请求体（HTTP 日志开启时为真实请求体，否则由消息重建并标注）、HTTP 请求/响应、子智能体；支持下载 `llm-request.json`、复制 JSON、复制 curl。
 - **会话分叉**：整段分叉或从某条消息“从此分叉”；引擎事务复制线程 / 设备 / 消息，分叉点自动对齐到 user 或最终回答边界。
 - **文件上传**：输入框回形针或拖拽上传（multipart），写入工作区 `.web-agent/uploads/<会话>/`，附件路径随 user 消息持久化并发送给 agent；未发送的附件可移除。
@@ -74,7 +74,8 @@
 - **技能（SKILL.md）**：扫描 `<工作区>/.agents|.claude|.codex|.dsh/skills` 与 `~/.agents|.claude|.codex|.dsh/skills` 下的 `<name>/SKILL.md`（frontmatter 取 `name` / `description`，项目优先、同名先到先得）；目录（最多 60 个）注入上下文 `## 可用技能`，全文由只读工具 `skill(name)` 按需加载（最多 24k 字符）——渐进式披露。
 - **MCP 客户端**：基于官方 SDK `@modelcontextprotocol/sdk`（stdio + Streamable HTTP）；配置发现 `~/.claude.json`、`~/.codex/config.toml`（`[mcp_servers.*]`，支持 `bearer_token_env_var`）、`~/.cursor/mcp.json`、`<工作区>/.mcp.json`、`.cursor/mcp.json`、`.vscode/mcp.json`，项目级覆盖用户级；工具以 `mcp__<server>__<tool>` 暴露，连接按 `(server, 配置)` 缓存、失败不缓存并在上下文里告知模型；按非只读走权限管线。
 - **定时任务**：`engine_scheduled_tasks`（迁移 `007`），任务绑定会话；5 段 cron + IANA 时区（自实现解析与时区换算）；`ScheduleRunner` 每 15s 扫描，用 `next_run_at` 乐观更新 claim（多实例不重复触发），到点在会话里发 `[定时任务] 标题\n\nprompt` 用户消息并创建普通 run（模型 / 权限用任务创建时的快照），会话忙时 60 秒后重试。工具 `schedule_create / schedule_list / schedule_update / schedule_delete`；管理端 `GET /api/conversations/:id/schedules`、`PATCH/DELETE /api/schedules/:id`；会话顶部 `SchedulePanel` 可暂停 / 恢复 / 删除。
-- 详情见 [docs/features/instructions-skills.md](docs/features/instructions-skills.md)、[docs/features/mcp.md](docs/features/mcp.md)、[docs/features/schedules.md](docs/features/schedules.md)。
+- **`ask_user` 提问卡（对齐 dsh / codex）**：提问不再复用 `engine_approvals` 与全屏审批弹窗，改为 `engine_user_questions`（迁移 `008`）+ `question.requested / answered / skipped / expired` 事件；工具入参升级为 `questions[1–3]`（`id / header / question / options[{label, description}] / multiSelect`），答案结构化为 `{id, selected[], custom}`；前端 `QuestionComposer` 占住输入区（一题一屏 `1 / N`、多选、自由输入“其他”、跳过提问 / 上一题 / 下一题 / 提交回答），对话与上文始终可见。
+- 详情见 [docs/features/instructions-skills.md](docs/features/instructions-skills.md)、[docs/features/mcp.md](docs/features/mcp.md)、[docs/features/schedules.md](docs/features/schedules.md)、[docs/features/ask-user.md](docs/features/ask-user.md)。
 
 ### v1 明确不在范围内
 
@@ -308,14 +309,15 @@ pnpm tsx scripts/smoke-v6.ts                   # v7：项目指令 / skill / MCP
 python scripts/ui-check-v5.py                  # 轨迹抽屉 / 分叉 / 附件 / ask_user / 审批弹窗（Playwright）
 pnpm tsx scripts/smoke-auth-models.ts          # v6 账号 / 登录 / 改密 / 重置 / 模型配置 / 会话管理（8 项）
 python scripts/ui-check-v6.py                  # v6 登录 / 注册 / 忘记密码 / 时间 / 分叉 / 重试 / 拖拽 / 导出 / 设置（14 项 Playwright）
+python scripts/ui-check-ask-user.py            # ask_user 输入区提问卡：选项 / 多题 / 多选 / 自由输入 / 跳过 / 轨迹（5 项 Playwright）
 pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 分钟，真实模型）
 ```
 
 最近一次验证结果：
 
 - `pnpm typecheck`：7 个包全部通过
-- `pnpm docs:check`：19 个文档全部登记、Wiki 链接可解析
-- `pnpm test`：**107/107**（引擎 100：ReAct 7、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 7、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 4、后台进程与编码 4、v7 指令与技能 5、MCP 2、cron 6、定时任务 4；前端 6；runner 1）
+- `pnpm docs:check`：20 个文档全部登记、Wiki 链接可解析
+- `pnpm test`：**115/115**（引擎 104：ReAct 7、工具 8、OpenAI 适配器 3、DeltaBatcher 5、压缩 9、HTTP 日志 7、记忆 3、重试 5、并行 2、超时 2、落盘 1、realpath 1、权限 6、编辑工具 6、todo 2、子智能体工具 4、子智能体 service 4、ask_user 8、后台进程与编码 4、v7 指令与技能 5、MCP 2、cron 6、定时任务 4；前端 10；runner 1）
 - `pnpm test:smoke`：**17/17**，真实模型 + 真实工具调用：
   - DeepSeek run 1：`write_file → read_file`，写出 `hello.txt`，3 步，usage ≈ 4228 tokens
   - DeepSeek run 2：`search_files → run_shell`，并触发 `context.compacted` 检查点事件
@@ -338,9 +340,10 @@ pnpm tsx scripts/benchmark-blog.ts             # 复杂任务基准（最长 30 
 - `python scripts/ui-check-v5.py`：**8/8**，附件 chip → agent 读附件 → 轨迹抽屉（步骤 / LLM 请求 / HTTP）→ 头部分叉 → `ask_user` 弹窗回答“蓝色”进入回复 → manual 模式 `write_file` 审批弹窗
 - `pnpm tsx scripts/smoke-auth-models.ts`：**8/8**，401 鉴权、用户名 / 邮箱登录、注册验证码建号、改密吊销旧会话、忘记密码重置、退出登录、模型增改删与账号隔离（明文 key 不出服务端）、会话重命名 / 删除隔离
 - `python scripts/ui-check-v6.py`：**14/14**，登录页与错密码、邮箱验证码注册 + 新账号引导、账号菜单 / 退出、忘记密码 + 邮箱登录、消息时间、回答下方的分叉与重新生成、从回答分叉、全窗口拖拽上传遮罩、导出 Markdown、侧栏重命名 / 删除、设置页模型增删与账号页
+- `python scripts/ui-check-ask-user.py`：**5/5**（真实 GLM-5.4），`ask_user` 提问卡占住输入区且无弹窗（对话可见）、选选项提交后答案回到回复、轨迹抽屉出现「向用户提问 / 用户已回答」、多题分页 + 多选 + 自由输入写入结构化 `answers`、跳过写入 `skipped`
 - `pnpm tsx scripts/benchmark-blog.ts`：**16/16**（GLM-5.4，758s）：agent 用两个子智能体（后端 / 前端）在空工作区从零实现 Vue 3 + Express + SQLite 博客，后台启动服务、curl / node 自测、`npm run build` 通过；截图见 `docs/screenshots/benchmark/`，运行记录见 [docs/benchmarks/blog-task.md](docs/benchmarks/blog-task.md)
 
-测试输出与截图：`.local-artifacts/ui/`、`.local-artifacts/ui-v5/`、`.local-artifacts/benchmark/`。smoke、UI 与基准测试都会创建测试工作区。
+测试输出与截图：`.local-artifacts/ui/`、`.local-artifacts/ui-v5/`、`.local-artifacts/ui-ask-user/`、`.local-artifacts/benchmark/`。smoke、UI 与基准测试都会创建测试工作区。
 
 ## 目录速览
 

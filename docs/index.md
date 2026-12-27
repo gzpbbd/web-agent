@@ -19,6 +19,7 @@
 | [[features/tools.md|工具体系]] | `features/tools.md` | v5：新增 edit_file/apply_patch/glob/grep/todo_write，结果格式与设备路由 |
 | [[features/subagents.md|子智能体]] | `features/subagents.md` | v5：spawn/wait/send/close 子智能体工具、隐藏线程、继承权限、深度/并发限制、进程内执行与清理 |
 | [[features/interaction.md|交互：轨迹、分叉、附件、提问]] | `features/interaction.md` | v5：执行轨迹导出（LLM 请求体 / curl）、会话分叉、文件上传、ask_user 提问、后台进程 |
+| [[features/ask-user.md|`ask_user` 提问]] | `features/ask-user.md` | v7 后：独立 `engine_user_questions` + `question.*` 事件、结构化 `questions[]` 答案、输入区提问卡（对齐 dsh / codex） |
 | [[features/accounts.md|账号与登录]] | `features/accounts.md` | v6：邮箱验证码注册、用户名/邮箱 + 密码登录、HttpOnly 会话 cookie、改密、忘记密码、SMTP 与 dev 模式、鉴权兼容开关 |
 | [[features/models.md|每账号模型配置]] | `features/models.md` | v6：账号自己的模型增删改、apiKey 只回打码 hint、被会话引用的模型不可删 |
 | [[features/instructions-skills.md|项目指令与技能]] | `features/instructions-skills.md` | v7：不使用 `.web-agent/`，兼容 codex / dsh / claude-code 的 AGENTS.md / CLAUDE.md 与 SKILL.md 发现、注入和 `skill` 工具 |
