@@ -9,6 +9,7 @@ import {
   approvalDecisionSchema,
   enrollDeviceSchema,
   sendMessageSchema,
+  updateScheduleSchema,
   updateWorkspaceSchema,
   updateConversationSchema,
   type ErrorBody,
@@ -236,6 +237,26 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   });
 
   /** 执行轨迹：运行、消息（含工具步骤）、事件、LLM 请求体、子智能体。 */
+  app.get("/api/conversations/:conversationId/schedules", async (request) => {
+    const user = await currentUser(chats, request);
+    const { conversationId } = request.params as { conversationId: string };
+    return { schedules: await chats.listSchedules(user.id, conversationId) };
+  });
+
+  app.patch("/api/schedules/:scheduleId", async (request) => {
+    const user = await currentUser(chats, request);
+    const { scheduleId } = request.params as { scheduleId: string };
+    const input = parseInput(updateScheduleSchema, request.body);
+    return { schedule: await chats.updateSchedule(user.id, scheduleId, input) };
+  });
+
+  app.delete("/api/schedules/:scheduleId", async (request, reply) => {
+    const user = await currentUser(chats, request);
+    const { scheduleId } = request.params as { scheduleId: string };
+    await chats.deleteSchedule(user.id, scheduleId);
+    return reply.code(204).send();
+  });
+
   app.get("/api/conversations/:conversationId/subagents/:childThreadId/trace", async (request): Promise<ConversationTraceDto> => {
     const user = await currentUser(chats, request);
     const { conversationId, childThreadId } = request.params as { conversationId: string; childThreadId: string };

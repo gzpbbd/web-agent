@@ -8,6 +8,8 @@ import type {
   ConversationTraceDto,
   ConversationDto,
   CreateWorkspaceInput,
+  ScheduledTaskDto,
+  UpdateScheduleInput,
   DeviceCreatedDto,
   DeviceDto,
   DeviceSetupDto,
@@ -255,6 +257,30 @@ export class ChatService {
       throw new AppError(404, "SUBAGENT_NOT_FOUND", "子智能体不存在或不属于当前会话");
     }
     return trace;
+  }
+
+  /* ---------------------------- schedules -------------------------- */
+
+  async listSchedules(userId: string, conversationId: string): Promise<ScheduledTaskDto[]> {
+    await this.requireConversation(userId, conversationId);
+    return this.engine.threadSchedules(conversationId);
+  }
+
+  /** Updates a scheduled task after checking that its thread belongs to the user. */
+  async updateSchedule(
+    userId: string,
+    scheduleId: string,
+    input: UpdateScheduleInput,
+  ): Promise<ScheduledTaskDto> {
+    const current = await this.engine.getSchedule(scheduleId);
+    await this.requireConversation(userId, current.threadId);
+    return this.engine.updateSchedule(scheduleId, input);
+  }
+
+  async deleteSchedule(userId: string, scheduleId: string): Promise<void> {
+    const current = await this.engine.getSchedule(scheduleId);
+    await this.requireConversation(userId, current.threadId);
+    await this.engine.deleteSchedule(scheduleId);
   }
 
   /* ---------------------------- attachments ------------------------ */

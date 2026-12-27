@@ -70,6 +70,56 @@ export class ForkBoundaryError extends Error {
   }
 }
 
+export interface ScheduledTaskRecord {
+  id: string;
+  threadId: string;
+  title: string;
+  prompt: string;
+  cron: string;
+  timezone: string;
+  enabled: boolean;
+  nextRunAt: string;
+  lastRunAt: string | null;
+  lastRunId: string | null;
+  modelConfig: EngineModelConfig;
+  permissionMode: PermissionMode;
+  createdAt: string;
+}
+
+interface ScheduledTaskRow {
+  id: string;
+  thread_id: string;
+  title: string;
+  prompt: string;
+  cron: string;
+  timezone: string;
+  enabled: boolean;
+  next_run_at: Date;
+  last_run_at: Date | null;
+  last_run_id: string | null;
+  model_config: EngineModelConfig;
+  permission_mode: PermissionMode;
+  created_at: Date;
+}
+
+function toScheduledTaskRecord(row: ScheduledTaskRow): ScheduledTaskRecord {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    title: row.title,
+    prompt: row.prompt,
+    cron: row.cron,
+    timezone: row.timezone,
+    enabled: row.enabled,
+    nextRunAt: iso(row.next_run_at),
+    lastRunAt: row.last_run_at ? iso(row.last_run_at) : null,
+    lastRunId: row.last_run_id,
+    modelConfig: row.model_config,
+    permissionMode: row.permission_mode,
+    createdAt: iso(row.created_at),
+  };
+}
+
 export interface ThreadRecord {
   id: string;
   workspaceId: string;
@@ -1624,6 +1674,134 @@ export class EngineStore {
     await this.pool.query(
       "UPDATE engine_memories SET last_used_at = now() WHERE id = ANY($1::text[])",
       [rows.map((row) => row.id)],
+    );
+  }
+
+  /* -------------------------- scheduled tasks ----------------------- */
+
+  async createScheduledTask(input: {
+    id: string;
+    threadId: string;
+    title: string;
+    prompt: string;
+    cron: string;
+    timezone: string;
+    nextRunAt: Date;
+    modelConfig: EngineModelConfig;
+    permissionMode: PermissionMode;
+  }): Promise<ScheduledTaskRecord> {
+    const result = await this.pool.query<ScheduledTaskRow>(
+      `INSERT INTO engine_scheduled_tasks
+         (id, thread_id, title, prompt, cron, timezone, next_run_at, model_config, permission_mode)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+       RETURNING *`,
+      [
+        input.id,
+        input.threadId,
+        input.title,
+        input.prompt,
+        input.cron,
+        input.timezone,
+        input.nextRunAt,
+        JSON.stringify(input.modelConfig),
+        input.permissionMode,
+      ],
+    );
+    return toScheduledTaskRecord(result.rows[0]!);
+  }
+
+  async listScheduledTasks(threadId: string): Promise<ScheduledTaskRecord[]> {
+    const result = await this.pool.query<ScheduledTaskRow>(
+      "SELECT * FROM engine_scheduled_tasks WHERE thread_id = $1 ORDER BY created_at ASC",
+      [threadId],
+    );
+    return result.rows.map(toScheduledTaskRecord);
+  }
+
+  async getScheduledTask(id: string): Promise<ScheduledTaskRecord | null> {
+    const result = await this.pool.query<ScheduledTaskRow>(
+      "SELECT * FROM engine_scheduled_tasks WHERE id = $1",
+      [id],
+    );
+    return result.rows[0] ? toScheduledTaskRecord(result.rows[0]) : null;
+  }
+
+  async updateScheduledTask(
+    id: string,
+    patch: {
+      title?: string;
+      prompt?: string;
+      cron?: string;
+      timezone?: string;
+      enabled?: boolean;
+      nextRunAt?: Date;
+    },
+  ): Promise<ScheduledTaskRecord | null> {
+    const result = await this.pool.query<ScheduledTaskRow>(
+      `UPDATE engine_scheduled_tasks
+       SET title = COALESCE($2, title),
+           prompt = COALESCE($3, prompt),
+           cron = COALESCE($4, cron),
+           timezone = COALESCE($5, timezone),
+           enabled = COALESCE($6, enabled),
+           next_run_at = COALESCE($7, next_run_at),
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        id,
+        patch.title ?? null,
+        patch.prompt ?? null,
+        patch.cron ?? null,
+        patch.timezone ?? null,
+        patch.enabled ?? null,
+        patch.nextRunAt ?? null,
+      ],
+    );
+    return result.rows[0] ? toScheduledTaskRecord(result.rows[0]) : null;
+  }
+
+  /** Deletes a task and returns its thread id (null when it did not exist). */
+  async deleteScheduledTask(id: string): Promise<string | null> {
+    const result = await this.pool.query<{ thread_id: string }>(
+      "DELETE FROM engine_scheduled_tasks WHERE id = $1 RETURNING thread_id",
+      [id],
+    );
+    return result.rows[0]?.thread_id ?? null;
+  }
+
+  async listDueScheduledTasks(limit = 20): Promise<ScheduledTaskRecord[]> {
+    const result = await this.pool.query<ScheduledTaskRow>(
+      `SELECT * FROM engine_scheduled_tasks
+       WHERE enabled AND next_run_at <= now()
+       ORDER BY next_run_at ASC
+       LIMIT $1`,
+      [limit],
+    );
+    return result.rows.map(toScheduledTaskRecord);
+  }
+
+  /**
+   * Optimistic claim: pushes next_run_at forward so a second scheduler cannot
+   * pick the same due row; returns null when another worker already claimed it.
+   */
+  async claimScheduledTask(id: string, expectedNextRunAt: string): Promise<ScheduledTaskRecord | null> {
+    const result = await this.pool.query<ScheduledTaskRow>(
+      `UPDATE engine_scheduled_tasks
+       SET next_run_at = now() + interval '1 hour', updated_at = now()
+       WHERE id = $1 AND enabled AND next_run_at = $2::timestamptz
+       RETURNING *`,
+      [id, expectedNextRunAt],
+    );
+    return result.rows[0] ? toScheduledTaskRecord(result.rows[0]) : null;
+  }
+
+  async markScheduledTaskRun(id: string, nextRunAt: Date, runId: string | null): Promise<void> {
+    await this.pool.query(
+      `UPDATE engine_scheduled_tasks
+       SET last_run_at = now(), last_run_id = $3, next_run_at = $2, updated_at = now()
+       WHERE id = $1`,
+      [id, nextRunAt, runId],
     );
   }
 }

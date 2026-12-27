@@ -11,6 +11,7 @@ import type {
   ModelDto,
   PermissionMode,
   RunEvent,
+  ScheduledTaskDto,
   TodoItem,
   ToolTrace,
   ThreadDeviceDto,
@@ -105,6 +106,8 @@ interface ChatState {
   forking: boolean;
   /** 新会话（还没有 currentId）时在输入框里选的权限模式，创建会话时带过去。 */
   draftPermissionMode: PermissionMode;
+  /** 当前会话的定时任务（schedule_create 工具创建）。 */
+  schedules: ScheduledTaskDto[];
 }
 
 export const state = reactive<ChatState>({
@@ -147,6 +150,7 @@ export const state = reactive<ChatState>({
   traceChildId: null,
   forking: false,
   draftPermissionMode: "auto",
+  schedules: [],
 });
 
 export const currentConversation = computed<ConversationDto | null>(
@@ -533,6 +537,12 @@ function handleRunEvent(event: RunEvent, generation: number): void {
       // todo_write 的实时更新：让计划面板跟着 agent 走，而不是等 run 结束。
       state.plan = event.todos;
       break;
+    case "tool.finished":
+      // schedule_* 工具会改动本会话的定时任务列表：面板跟着刷新。
+      if (event.name.startsWith("schedule_") && state.currentId) {
+        void loadSchedules(state.currentId, generation);
+      }
+      break;
     case "run.completed":
     case "run.failed":
     case "run.cancelled":
@@ -645,6 +655,9 @@ async function finalizeRun(
       state.messages = data.messages;
       state.plan = data.plan ?? null;
     }
+    if (state.currentId === conversationId) {
+      void loadSchedules(conversationId, selectGeneration);
+    }
   } catch (error) {
     if (state.currentId === conversationId) {
       // Keep the streamed answer visible even if the refresh fails.
@@ -704,6 +717,7 @@ export async function selectConversation(
   state.runError = null;
   state.sidebarOpen = false;
   state.plan = null;
+  state.schedules = [];
   state.pendingAttachments = [];
   state.trace = null;
   state.traceRunId = null;
@@ -730,6 +744,7 @@ export async function selectConversation(
     state.messagesLoading = false;
     void loadThreadDevices(id, generation);
     void loadPendingAttachments(id, generation);
+    void loadSchedules(id, generation);
     if (data.activeRun) {
       state.streaming = {
         runId: data.activeRun.id,
@@ -852,6 +867,7 @@ export function startNewChat(
   state.workspaceDialogOpen = false;
   state.threadDevices = [];
   state.plan = null;
+  state.schedules = [];
   state.draftPermissionMode = "auto";
   state.pendingAttachments = [];
   state.trace = null;
@@ -1053,6 +1069,38 @@ async function loadPendingAttachments(conversationId: string, generation: number
     }
   } catch {
     // Attachments are optional; a failure here must not block the chat.
+  }
+}
+
+async function loadSchedules(conversationId: string, generation: number): Promise<void> {
+  try {
+    const { schedules } = await api.listSchedules(conversationId);
+    if (generation !== selectGeneration || state.currentId !== conversationId) return;
+    state.schedules = schedules;
+  } catch {
+    // The schedule panel is optional; a failure here must not block the chat.
+  }
+}
+
+/** Pauses / resumes one scheduled task of the open conversation. */
+export async function toggleSchedule(task: ScheduledTaskDto): Promise<void> {
+  try {
+    const { schedule } = await api.updateSchedule(task.id, { enabled: !task.enabled });
+    const index = state.schedules.findIndex((item) => item.id === schedule.id);
+    if (index >= 0) state.schedules.splice(index, 1, schedule);
+    notify(schedule.enabled ? `已启用定时任务「${schedule.title}」` : `已暂停定时任务「${schedule.title}」`, "success");
+  } catch (error) {
+    notify(`操作失败：${errorMessage(error)}`, "error");
+  }
+}
+
+export async function removeSchedule(scheduleId: string): Promise<void> {
+  try {
+    await api.deleteSchedule(scheduleId);
+    state.schedules = state.schedules.filter((item) => item.id !== scheduleId);
+    notify("已删除定时任务", "success");
+  } catch (error) {
+    notify(`删除失败：${errorMessage(error)}`, "error");
   }
 }
 

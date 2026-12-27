@@ -108,6 +108,15 @@ export const updateConversationSchema = z.object({
 });
 export type UpdateConversationInput = z.infer<typeof updateConversationSchema>;
 
+export const updateScheduleSchema = z.object({
+  enabled: z.boolean().optional(),
+  cron: z.string().trim().min(1).max(120).optional(),
+  timezone: z.string().trim().min(1).max(80).optional(),
+  title: z.string().trim().min(1).max(120).optional(),
+  prompt: z.string().trim().min(1).max(4000).optional(),
+});
+export type UpdateScheduleInput = z.infer<typeof updateScheduleSchema>;
+
 export const approvalDecisionSchema = z.object({
   approved: z.boolean(),
   reason: z.string().trim().max(500).optional(),
@@ -515,6 +524,22 @@ export interface SendMessageResponse {
   runId: string;
   status: RunStatus;
   conversation: ConversationDto;
+}
+
+/** v6：绑定到某个会话的定时任务（到点在该会话里发一条消息并起一个 run）。 */
+export interface ScheduledTaskDto {
+  id: string;
+  threadId: string;
+  title: string;
+  prompt: string;
+  /** 5 段 cron：分 时 日 月 周 */
+  cron: string;
+  timezone: string;
+  enabled: boolean;
+  nextRunAt: string;
+  lastRunAt: string | null;
+  lastRunId: string | null;
+  createdAt: string;
 }
 
 export interface HttpLogDto {
