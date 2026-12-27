@@ -84,13 +84,27 @@ def main() -> None:
         assert overflow(page) <= 0, overflow(page)
         shot(page, "v8-01-home.png")
 
-        tools = page.locator(".toolbar-tools").bounding_box()
-        model_row = page.locator(".toolbar-model").bounding_box()
-        assert tools and model_row and model_row["y"] >= tools["y"] + tools["height"] - 1, (tools, model_row)
+        centers = page.evaluate(
+            """() => {
+              const center = (sel) => {
+                const el = document.querySelector(sel);
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return Math.round(r.top + r.height / 2);
+              };
+              return [
+                center(".attach-button"),
+                center(".composer-tools .app-select-trigger, .composer-tools .ws-trigger"),
+                center(".toolbar-model .app-select-trigger"),
+                center(".send-button"),
+              ];
+            }"""
+        )
+        assert all(c is not None for c in centers) and max(centers) - min(centers) <= 2, centers
         composer = page.locator(".composer").bounding_box()
         send = page.locator(".send-button").bounding_box()
         assert composer and send and abs((composer["x"] + composer["width"]) - (send["x"] + send["width"])) < 26
-        ok("composer toolbar is two rows and the send button sits on the right edge")
+        ok("composer controls sit on one row and the send button is on the right edge")
 
         page.get_by_role("button", name="打开侧栏").click()
         page.locator(".sidebar.open").wait_for(state="visible")

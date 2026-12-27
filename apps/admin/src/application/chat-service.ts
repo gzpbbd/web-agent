@@ -9,6 +9,9 @@ import type {
   ConversationDto,
   CreateModelInput,
   CreateWorkspaceInput,
+  DiscoverModelsInput,
+  DiscoverModelsResultDto,
+  ModelProviderPresetDto,
   ScheduledTaskDto,
   UpdateScheduleInput,
   DeviceCreatedDto,
@@ -36,6 +39,7 @@ import { localDeviceId } from "@web-agent/contracts";
 import { NEW_CONVERSATION_TITLE, deriveConversationTitle } from "../domain/defaults.ts";
 import type { EngineClient } from "../infrastructure/engine-client.ts";
 import type { AdminStore, ConversationRecord } from "../infrastructure/admin-store.ts";
+import { discoverProviderModels, listModelProviders } from "../infrastructure/model-providers.ts";
 
 function toPublicConversation(record: ConversationRecord): ConversationDto {
   return {
@@ -508,6 +512,16 @@ export class ChatService {
   }
 
   /* --------------------------- v6: models --------------------------- */
+
+  /** 「添加模型」的厂商预设（来自 config/model-providers.json）。 */
+  listModelProviders(): ModelProviderPresetDto[] {
+    return listModelProviders();
+  }
+
+  /** 用用户的 key 调厂商 /models 拉模型列表（失败回退预设，不落库 key）。 */
+  async discoverModels(input: DiscoverModelsInput): Promise<DiscoverModelsResultDto> {
+    return discoverProviderModels(input);
+  }
 
   async listUserModels(userId: string): Promise<ModelDto[]> {
     await this.requireUser(userId);
