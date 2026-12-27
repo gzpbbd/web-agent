@@ -154,11 +154,15 @@ function uidForUsername(username: string): number {
   return 21_000 + (digest.readUInt32BE(0) % 20_000);
 }
 
+// 入口脚本与 tsx 加载参数都依赖 runner 自己的 cwd（/app/apps/runner），worker 不能把 cwd 换成用户目录。
+const WORKER_ENTRY = path.resolve(process.argv[1] ?? ".");
+const WORKER_ARGS = process.argv.slice(2).filter((item) => item !== "--tool-worker");
+
 function spawnWorker(uid: number, workspacePath: string): WorkerHandle {
-  const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1), "--tool-worker"], {
+  const child = spawn(process.execPath, [...process.execArgv, WORKER_ENTRY, ...WORKER_ARGS, "--tool-worker"], {
     uid,
     gid: uid,
-    cwd: workspacePath,
+    cwd: process.cwd(),
     env: { ...process.env, HOME: workspacePath, USER: path.basename(workspacePath), LOGNAME: path.basename(workspacePath) },
     stdio: ["pipe", "pipe", "pipe"],
   });
