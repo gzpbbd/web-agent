@@ -23,7 +23,8 @@ const pool = createPool(env.databaseUrl, {
 await migrate(pool, { logger: (line) => console.log(`[admin][db] ${line}`) });
 
 const store = new AdminStore(pool);
-const providers = loadModelCatalog({ log: (line) => console.log(line) });
+// 只有要 seed 演示账号时才需要厂商 key（config/providers.json）；生产不 seed 时不需要。
+const providers = env.seedDemoUsers ? loadModelCatalog({ log: (line) => console.log(line) }) : [];
 if (env.seedDemoUsers) {
   await seedAccounts(store, providers);
 } else {
