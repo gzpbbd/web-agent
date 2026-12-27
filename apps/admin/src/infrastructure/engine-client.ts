@@ -9,6 +9,8 @@ import type {
   ForkThreadDto,
   MountDeviceInput,
   RunDto,
+  ScheduledTaskDto,
+  UpdateScheduleInput,
   ThreadDeviceDto,
   ThreadMessagesDto,
 } from "@web-agent/contracts";
@@ -254,5 +256,33 @@ export class EngineClient {
     });
     if (!response.ok) throw await this.errorFrom(response);
     return response;
+  }
+
+  /* ---------------------------- schedules --------------------------- */
+
+  async threadSchedules(threadId: string): Promise<ScheduledTaskDto[]> {
+    const data = await this.json<{ schedules: ScheduledTaskDto[] }>(
+      `/v1/threads/${encodeURIComponent(threadId)}/schedules`,
+    );
+    return data.schedules;
+  }
+
+  async getSchedule(scheduleId: string): Promise<ScheduledTaskDto> {
+    const data = await this.json<{ schedule: ScheduledTaskDto }>(
+      `/v1/schedules/${encodeURIComponent(scheduleId)}`,
+    );
+    return data.schedule;
+  }
+
+  async updateSchedule(scheduleId: string, input: UpdateScheduleInput): Promise<ScheduledTaskDto> {
+    const data = await this.json<{ schedule: ScheduledTaskDto }>(
+      `/v1/schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+    return data.schedule;
+  }
+
+  async deleteSchedule(scheduleId: string): Promise<void> {
+    await this.json(`/v1/schedules/${encodeURIComponent(scheduleId)}`, { method: "DELETE" });
   }
 }

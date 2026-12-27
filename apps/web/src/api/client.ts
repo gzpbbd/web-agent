@@ -19,12 +19,14 @@ import type {
   RegisterRequest,
   ResetPasswordInput,
   RunEvent,
+  ScheduledTaskDto,
   SendMessageResponse,
   ThreadMessagesDto,
   ForkConversationInput,
   ThreadDeviceDto,
   UpdateConversationInput,
   UpdateModelInput,
+  UpdateScheduleInput,
   WorkspaceDto,
 } from "@web-agent/contracts";
 
@@ -276,6 +278,24 @@ export const api = {
       "POST",
       `/api/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}/cancel`,
     ),
+
+  /* ---------------------------- schedules -------------------------- */
+
+  listSchedules: (conversationId: string) =>
+    request<{ schedules: ScheduledTaskDto[] }>(
+      "GET",
+      `/api/conversations/${encodeURIComponent(conversationId)}/schedules`,
+    ),
+
+  updateSchedule: (scheduleId: string, input: UpdateScheduleInput) =>
+    request<{ schedule: ScheduledTaskDto }>(
+      "PATCH",
+      `/api/schedules/${encodeURIComponent(scheduleId)}`,
+      input,
+    ),
+
+  deleteSchedule: (scheduleId: string) =>
+    request<void>("DELETE", `/api/schedules/${encodeURIComponent(scheduleId)}`),
 };
 
 export interface RunEventHandlers {

@@ -3,6 +3,9 @@ import { createPool, migrate } from "@web-agent/database";
 import { loadEngineEnv } from "./env.ts";
 import { RunWorker } from "./application/run-worker.ts";
 import { CompactionService } from "./application/compaction-service.ts";
+import { McpManager } from "./application/mcp-manager.ts";
+import { ScheduleRunner } from "./application/schedule-runner.ts";
+import { ScheduleService } from "./application/schedule-service.ts";
 import { SubagentService } from "./application/subagent-service.ts";
 import { ThreadService } from "./application/thread-service.ts";
 import { TraceService } from "./application/trace-service.ts";
@@ -12,6 +15,8 @@ import { EngineStore } from "./infrastructure/persistence/store.ts";
 import { buildBuiltinTools } from "./infrastructure/tools/builtin.ts";
 import { buildAskUserTool } from "./infrastructure/tools/ask-user.ts";
 import { buildMemoryTools } from "./infrastructure/tools/memory.ts";
+import { buildSkillTool } from "./infrastructure/tools/skill.ts";
+import { buildScheduleTools } from "./infrastructure/tools/schedule.ts";
 import { buildSubagentTools, type SubagentPort } from "./infrastructure/tools/subagent.ts";
 import { buildToolOutputTools } from "./infrastructure/tools/tool-outputs.ts";
 import { buildTodoTools } from "./infrastructure/tools/todo.ts";
@@ -54,6 +59,7 @@ function requireSubagents(): SubagentService {
   if (!subagentService) throw new Error("subagent service not initialised");
   return subagentService;
 }
+const scheduleService = new ScheduleService(store);
 const tools = new ToolRegistry([
   ...buildBuiltinTools(),
   ...buildMemoryTools(store),
@@ -61,6 +67,8 @@ const tools = new ToolRegistry([
   ...buildTodoTools(store),
   ...buildSubagentTools(subagentPort),
   buildAskUserTool(store, { timeoutMs: env.approvalTimeoutMs }),
+  buildSkillTool(),
+  ...buildScheduleTools(store, scheduleService),
 ]);
 const compaction = new CompactionService({
   store,
@@ -70,10 +78,12 @@ const compaction = new CompactionService({
   triggerTokens: env.compactTriggerTokens,
   maxFailures: env.compactMaxFailures,
 });
+const mcpManager = new McpManager({ clientName: "web-agent", clientVersion: "0.6.0" });
 const worker = new RunWorker({
   store,
   tools,
   deviceClient,
+  mcp: mcpManager,
   providerFactory: (config, context) =>
     createModelProvider(config, env.modelTimeoutMs, { ...context, httpLog }),
   maxSteps: env.agentMaxSteps,
@@ -104,12 +114,14 @@ subagentService = new SubagentService({
   worker,
   leaseSeconds: env.runLeaseSeconds,
 });
+const scheduleRunner = new ScheduleRunner({ store, worker, intervalMs: env.schedulerTickMs });
+scheduleRunner.start();
 const threadService = new ThreadService(store, worker, {
   client: deviceClient,
   tokenSecret: env.deviceTokenSecret,
 });
 const trace = new TraceService(store);
-const app = await buildEngineServer({ env, store, threadService, trace });
+const app = await buildEngineServer({ env, store, threadService, trace, schedules: scheduleService });
 
 worker.start();
 await app.listen({ host: env.host, port: env.port });
@@ -143,6 +155,8 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   console.log(`[engine] ${signal} received, shutting down...`);
   await worker.stop().catch(() => undefined);
+  scheduleRunner.stop();
+  await mcpManager.close().catch(() => undefined);
   await httpLog.close().catch(() => undefined);
   await deviceClient.stop().catch(() => undefined);
   await closeRedisPair(redis).catch(() => undefined);

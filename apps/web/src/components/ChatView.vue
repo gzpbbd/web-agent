@@ -5,6 +5,7 @@ import { ArrowDown, LoaderCircle, WifiOff } from "lucide-vue-next";
 import Composer from "./Composer.vue";
 import MessageItem from "./MessageItem.vue";
 import PlanPanel from "./PlanPanel.vue";
+import SchedulePanel from "./SchedulePanel.vue";
 import type { AssistantStepView, DisplayTool } from "./ToolTraceList.vue";
 import {
   deviceLabel,
@@ -230,6 +231,7 @@ onMounted(() => {
     <div v-if="!showHome" ref="scrollEl" class="chat-scroll" @scroll.passive="onScroll">
       <div class="chat-column">
         <PlanPanel />
+        <SchedulePanel />
         <Transition name="fade">
           <div v-if="offlineText" class="offline-banner" role="status">
             <WifiOff :size="14" />

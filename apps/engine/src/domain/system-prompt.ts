@@ -137,6 +137,12 @@ export interface ContextMessageInput {
   plan?: readonly TodoItem[] | null;
   permissionMode?: PermissionMode;
   attachments?: readonly { filename: string; path: string }[];
+  /** Project instruction files (AGENTS.md / CLAUDE.md …), already truncated. */
+  instructions?: readonly { label: string; content: string }[];
+  /** Skill catalog from the workspace / user skill roots (SKILL.md). */
+  skills?: readonly { name: string; description: string }[];
+  /** MCP servers that failed to connect (shown so the model knows why the tools are missing). */
+  mcpNotes?: readonly string[];
 }
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
@@ -155,6 +161,32 @@ export function buildContextMessage(input: ContextMessageInput): ModelMessage | 
 
   if (input.permissionMode) {
     sections.push("## 当前权限模式", PERMISSION_LABELS[input.permissionMode]);
+  }
+
+  if (input.instructions && input.instructions.length > 0) {
+    sections.push(
+      "## 项目指令（AGENTS.md / CLAUDE.md）",
+      "以下是工作区里的项目说明文件（来自 AGENTS.md / CLAUDE.md 等）。请遵循其中的约定；若与系统提示冲突，以系统提示为准。",
+      ...input.instructions.map((file) => `### ${file.label}\n${file.content}`),
+    );
+  }
+
+  if (input.skills && input.skills.length > 0) {
+    sections.push(
+      "## 可用技能（skills）",
+      "下面是工作区和用户目录里发现的技能（SKILL.md）。任务匹配某个技能时，先调用 `skill` 工具（参数 name）读取它的完整说明再执行：",
+      ...input.skills.map((skill) =>
+        skill.description ? `- ${skill.name}：${skill.description}` : `- ${skill.name}`,
+      ),
+    );
+  }
+
+  if (input.mcpNotes && input.mcpNotes.length > 0) {
+    sections.push(
+      "## MCP 服务器",
+      "以下 MCP 服务器当前不可用（配置在 .mcp.json / ~/.claude.json / ~/.codex/config.toml 等）：",
+      ...input.mcpNotes.map((note) => `- ${note}`),
+    );
   }
 
   const plan = input.plan?.filter((item) => item.content.trim().length > 0) ?? [];

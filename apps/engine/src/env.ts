@@ -50,6 +50,7 @@ const envSchema = z.object({
   // 中文实测约 2.5 字符/token（含 JSON 包装），5M 字符可容纳约 2M token。上限 10M。
   HTTP_LOG_MAX_BODY_CHARS: z.coerce.number().int().min(256).max(10_000_000).default(5_000_000),
   HTTP_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).max(365).default(3),
+  SCHEDULER_TICK_MS: z.coerce.number().int().min(1000).max(600_000).default(15_000),
 });
 
 export interface EngineEnv {
@@ -83,6 +84,7 @@ export interface EngineEnv {
   httpLogEnabled: boolean;
   httpLogMaxBodyChars: number;
   httpLogRetentionDays: number;
+  schedulerTickMs: number;
 }
 
 export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
@@ -118,5 +120,6 @@ export function loadEngineEnv(raw: NodeJS.ProcessEnv = process.env): EngineEnv {
     httpLogEnabled: parsed.HTTP_LOG_ENABLED,
     httpLogMaxBodyChars: parsed.HTTP_LOG_MAX_BODY_CHARS,
     httpLogRetentionDays: parsed.HTTP_LOG_RETENTION_DAYS,
+    schedulerTickMs: parsed.SCHEDULER_TICK_MS,
   };
 }

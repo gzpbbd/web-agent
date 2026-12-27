@@ -11,12 +11,14 @@ import {
   mountDeviceSchema,
   modelConfigSchema,
   permissionModeSchema,
+  updateScheduleSchema,
   userIdQuerySchema,
   type RunDto,
   type ForkThreadDto,
 } from "@web-agent/contracts";
 import type { ThreadService } from "../application/thread-service.ts";
 import type { TraceService } from "../application/trace-service.ts";
+import type { ScheduleService } from "../application/schedule-service.ts";
 import type { EngineEnv } from "../env.ts";
 import type { EngineStore, RunRecord } from "../infrastructure/persistence/store.ts";
 import {
@@ -36,6 +38,7 @@ export interface EngineHttpDeps {
   store: EngineStore;
   threadService: ThreadService;
   trace: TraceService;
+  schedules: ScheduleService;
 }
 
 const forkThreadSchema = forkConversationSchema.extend({
@@ -82,7 +85,7 @@ function errorCode(error: unknown): string | undefined {
  * never directly by a browser.
  */
 export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyInstance> {
-  const { env, store, threadService, trace } = deps;
+  const { env, store, threadService, trace, schedules } = deps;
   const app = Fastify({ logger: { level: "warn" } });
 
   app.setErrorHandler((error, request, reply) => {
@@ -311,6 +314,41 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     const deleted = await store.deleteUnconsumedAttachment(threadId, attachmentId);
     if (!deleted) throw new HttpError(409, "ATTACHMENT_IN_USE", "附件已被某次运行使用或不存在，无法移除");
     return reply.code(204).send();
+  });
+
+  /* --------------------------- schedules ---------------------------- */
+
+  app.get("/v1/threads/:threadId/schedules", async (request) => {
+    const { threadId } = request.params as { threadId: string };
+    if (!(await store.getThread(threadId))) throw new HttpError(404, "THREAD_NOT_FOUND", "会话不存在");
+    return { schedules: await schedules.list(threadId) };
+  });
+
+  app.get("/v1/schedules/:scheduleId", async (request) => {
+    const { scheduleId } = request.params as { scheduleId: string };
+    const schedule = await schedules.get(scheduleId);
+    if (!schedule) throw new HttpError(404, "SCHEDULE_NOT_FOUND", "定时任务不存在");
+    return { schedule };
+  });
+
+  app.patch("/v1/schedules/:scheduleId", async (request) => {
+    const { scheduleId } = request.params as { scheduleId: string };
+    const parsed = parseInput(updateScheduleSchema, request.body);
+    try {
+      const schedule = await schedules.update(scheduleId, parsed);
+      if (!schedule) throw new HttpError(404, "SCHEDULE_NOT_FOUND", "定时任务不存在");
+      return { schedule };
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(400, "SCHEDULE_INVALID", error instanceof Error ? error.message : "定时任务参数不合法");
+    }
+  });
+
+  app.delete("/v1/schedules/:scheduleId", async (request) => {
+    const { scheduleId } = request.params as { scheduleId: string };
+    const threadId = await schedules.remove(scheduleId);
+    if (!threadId) throw new HttpError(404, "SCHEDULE_NOT_FOUND", "定时任务不存在");
+    return { deleted: true, threadId };
   });
 
   app.post("/v1/threads/:threadId/runs", async (request, reply) => {

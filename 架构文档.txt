@@ -96,3 +96,19 @@
 
 第七版：
     支持 skill、mcp、agents.md（可能是其它名称）、定时任务功能，使得与 codex\dsh\claude-code这些 agent harness 一样具备这些核心功能
+
+    第七版实现说明：
+        1. 项目指令：不设专属目录，直接兼容 codex / dsh / claude-code 的既有约定——用户级 ~/.agents/AGENTS.md、~/.codex/AGENTS.md、~/.claude/CLAUDE.md、~/.dsh/AGENTS.md；
+           项目级从 .git 根逐层到工作区，每层取 AGENTS.override.md > AGENTS.md > CLAUDE.md，再加 AGENTS.local.md / CLAUDE.local.md；去重 + 24,000 字符预算，
+           注入每轮上下文消息的「## 项目指令」段。
+        2. 技能（SKILL.md）：扫描工作区与家目录下 .agents|.claude|.codex|.dsh/skills/<name>/SKILL.md，frontmatter 取 name / description（项目优先、同名先到先得）；
+           目录（最多 60 个）注入上下文「## 可用技能」，全文由只读工具 skill(name) 按需加载（最多 24k 字符）——渐进式披露。
+        3. MCP 客户端：基于官方 @modelcontextprotocol/sdk（stdio + Streamable HTTP）；配置发现 ~/.claude.json、~/.codex/config.toml（[mcp_servers.*]，支持 bearer_token_env_var）、
+           ~/.cursor/mcp.json、<工作区>/.mcp.json、.cursor/mcp.json、.vscode/mcp.json，项目级覆盖用户级；工具以 mcp__<server>__<tool> 暴露，
+           连接按 (server, 配置) 缓存、失败不缓存并在上下文中告知模型；非只读工具走权限审批管线。
+        4. 定时任务：engine_scheduled_tasks（migration 007_v7_schedules.sql）绑定会话；5 段 cron + IANA 时区（自实现解析与时区换算）；
+           ScheduleRunner 每 15s 扫描，用 next_run_at 乐观更新 claim（多实例不重复触发），到点在会话里发 [定时任务] 标题 + prompt 的用户消息并创建普通 run
+           （模型 / 权限用任务创建时快照），会话忙时 60 秒后重试；工具 schedule_create / schedule_list / schedule_update / schedule_delete；
+           管理端 GET /api/conversations/:id/schedules、PATCH/DELETE /api/schedules/:id；会话顶部 SchedulePanel 可暂停 / 恢复 / 删除。
+        5. 文档：docs/features/ 新增 instructions-skills.md、mcp.md、schedules.md；更新 tools.md 与 index.md。
+    验证：引擎单测新增 workspace-context / mcp-manager / cron / schedule 四组；scripts/smoke-v6.ts 真实模型端到端（skill → mcp__echo__echo → schedule_create → 定时触发）。
