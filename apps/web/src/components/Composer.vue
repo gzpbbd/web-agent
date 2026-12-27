@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
   AlertCircle,
   ArrowUp,
-  ChevronDown,
   Folder,
   LoaderCircle,
   Paperclip,
@@ -29,6 +28,7 @@ import {
   state,
 } from "../stores/chat";
 import DeviceMenu from "./DeviceMenu.vue";
+import AppSelect, { type SelectOption } from "./AppSelect.vue";
 import type { PermissionMode } from "@web-agent/contracts";
 import type { AttachmentDto } from "@web-agent/contracts";
 
@@ -70,10 +70,28 @@ const permissionTitle = computed(() => {
   return state.currentId ? what : `新会话的权限模式（创建会话时生效）。${what}`;
 });
 
-async function onPermissionChange(event: Event): Promise<void> {
-  const select = event.target as HTMLSelectElement;
-  await choosePermissionMode(select.value as PermissionMode);
+function onPermissionPick(value: string): void {
+  void choosePermissionMode(value as PermissionMode);
 }
+
+const workspaceOptions = computed<SelectOption[]>(() => [
+  ...(state.workspaces.length === 0
+    ? [{ value: "", label: "选择工作区", disabled: true }]
+    : state.workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name }))),
+  { value: "__new__", label: "＋ 新建工作区…" },
+]);
+
+const permissionOptions: SelectOption[] = [
+  { value: "full-access", label: "完全访问" },
+  { value: "auto", label: "自动审批" },
+  { value: "manual", label: "手动审批" },
+];
+
+const modelOptions = computed<SelectOption[]>(() =>
+  state.models.length === 0
+    ? [{ value: "", label: "未配置模型", disabled: true }]
+    : state.models.map((model) => ({ value: model.id, label: model.name })),
+);
 
 const footerSummary = computed(() => {
   const turns = state.messages.filter((message) => message.role === "user").length;
@@ -158,19 +176,17 @@ async function stop(): Promise<void> {
   await cancelCurrentRun();
 }
 
-function onWorkspaceChange(event: Event): void {
-  const select = event.target as HTMLSelectElement;
-  const value = select.value;
+function onWorkspacePick(value: string): void {
   if (value === "__new__") {
-    select.value = state.selectedWorkspaceId ?? "";
     openWorkspaceDialog();
     return;
   }
+  if (!value) return;
   selectWorkspace(value);
 }
 
-function onModelChange(event: Event): void {
-  selectModel((event.target as HTMLSelectElement).value);
+function onModelPick(value: string): void {
+  if (value) selectModel(value);
 }
 
 watch(draft, () => {
@@ -300,61 +316,52 @@ defineExpose({ focusInput });
             <Paperclip v-else :size="14" />
           </button>
 
-          <label class="picker" title="选择工作区（切换工作区会开始一个新会话）">
-            <Folder :size="13" />
-            <select
-              aria-label="选择工作区"
-              :value="state.selectedWorkspaceId ?? ''"
-              :disabled="isBusy"
-              @change="onWorkspaceChange"
-            >
-              <option v-if="state.workspaces.length === 0" value="" disabled>选择工作区</option>
-              <option v-for="workspace in state.workspaces" :key="workspace.id" :value="workspace.id">
-                {{ workspace.name }}
-              </option>
-              <option value="__new__">＋ 新建工作区…</option>
-            </select>
-            <ChevronDown :size="12" class="pick-chevron" />
-          </label>
+          <AppSelect
+            label="选择工作区"
+            title="选择工作区（切换工作区会开始一个新会话）"
+            :model-value="state.selectedWorkspaceId ?? ''"
+            :options="workspaceOptions"
+            placeholder="选择工作区"
+            :disabled="isBusy"
+            @update:model-value="onWorkspacePick"
+          >
+            <template #lead>
+              <Folder :size="14" :stroke-width="1.75" />
+            </template>
+          </AppSelect>
 
           <DeviceMenu />
 
-          <label
-            class="picker permission-picker"
-            :class="`mode-${permissionMode}`"
+          <AppSelect
+            label="选择权限模式"
             :title="permissionTitle"
+            :model-value="permissionMode"
+            :options="permissionOptions"
+            :disabled="isBusy"
+            :tone="permissionMode === 'full-access' ? 'warn' : permissionMode === 'manual' ? 'accent' : null"
+            @update:model-value="onPermissionPick"
           >
-            <Shield :size="13" />
-            <select
-              aria-label="选择权限模式"
-              :value="permissionMode"
-              :disabled="isBusy"
-              @change="onPermissionChange"
-            >
-              <option value="full-access">完全访问</option>
-              <option value="auto">自动审批</option>
-              <option value="manual">手动审批</option>
-            </select>
-            <ChevronDown :size="12" class="pick-chevron" />
-          </label>
+            <template #lead>
+              <Shield :size="14" :stroke-width="1.75" />
+            </template>
+          </AppSelect>
 
           <span class="toolbar-spacer"></span>
 
-          <label class="picker model-picker" :title="modelTitle">
-            <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
-            <select
-              aria-label="选择模型"
-              :value="state.selectedModelId ?? ''"
-              :disabled="isBusy || state.models.length === 0"
-              @change="onModelChange"
-            >
-              <option v-if="state.models.length === 0" value="" disabled>未配置模型</option>
-              <option v-for="model in state.models" :key="model.id" :value="model.id">
-                {{ model.name }}
-              </option>
-            </select>
-            <ChevronDown :size="12" class="pick-chevron" />
-          </label>
+          <AppSelect
+            label="选择模型"
+            align="right"
+            :title="modelTitle"
+            :model-value="state.selectedModelId ?? ''"
+            :options="modelOptions"
+            placeholder="未配置模型"
+            :disabled="isBusy || state.models.length === 0"
+            @update:model-value="onModelPick"
+          >
+            <template #lead>
+              <span class="model-dot" :class="{ offline: !state.engineOnline }"></span>
+            </template>
+          </AppSelect>
 
           <button
             v-if="state.streaming && state.streaming.runId"
@@ -398,13 +405,156 @@ defineExpose({ focusInput });
 </template>
 
 <style scoped>
+.composer-zone {
+  flex: 0 0 auto;
+  padding: 0 24px 12px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--paper) 24%);
+}
+
+.composer-wrap {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 10px 8px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow:
+    0 6px 24px rgba(15, 18, 22, 0.06),
+    0 1px 2px rgba(15, 18, 22, 0.04);
+  transition:
+    border-color 0.16s var(--ease),
+    box-shadow 0.16s var(--ease);
+}
+
+.composer.focused {
+  border-color: #c3cfea;
+  box-shadow:
+    0 8px 28px rgba(15, 18, 22, 0.08),
+    0 0 0 3px rgba(37, 99, 235, 0.07);
+}
+
 .composer.dragging {
-  border-color: #b8c4ea;
+  border-color: var(--accent);
   border-style: dashed;
+}
+
+.composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  max-height: 220px;
+  padding: 0 2px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+
+.composer textarea::placeholder {
+  color: var(--faint);
+}
+
+.composer textarea:disabled {
+  cursor: not-allowed;
+}
+
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-height: 32px;
+  margin-top: 2px;
+}
+
+.toolbar-spacer {
+  flex: 1;
 }
 
 .file-input {
   display: none;
+}
+
+.attach-button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  transition:
+    background 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.attach-button:hover:not(:disabled) {
+  background: rgba(20, 22, 24, 0.055);
+  color: var(--ink);
+}
+
+.attach-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.model-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.model-dot.offline {
+  background: var(--faint);
+}
+
+.send-button {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ink);
+  color: #fff;
+  transition:
+    background 0.15s var(--ease),
+    transform 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+
+.send-button:hover:not(:disabled) {
+  background: #000;
+  transform: translateY(-1px);
+}
+
+.send-button:disabled {
+  background: #e7e7e3;
+  color: #a8acb3;
+  transform: none;
+}
+
+.send-button.stop {
+  background: var(--ink);
+  color: #fff;
+}
+
+.send-button.stop:hover {
+  background: #000;
 }
 
 .attachment-row {
@@ -422,7 +572,7 @@ defineExpose({ focusInput });
   padding: 4px 5px 4px 6px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fafaf7;
+  background: #fafaf8;
   font-size: 11.5px;
   color: var(--ink-soft);
 }
@@ -461,44 +611,8 @@ defineExpose({ focusInput });
 }
 
 .attachment-remove:hover:not(:disabled) {
-  background: #fbece9;
+  background: #fbecea;
   color: var(--danger);
-}
-
-.attach-button {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  transition:
-    background 0.14s var(--ease),
-    color 0.14s var(--ease);
-}
-
-.attach-button:hover:not(:disabled) {
-  background: rgba(27, 29, 27, 0.055);
-  color: var(--ink-soft);
-}
-
-.attach-button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.composer-zone {
-  flex: 0 0 auto;
-  padding: 0 28px 13px;
-  background: linear-gradient(to bottom, rgba(253, 252, 250, 0), var(--paper) 26%);
-}
-
-.composer-wrap {
-  width: 100%;
-  max-width: 820px;
-  margin: 0 auto;
 }
 
 .reconnect-hint {
@@ -517,7 +631,7 @@ defineExpose({ focusInput });
   margin-bottom: 10px;
   padding: 9px 10px 9px 11px;
   border: 1px solid #f0d6cf;
-  border-radius: 11px;
+  border-radius: 10px;
   background: #fdf5f2;
   color: #8d3c31;
   font-size: 12.5px;
@@ -551,194 +665,13 @@ defineExpose({ focusInput });
   color: var(--danger);
 }
 
-.composer {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 13px 11px 9px 17px;
-  border: 1px solid var(--line-strong);
-  border-radius: 18px;
-  background: var(--surface);
-  box-shadow:
-    0 12px 32px rgba(27, 32, 24, 0.065),
-    0 1px 2px rgba(27, 32, 24, 0.035);
-  transition:
-    border-color 0.16s var(--ease),
-    box-shadow 0.16s var(--ease);
-}
-
-.composer.focused {
-  border-color: #b8c4ea;
-  box-shadow:
-    0 14px 34px rgba(27, 32, 24, 0.075),
-    0 0 0 4px rgba(49, 94, 231, 0.06);
-}
-
-.composer textarea {
-  display: block;
-  width: 100%;
-  min-height: 26px;
-  max-height: 220px;
-  padding: 0 2px;
-  border: 0;
-  outline: 0;
-  resize: none;
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.65;
-}
-
-.composer textarea::placeholder {
-  color: #a3a69b;
-}
-
-.composer textarea:disabled {
-  cursor: not-allowed;
-}
-
-.composer-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px;
-  min-height: 32px;
-}
-
-/* Codex 风格的无边框 chip：图标 + 当前值 + 下拉箭头，hover 才出现底色。 */
-.picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  padding: 4px 6px 4px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.45;
-  cursor: pointer;
-  transition:
-    background 0.14s var(--ease);
-}
-
-.picker:hover {
-  background: rgba(27, 29, 27, 0.055);
-}
-
-.picker:focus-within {
-  box-shadow: 0 0 0 3px rgba(49, 94, 231, 0.07);
-}
-
-.picker select {
-  max-width: 180px;
-  min-width: 0;
-  /* 让 select 按当前选中项的宽度收缩，而不是按最长 option 撑开（Chrome 123+）。 */
-  field-sizing: content;
-  padding: 0 1px;
-  border: 0;
-  outline: 0;
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.5;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-.picker select:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.picker select option {
-  color: var(--ink);
-  background: var(--surface);
-}
-
-.pick-chevron {
-  flex: 0 0 auto;
-  color: var(--faint);
-}
-
-/* 权限模式用颜色区分风险等级：完全访问 = 警示色，自动 = 中性，手动 = 强调色。 */
-.permission-picker.mode-full-access,
-.permission-picker.mode-full-access select {
-  color: var(--warn);
-}
-
-.permission-picker.mode-manual,
-.permission-picker.mode-manual select {
-  color: var(--accent-ink);
-}
-
-.model-dot {
-  width: 5px;
-  height: 5px;
-  flex: 0 0 5px;
-  margin-left: 2px;
-  border-radius: 50%;
-  background: var(--ok);
-}
-
-.model-dot.offline {
-  background: var(--faint);
-}
-
-.toolbar-spacer {
-  flex: 1;
-}
-
-.send-button {
-  flex: 0 0 34px;
-  width: 34px;
-  height: 34px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--accent);
-  color: #fff;
-  transition:
-    background 0.15s var(--ease),
-    transform 0.15s var(--ease),
-    color 0.15s var(--ease);
-}
-
-.send-button:hover:not(:disabled) {
-  background: var(--accent-strong);
-  transform: translateY(-1px);
-}
-
-.send-button:disabled {
-  background: #dfe1da;
-  color: #9da196;
-  transform: none;
-}
-
-.send-button.stop {
-  background: var(--ink);
-  color: #fff;
-}
-
-.send-button.stop:hover {
-  background: #000;
-}
-
 .composer-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 22px;
-  padding: 7px 6px 0;
+  min-height: 20px;
+  padding: 6px 6px 0;
   color: var(--faint);
   font-size: 10.5px;
   line-height: 1.5;
@@ -763,26 +696,18 @@ defineExpose({ focusInput });
 
 @media (max-width: 900px) {
   .composer-zone {
-    padding: 0 16px 10px;
+    padding: 0 14px 10px;
   }
 
   .composer {
-    padding: 11px 10px 8px 14px;
-    border-radius: 16px;
-  }
-
-  .picker select {
-    max-width: 140px;
+    padding: 10px 8px 8px 12px;
+    border-radius: 14px;
   }
 }
 
 @media (max-width: 520px) {
   .foot-hint {
     display: none;
-  }
-
-  .picker select {
-    max-width: 110px;
   }
 
   .composer-foot {

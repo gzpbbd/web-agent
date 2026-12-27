@@ -41,6 +41,18 @@ def dismiss_toast(page: Page) -> None:
         page.locator(".toast").wait_for(state="detached")
 
 
+def choose(page: Page, label: str, option_text: str) -> None:
+    """Picks an option from an AppSelect (custom dropdown, not a native <select>)."""
+    page.get_by_label(label).click()
+    page.locator(".app-select-menu").wait_for(state="visible")
+    page.locator(".app-select-menu .app-select-option", has_text=option_text).first.click()
+    page.locator(".app-select-menu").wait_for(state="detached")
+
+
+def selected_value(page: Page, label: str) -> str:
+    return page.get_by_label(label).get_attribute("data-value") or ""
+
+
 def wait_for_real_reply(page: Page, before_count: int, timeout: float = 240.0) -> None:
     """Waits for a new completed assistant message, failing fast on run errors."""
     deadline = time.time() + timeout
@@ -58,7 +70,7 @@ def wait_for_real_reply(page: Page, before_count: int, timeout: float = 240.0) -
 
 def create_workspace_from_composer(page: Page, path_text: str) -> None:
     """Uses only the input-box workspace picker (no sidebar shortcut)."""
-    page.get_by_label("选择工作区").select_option("__new__")
+    choose(page, "选择工作区", "新建工作区")
     dialog = page.get_by_role("dialog")
     dialog.wait_for(state="visible")
     assert dialog.locator("input").count() == 1, "workspace creation should only ask for a path"
@@ -112,16 +124,24 @@ def main() -> None:
         assert page.locator(".user-select").input_value() == "usr_alice"
         options = page.locator(".user-select option").all_inner_texts()
         assert any("Alice" in item for item in options) and any("Bob" in item for item in options)
-        model_options = page.get_by_label("选择模型").locator("option").all_inner_texts()
+        page.get_by_label("选择模型").click()
+        page.locator(".app-select-menu").wait_for(state="visible")
+        model_options = page.locator(".app-select-menu .app-select-option-label").all_inner_texts()
+        page.keyboard.press("Escape")
+        page.locator(".app-select-menu").wait_for(state="detached")
         assert "DeepSeek-V4.1-Flash" in model_options
         assert "GLM-5.2" in model_options
         assert page.get_by_label("选择工作区").is_visible()
-        assert page.get_by_label("选择工作区").locator("option", has_text="新建工作区").count() == 1
+        page.get_by_label("选择工作区").click()
+        page.locator(".app-select-menu").wait_for(state="visible")
+        assert page.locator(".app-select-menu .app-select-option", has_text="新建工作区").count() == 1
+        page.keyboard.press("Escape")
+        page.locator(".app-select-menu").wait_for(state="detached")
         shot(page, "01-home.png")
         ok("homepage is only a centered input box (workspace + model pickers, no hero cards)")
 
         print("== 输入框内按路径创建工作区 ==")
-        page.get_by_label("选择工作区").select_option("__new__")
+        choose(page, "选择工作区", "新建工作区")
         dialog = page.get_by_role("dialog")
         dialog.wait_for(state="visible")
         assert dialog.locator("input").count() == 1
@@ -136,8 +156,8 @@ def main() -> None:
         workspace = next(w for w in boot["workspaces"] if w["name"] == name_a)
         assert Path(workspace["path"]).resolve() == Path(dir_a).resolve()
         assert page.locator(".chat-view.is-home").count() == 1
-        assert page.get_by_label("选择工作区").input_value() == workspace["id"]
-        assert page.get_by_label("选择模型").input_value() == boot["models"][0]["id"]
+        assert selected_value(page, "选择工作区") == workspace["id"]
+        assert selected_value(page, "选择模型") == boot["models"][0]["id"]
         assert not page.get_by_label("输入消息").is_disabled()
         dismiss_toast(page)
         shot(page, "02-home-workspace.png")
@@ -164,7 +184,7 @@ def main() -> None:
         assert "DeepSeek" in last_assistant.locator(".assistant-footer").inner_text()
         assert (Path(dir_a) / "hello.txt").read_text(encoding="utf-8").strip() == "Hello from web-agent"
         assert page.get_by_label("选择权限模式").is_visible()
-        assert page.get_by_label("选择权限模式").input_value() == "auto"
+        assert selected_value(page, "选择权限模式") == "auto"
         shot(page, "03-react-tool-call.png")
         ok("real DeepSeek ReAct loop wrote + read hello.txt; page switched from home to conversation")
 
@@ -203,9 +223,9 @@ def main() -> None:
         )
         ws_b = next(w for w in boot2["workspaces"] if w["name"] == name_b)
         assert ws_b["name"] == name_b
-        assert page.get_by_label("选择工作区").input_value() == ws_b["id"]
-        page.get_by_label("选择工作区").select_option(workspace["id"])
-        assert page.get_by_label("选择工作区").input_value() == workspace["id"]
+        assert selected_value(page, "选择工作区") == ws_b["id"]
+        choose(page, "选择工作区", renamed_a)
+        assert selected_value(page, "选择工作区") == workspace["id"]
         assert page.locator(".chat-view.is-home").count() == 1
         workspace_group(page, renamed_a).locator(".conv-item").first.click()
         page.locator(".message.assistant .assistant-footer").last.wait_for(state="visible", timeout=20_000)
@@ -232,7 +252,7 @@ def main() -> None:
         page.reload(wait_until="networkidle")
         page.locator(".chat-view.is-home").wait_for(state="visible")
         assert page.locator(".message-list").count() == 0
-        assert page.get_by_label("选择工作区").input_value() == workspace["id"]
+        assert selected_value(page, "选择工作区") == workspace["id"]
         assert page.locator(".user-select").input_value() == "usr_alice"
         ok("new chat resets the URL to / and reload lands on the empty home")
 

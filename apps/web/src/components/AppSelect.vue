@@ -1,0 +1,286 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Check, ChevronDown } from "lucide-vue-next";
+
+export interface SelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+const props = defineProps<{
+  /** aria-label of the trigger (also used as the listbox label). */
+  label: string;
+  title?: string;
+  modelValue: string;
+  options: SelectOption[];
+  disabled?: boolean;
+  placeholder?: string;
+  /** Right-align the menu (for controls on the right edge). */
+  align?: "left" | "right";
+  /** Colour the value + icon for risk-coded selects (permission mode). */
+  tone?: "warn" | "accent" | null;
+}>();
+
+const emit = defineEmits<{
+  (event: "update:modelValue", value: string): void;
+}>();
+
+const open = ref(false);
+const root = ref<HTMLElement | null>(null);
+const menu = ref<HTMLElement | null>(null);
+const trigger = ref<HTMLButtonElement | null>(null);
+
+const current = computed(() => props.options.find((option) => option.value === props.modelValue));
+
+function close(restoreFocus = false): void {
+  if (!open.value) return;
+  open.value = false;
+  if (restoreFocus) trigger.value?.focus();
+}
+
+function toggle(): void {
+  if (props.disabled) return;
+  open.value = !open.value;
+  if (open.value) {
+    void nextTick(() => {
+      const selected = menu.value?.querySelector<HTMLButtonElement>(".app-select-option.selected");
+      const first = menu.value?.querySelector<HTMLButtonElement>(".app-select-option:not(:disabled)");
+      (selected ?? first)?.focus();
+    });
+  }
+}
+
+function choose(option: SelectOption): void {
+  if (option.disabled) return;
+  const changed = option.value !== props.modelValue;
+  open.value = false;
+  trigger.value?.focus();
+  if (changed) emit("update:modelValue", option.value);
+}
+
+function moveFocus(step: number): void {
+  if (!open.value) return;
+  const items = [...(menu.value?.querySelectorAll<HTMLButtonElement>(".app-select-option:not(:disabled)") ?? [])];
+  if (items.length === 0) return;
+  const index = items.indexOf(document.activeElement as HTMLButtonElement);
+  const next = (index + step + items.length) % items.length;
+  items[next]?.focus();
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    close(true);
+  } else if (event.key === "ArrowDown") {
+    event.preventDefault();
+    if (!open.value) toggle();
+    else moveFocus(1);
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    if (!open.value) toggle();
+    else moveFocus(-1);
+  }
+}
+
+function onDocumentClick(event: MouseEvent): void {
+  if (!open.value) return;
+  if (root.value?.contains(event.target as Node)) return;
+  close();
+}
+
+onMounted(() => document.addEventListener("click", onDocumentClick));
+onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
+
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) close();
+  },
+);
+</script>
+
+<template>
+  <div
+    ref="root"
+    class="app-select"
+    :class="[tone ? `tone-${tone}` : '', { open, disabled, 'align-right': align === 'right' }]"
+    @keydown="onKeydown"
+  >
+    <button
+      ref="trigger"
+      class="app-select-trigger"
+      type="button"
+      :aria-label="label"
+      :aria-expanded="open"
+      aria-haspopup="listbox"
+      :title="title"
+      :disabled="disabled"
+      :data-value="modelValue"
+      @click="toggle"
+    >
+      <slot name="lead" />
+      <span class="app-select-value">{{ current?.label ?? placeholder ?? "" }}</span>
+      <ChevronDown :size="12" class="app-select-chevron" />
+    </button>
+    <Transition name="pop">
+      <ul v-if="open" ref="menu" class="app-select-menu" role="listbox" :aria-label="label">
+        <li v-for="option in options" :key="option.value">
+          <button
+            class="app-select-option"
+            type="button"
+            role="option"
+            :class="{ selected: option.value === modelValue }"
+            :aria-selected="option.value === modelValue"
+            :disabled="option.disabled"
+            @click="choose(option)"
+          >
+            <span class="app-select-option-label">{{ option.label }}</span>
+            <Check v-if="option.value === modelValue" :size="13" class="app-select-check" />
+          </button>
+        </li>
+      </ul>
+    </Transition>
+  </div>
+</template>
+
+<style scoped>
+.app-select {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.app-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 230px;
+  padding: 0 6px 0 8px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  transition:
+    background 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.app-select-trigger:hover:not(:disabled),
+.app-select.open .app-select-trigger {
+  background: rgba(20, 22, 24, 0.055);
+}
+
+.app-select-trigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.app-select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.app-select-chevron {
+  flex: 0 0 auto;
+  color: var(--faint);
+  transition: transform 0.16s var(--ease);
+}
+
+.app-select.open .app-select-chevron {
+  transform: rotate(180deg);
+}
+
+.app-select.tone-warn .app-select-trigger,
+.app-select.tone-warn .app-select-value {
+  color: var(--warn);
+}
+
+.app-select.tone-accent .app-select-trigger,
+.app-select.tone-accent .app-select-value {
+  color: var(--accent-ink);
+}
+
+.app-select-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  min-width: 208px;
+  max-width: min(380px, 82vw);
+  max-height: 320px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  list-style: none;
+}
+
+.app-select.align-right .app-select-menu {
+  right: 0;
+  left: auto;
+}
+
+.app-select-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px 7px 10px;
+  border-radius: 7px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  text-align: left;
+  transition: background 0.12s var(--ease);
+}
+
+.app-select-option:hover:not(:disabled),
+.app-select-option:focus-visible {
+  background: rgba(20, 22, 24, 0.05);
+  color: var(--ink);
+  outline: none;
+}
+
+.app-select-option.selected {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.app-select-option:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.app-select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-select-check {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.pop-enter-active,
+.pop-leave-active {
+  transition:
+    opacity 0.12s var(--ease),
+    transform 0.12s var(--ease);
+}
+
+.pop-enter-from,
+.pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
+}
+</style>

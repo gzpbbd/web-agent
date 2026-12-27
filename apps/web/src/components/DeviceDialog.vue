@@ -240,8 +240,8 @@ function lastSeen(value: string | null): string {
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: rgba(21, 24, 19, 0.34);
-  backdrop-filter: blur(3px);
+  background: rgba(16, 18, 22, 0.34);
+  backdrop-filter: blur(4px);
 }
 
 .modal {
@@ -417,12 +417,12 @@ function lastSeen(value: string | null): string {
 }
 
 .btn.primary {
-  background: var(--accent);
+  background: var(--ink);
   color: #fff;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-strong);
+  background: #000;
 }
 
 .modal-error {

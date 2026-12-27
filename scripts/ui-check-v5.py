@@ -53,6 +53,14 @@ def completed_count(page: Page) -> int:
     return page.locator(".message.assistant .assistant-footer").count()
 
 
+def choose(page: Page, label: str, option_text: str) -> None:
+    """Picks an option from an AppSelect (custom dropdown, not a native <select>)."""
+    page.get_by_label(label).click()
+    page.locator(".app-select-menu").wait_for(state="visible")
+    page.locator(".app-select-menu .app-select-option", has_text=option_text).first.click()
+    page.locator(".app-select-menu").wait_for(state="detached")
+
+
 def main() -> None:
     console_errors: list[str] = []
     page_errors: list[str] = []
@@ -72,13 +80,13 @@ def main() -> None:
         print("== 准备：工作区 + 模型 ==")
         page.goto(BASE, wait_until="networkidle")
         page.get_by_label("输入消息").wait_for(state="attached", timeout=20_000)
-        page.get_by_label("选择工作区").select_option("__new__")
+        choose(page, "选择工作区", "新建工作区")
         dialog = page.get_by_role("dialog")
         dialog.wait_for(state="visible")
         dialog.locator("input").fill(workspace_dir)
         dialog.get_by_role("button", name="创建工作区").click()
         dialog.wait_for(state="hidden")
-        page.get_by_label("选择模型").select_option(label=MODEL_LABEL)
+        choose(page, "选择模型", MODEL_LABEL)
 
         print("== 附件上传 + 读取 ==")
         before = completed_count(page)
@@ -131,7 +139,7 @@ def main() -> None:
         ok("header fork creates a copy of the conversation history")
 
         print("== ask_user 对话框（manual 模式）==")
-        page.get_by_label("选择权限模式").select_option("manual")
+        choose(page, "选择权限模式", "手动审批")
         page.wait_for_timeout(400)
         before = completed_count(page)
         page.get_by_label("输入消息").fill("请用 ask_user 工具问我一个问题：最喜欢哪种颜色？拿到回答后，最终只回复我回答的颜色。")

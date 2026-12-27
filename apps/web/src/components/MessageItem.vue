@@ -239,7 +239,7 @@ function openRunTrace(runId: string | null | undefined): void {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: min(78%, 660px);
+  max-width: min(78%, 640px);
 }
 
 .user-attachments {
@@ -255,11 +255,23 @@ function openRunTrace(runId: string | null | undefined): void {
   align-items: center;
   gap: 4px;
   padding: 3px 9px;
-  border: 1px solid rgba(49, 94, 231, 0.12);
+  border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface);
-  color: var(--bubble-ink);
+  color: var(--muted);
   font-size: 11.5px;
+}
+
+.user-bubble {
+  max-width: 100%;
+  padding: 9px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--bubble);
+  color: var(--bubble-ink);
+  font-size: 14.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .user-actions {
@@ -270,39 +282,20 @@ function openRunTrace(runId: string | null | undefined): void {
   margin-top: -2px;
 }
 
-.user-actions .copy-button {
-  margin-right: 0;
-  padding-top: 1px;
-  padding-bottom: 1px;
-}
-
-.user-bubble {
-  max-width: min(78%, 660px);
-  padding: 9px 16px;
-  border-radius: 17px 17px 5px 17px;
-  border: 1px solid rgba(49, 94, 231, 0.065);
-  background: var(--bubble);
-  color: var(--bubble-ink);
-  font-size: 14.5px;
-  line-height: 1.68;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .assistant-row {
   display: flex;
   align-items: flex-start;
-  gap: 13px;
+  gap: 12px;
 }
 
 .assistant-avatar {
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  margin-top: 2px;
-  border-radius: 8px;
+  margin-top: 1px;
+  border-radius: 7px;
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--line);
   transition: box-shadow 0.2s var(--ease);
@@ -310,8 +303,8 @@ function openRunTrace(runId: string | null | undefined): void {
 
 .assistant-avatar.pulsing {
   box-shadow:
-    0 0 0 1px #c9d5fa,
-    0 0 0 4px rgba(49, 94, 231, 0.06);
+    0 0 0 1px #c5d3f5,
+    0 0 0 4px rgba(37, 99, 235, 0.08);
 }
 
 .assistant-main {
@@ -325,14 +318,14 @@ function openRunTrace(runId: string | null | undefined): void {
 
 /* 步骤之间：工具卡片之后的新一段文字留出间距，读起来是「说完 → 调工具 → 再说」。 */
 .tools + .assistant-content {
-  margin-top: 14px;
+  margin-top: 12px;
 }
 
 .thinking-row {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 30px;
+  gap: 8px;
+  min-height: 26px;
   color: var(--muted);
   font-size: 12.5px;
 }
@@ -380,7 +373,7 @@ function openRunTrace(runId: string | null | undefined): void {
   margin-top: 7px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: #fcf1e2;
+  background: #fdf3e3;
   color: var(--warn);
   font-size: 11px;
 }
@@ -389,7 +382,7 @@ function openRunTrace(runId: string | null | undefined): void {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 24px;
+  min-height: 22px;
   margin-top: 6px;
   color: var(--faint);
   font-size: 11px;
@@ -401,7 +394,7 @@ function openRunTrace(runId: string | null | undefined): void {
 }
 
 .meta-separator {
-  color: #c0c2b9;
+  color: #c9cbd0;
 }
 
 .footer-spacer {
@@ -431,13 +424,16 @@ function openRunTrace(runId: string | null | undefined): void {
 }
 
 .copy-button:hover {
-  background: rgba(27, 29, 27, 0.05);
+  background: rgba(20, 22, 24, 0.055);
   color: var(--ink-soft);
 }
 
 /* 用户消息的操作只在 hover 时出现，避免每条消息下方常驻一排按钮。 */
 .user-actions .copy-button {
   opacity: 0;
+  margin-right: 0;
+  padding-top: 1px;
+  padding-bottom: 1px;
 }
 
 .message:hover .user-actions .copy-button,
@@ -447,11 +443,14 @@ function openRunTrace(runId: string | null | undefined): void {
 
 @media (max-width: 620px) {
   .user-row {
-    padding-left: 8%;
+    padding-left: 6%;
+  }
+
+  .user-cluster {
+    max-width: 90%;
   }
 
   .user-bubble {
-    max-width: 88%;
     font-size: 14.5px;
   }
 

@@ -339,7 +339,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 20px 14px 12px;
+  padding: 14px 10px 10px;
   background: var(--bg);
   border-right: 1px solid var(--line);
   overflow: hidden;
@@ -350,66 +350,62 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   align-items: center;
   gap: 7px;
   padding: 0 8px;
-  height: 32px;
+  height: 30px;
 }
 
 .brand-name {
   font-family: var(--font-display);
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.02em;
   color: var(--ink);
   line-height: 1;
-  transform: translateY(-1px);
 }
 
 .brand-tag {
   font-family: var(--font-mono);
   font-size: 8.5px;
   font-weight: 600;
-  letter-spacing: 0.12em;
-  color: #f5f5ef;
-  background: var(--ink);
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  background: #e9e9e5;
   border-radius: 4px;
-  padding: 3px 5px 2px 6px;
+  padding: 2px 5px;
   margin-left: 1px;
-  transform: translateY(1px);
 }
 
 .new-chat {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  margin-top: 20px;
-  padding: 8px 11px;
+  height: 36px;
+  margin-top: 14px;
+  padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--surface);
-  box-shadow: 0 1px 2px rgba(22, 26, 20, 0.035);
+  box-shadow: var(--shadow-card);
   color: var(--ink);
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
   transition:
     border-color 0.15s var(--ease),
-    box-shadow 0.15s var(--ease),
-    transform 0.15s var(--ease);
+    background 0.15s var(--ease);
 }
 
 .new-chat:hover {
   border-color: var(--line-strong);
-  box-shadow: 0 3px 10px rgba(22, 26, 20, 0.06);
-  transform: translateY(-1px);
+  background: #fcfcfb;
 }
 
 .new-chat-icon {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--line-strong);
-  border-radius: 50%;
+  border-radius: 6px;
   color: var(--ink-soft);
 }
 
@@ -417,14 +413,14 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 24px 8px 7px;
+  padding: 16px 4px 4px 8px;
 }
 
 .section-label {
   color: var(--faint);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.09em;
+  letter-spacing: 0.06em;
 }
 
 .workspace-head-actions {
@@ -434,11 +430,11 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .ghost-button {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  border-radius: 7px;
+  border-radius: 6px;
   color: var(--faint);
   transition:
     background 0.14s var(--ease),
@@ -446,7 +442,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .ghost-button:hover {
-  background: rgba(27, 29, 27, 0.055);
+  background: rgba(20, 22, 24, 0.055);
   color: var(--ink-soft);
 }
 
@@ -454,13 +450,17 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 34px;
-  padding: 0 9px;
+  height: 32px;
+  padding: 0 8px;
   margin: 0 2px 6px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface);
-  box-shadow: 0 0 0 3px rgba(49, 94, 231, 0.07);
+}
+
+.search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
 }
 
 .search-icon {
@@ -521,19 +521,19 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .workspace-group {
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 
 .workspace-row {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   padding: 0 4px 0 0;
   border-radius: 8px;
 }
 
 .workspace-row:hover {
-  background: rgba(27, 29, 27, 0.04);
+  background: rgba(20, 22, 24, 0.045);
 }
 
 .workspace-toggle {
@@ -542,9 +542,10 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   gap: 5px;
   flex: 1;
   min-width: 0;
-  padding: 7px 6px 7px 8px;
+  height: 32px;
+  padding: 0 4px 0 6px;
   border-radius: 8px;
-  color: var(--ink-soft);
+  color: var(--ink);
   font-size: 13px;
   font-weight: 600;
   text-align: left;
@@ -556,19 +557,19 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 
 .workspace-rename {
   cursor: text;
-  padding-right: 8px;
+  padding-right: 6px;
 }
 
 .workspace-rename-input {
   flex: 1;
   min-width: 0;
   width: 100%;
-  padding: 2px 5px;
-  border: 1px solid #b8c4ea;
-  border-radius: 5px;
+  padding: 3px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
   outline: 0;
   background: var(--surface);
-  box-shadow: 0 0 0 3px rgba(49, 94, 231, 0.07);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: 13px;
@@ -587,7 +588,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .folder-icon {
-  color: var(--ink-soft);
+  color: var(--muted);
   flex: 0 0 auto;
 }
 
@@ -599,10 +600,10 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 
 .workspace-count {
   flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .ws-add {
@@ -613,7 +614,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   place-items: center;
   border-radius: 6px;
   color: var(--faint);
-  opacity: 0.55;
+  opacity: 0;
   transition:
     opacity 0.14s var(--ease),
     background 0.14s var(--ease),
@@ -627,25 +628,24 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .ws-add:hover {
-  background: rgba(49, 94, 231, 0.09);
-  color: var(--accent);
+  background: rgba(20, 22, 24, 0.06);
+  color: var(--ink);
 }
 
 .workspace-path {
-  margin: -2px 8px 3px 26px;
+  margin: -2px 8px 3px 27px;
   overflow: hidden;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.5;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .conv-list {
-  margin: 2px 4px 0 15px;
-  padding: 2px 0 2px 12px;
-  border-left: 1px solid #e1e2d9;
+  margin: 1px 0 4px 11px;
+  padding: 0 0 0 8px;
+  border-left: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -654,14 +654,15 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 .conv-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
-  padding: 7px 9px;
-  border-radius: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
   color: var(--muted);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.4;
   text-align: left;
   transition:
     background 0.14s var(--ease),
@@ -669,41 +670,37 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .conv-item:hover {
-  background: rgba(27, 29, 27, 0.045);
-  color: var(--ink-soft);
+  background: rgba(20, 22, 24, 0.045);
+  color: var(--ink);
 }
 
 .conv-item.active {
-  background: #e8e9e1;
+  background: #e9eae6;
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .conv-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #c6c8be;
-  flex: 0 0 5px;
-}
-
-.conv-item.active .conv-dot {
-  background: var(--ink);
+  display: none;
 }
 
 .conv-dot.live {
+  display: block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 3px rgba(49, 94, 231, 0.14);
   animation: live-pulse 1.6s ease-in-out infinite;
 }
 
 @keyframes live-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 2px rgba(49, 94, 231, 0.1);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(49, 94, 231, 0.2);
+    box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.22);
   }
 }
 
@@ -715,7 +712,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 }
 
 .conv-empty {
-  padding: 7px 9px;
+  padding: 6px 8px;
   color: var(--faint);
   font-size: 12px;
   line-height: 1.6;
@@ -742,59 +739,56 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 2px 4px 10px;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
+  margin: 2px 0 4px;
+  padding: 0 10px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--ink-soft);
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.4;
-  transition:
-    background 0.14s var(--ease),
-    border-color 0.14s var(--ease);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 0.14s var(--ease);
 }
 
 .device-entry:hover {
-  border-color: var(--line-strong);
-  background: var(--bg);
+  background: rgba(20, 22, 24, 0.045);
 }
 
 .device-entry-count {
   margin-left: auto;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .sidebar-foot {
-  margin-top: 8px;
-  padding-top: 10px;
+  margin-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
 }
 
 .user-card {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 5px 7px;
+  gap: 9px;
+  padding: 4px 6px;
   min-width: 0;
 }
 
 .avatar {
-  width: 31px;
-  height: 31px;
-  flex: 0 0 31px;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: linear-gradient(145deg, #e9dcc5, #ccb188);
-  color: #47361f;
-  font-size: 12.5px;
-  font-weight: 700;
-  box-shadow: inset 0 0 0 1px rgba(104, 79, 44, 0.08);
+  background: #e6e6e2;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .user-meta {
@@ -817,7 +811,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
     linear-gradient(135deg, var(--muted) 50%, transparent 50%) calc(100% - 5px) 55% / 4px 4px no-repeat;
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   line-height: 1.4;
   cursor: pointer;
@@ -834,7 +828,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
   align-items: center;
   gap: 5px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.4;
   white-space: nowrap;
 }
@@ -863,7 +857,7 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
     width: min(84vw, 302px);
     transform: translateX(-102%);
     transition: transform 0.24s var(--ease);
-    box-shadow: 18px 0 50px rgba(20, 24, 18, 0.1);
+    box-shadow: 18px 0 50px rgba(15, 18, 22, 0.12);
   }
 
   .sidebar.open {

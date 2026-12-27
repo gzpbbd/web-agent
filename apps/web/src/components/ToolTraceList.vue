@@ -81,27 +81,28 @@ function formatArguments(value: unknown): string {
 .tools {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 11px;
+  gap: 4px;
+  margin-bottom: 10px;
 }
 
 .tool-card {
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fafaf7;
+  background: var(--surface);
   overflow: hidden;
 }
 
 .tool-card.running {
-  border-color: #cdd9fb;
-  background: #f6f8ff;
+  border-color: #cfdcfb;
+  background: #f7f9ff;
 }
 
 .tool-summary {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  min-height: 34px;
+  padding: 0 10px;
   list-style: none;
   cursor: pointer;
   user-select: none;
@@ -112,23 +113,20 @@ function formatArguments(value: unknown): string {
 }
 
 .tool-state {
-  width: 19px;
-  height: 19px;
-  flex: 0 0 19px;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #e6f1ea;
   color: var(--ok);
 }
 
 .tool-card.running .tool-state {
-  background: #e6edff;
   color: var(--accent);
 }
 
 .tool-card.failed .tool-state {
-  background: #fbece9;
   color: var(--danger);
 }
 
@@ -136,7 +134,7 @@ function formatArguments(value: unknown): string {
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
-  color: var(--ink-soft);
+  color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -145,15 +143,8 @@ function formatArguments(value: unknown): string {
 .tool-status {
   margin-left: auto;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   white-space: nowrap;
-}
-
-@media (max-width: 620px) {
-  /* 窄屏下优先保证工具名可读，设备名收进 title。 */
-  .tool-device {
-    display: none;
-  }
 }
 
 .tool-chevron {
@@ -170,7 +161,7 @@ function formatArguments(value: unknown): string {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 9px 11px 10px;
+  padding: 10px 12px;
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
@@ -199,6 +190,13 @@ function formatArguments(value: unknown): string {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 620px) {
+  /* 窄屏下优先保证工具名可读，设备名收进 title。 */
+  .tool-device {
+    display: none;
+  }
 }
 
 .spin {

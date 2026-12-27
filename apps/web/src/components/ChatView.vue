@@ -293,22 +293,22 @@ onMounted(() => {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 10px 28px 0;
+  padding: 14px 24px 0;
   scrollbar-gutter: stable;
 }
 
 .chat-column {
   width: 100%;
-  max-width: 820px;
+  max-width: 760px;
   min-height: 100%;
   margin: 0 auto;
-  padding: 4px 0 22px;
+  padding: 2px 0 20px;
   display: flex;
   flex-direction: column;
 }
 
 .message-list {
-  padding-top: 10px;
+  padding-top: 6px;
 }
 
 .loading-state {
@@ -328,10 +328,10 @@ onMounted(() => {
   gap: 7px;
   margin: 4px 0 12px;
   padding: 8px 11px;
-  border: 1px solid #efdfc7;
+  border: 1px solid #f0e2c8;
   border-radius: 10px;
-  background: #fdf8ef;
-  color: #876023;
+  background: #fdf8ee;
+  color: #8a5a14;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -362,7 +362,7 @@ onMounted(() => {
   border: 1px solid var(--line-strong);
   border-radius: 50%;
   background: var(--surface);
-  box-shadow: 0 4px 12px rgba(28, 33, 25, 0.09);
+  box-shadow: 0 4px 12px rgba(15, 18, 22, 0.1);
   color: var(--ink-soft);
 }
 

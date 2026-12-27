@@ -67,7 +67,7 @@ async function onMount(event: Event): Promise<void> {
 <template>
   <div v-if="devices.length" ref="anchor" class="device-menu">
     <button
-      class="picker device-picker"
+      class="device-picker"
       type="button"
       aria-label="查看本会话的设备"
       title="本会话可操作的设备（点击查看 / 挂载）"
@@ -118,9 +118,30 @@ async function onMount(event: Event): Promise<void> {
 }
 
 .device-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 6px 0 8px;
   border: 0;
+  border-radius: 8px;
   background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
   cursor: pointer;
+  transition:
+    background 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.device-picker:hover,
+.device-picker[aria-expanded="true"] {
+  background: rgba(20, 22, 24, 0.055);
+}
+
+.device-picker span {
+  color: var(--ink);
+  font-weight: 500;
 }
 
 .chip-chevron {
@@ -140,9 +161,9 @@ async function onMount(event: Event): Promise<void> {
   left: 0;
   z-index: 40;
   width: min(360px, 80vw);
-  padding: 12px 12px 10px;
+  padding: 10px 10px 8px;
   border: 1px solid var(--line-strong);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--shadow-pop);
 }
@@ -171,8 +192,8 @@ async function onMount(event: Event): Promise<void> {
   align-items: flex-start;
   gap: 9px;
   padding: 7px 8px;
-  border-radius: 9px;
-  background: #fafaf7;
+  border-radius: 8px;
+  background: #fafaf8;
 }
 
 .device-dot {

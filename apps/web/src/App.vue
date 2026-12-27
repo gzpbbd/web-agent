@@ -282,9 +282,7 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   padding: 24px;
-  background:
-    radial-gradient(80% 70% at 50% 20%, rgba(49, 94, 231, 0.055), transparent 65%),
-    var(--paper);
+  background: var(--paper);
 }
 
 .fatal-card {
@@ -334,7 +332,7 @@ onBeforeUnmount(() => {
   margin-top: 22px;
   padding: 9px 15px;
   border-radius: 10px;
-  background: var(--accent);
+  background: var(--ink);
   color: #fff;
   font-size: 12.5px;
   font-weight: 600;
@@ -342,7 +340,7 @@ onBeforeUnmount(() => {
 }
 
 .retry-button:hover {
-  background: var(--accent-strong);
+  background: #000;
 }
 
 .toast {
@@ -356,21 +354,20 @@ onBeforeUnmount(() => {
   max-width: min(90vw, 520px);
   padding: 9px 9px 9px 14px;
   transform: translateX(-50%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 11px;
-  background: #242620;
-  box-shadow: 0 12px 32px rgba(20, 24, 18, 0.22);
-  color: #f5f5ef;
+  background: #1c1e21;
+  box-shadow: 0 14px 36px rgba(15, 18, 22, 0.24);
+  color: #f5f6f7;
   font-size: 12.5px;
   line-height: 1.5;
 }
 
 .toast.tone-error {
-  background: #7b332b;
+  background: #7f2a23;
 }
 
 .toast.tone-success {
-  background: #23483a;
+  background: #1d4d38;
 }
 
 .toast-text {
@@ -400,17 +397,17 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: rgba(21, 24, 19, 0.34);
-  backdrop-filter: blur(3px);
+  background: rgba(16, 18, 22, 0.34);
+  backdrop-filter: blur(4px);
 }
 
 .modal {
   width: min(100%, 480px);
-  padding: 18px 18px 16px;
+  padding: 20px 20px 18px;
   border: 1px solid var(--line);
   border-radius: 16px;
-  background: var(--surface);
-  box-shadow: var(--shadow-pop);
+  background: var(--paper);
+  box-shadow: 0 24px 70px rgba(15, 18, 22, 0.25);
 }
 
 .modal-head {
@@ -479,8 +476,8 @@ onBeforeUnmount(() => {
 
 .field select:focus,
 .field input:focus {
-  border-color: #a9b9e8;
-  box-shadow: 0 0 0 4px rgba(49, 94, 231, 0.08);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .field-hint {
@@ -532,16 +529,16 @@ onBeforeUnmount(() => {
 
 .btn.ghost:hover:not(:disabled) {
   border-color: var(--line-strong);
-  background: var(--bg);
+  background: #f5f5f3;
 }
 
 .btn.primary {
-  background: var(--accent);
+  background: var(--ink);
   color: #fff;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-strong);
+  background: #000;
 }
 
 .spin {
