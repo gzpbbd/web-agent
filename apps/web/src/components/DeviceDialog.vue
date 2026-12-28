@@ -650,4 +650,41 @@ function lastSeen(value: string | null): string {
   font-family: var(--font-mono);
   font-size: 9.5px;
 }
+
+.device-rename {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--faint);
+}
+
+.device-rename:hover {
+  background: rgba(20, 22, 24, 0.06);
+  color: var(--ink);
+}
+
+.device-rename-input {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.device-kind.public {
+  background: #eef3ff;
+  color: var(--accent-ink);
+}
+
+.device-public-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 </style>

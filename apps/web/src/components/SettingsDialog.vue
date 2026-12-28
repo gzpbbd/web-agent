@@ -190,7 +190,7 @@ async function fetchModels(): Promise<void> {
     modelFilter.value = "";
     discoverNote.value =
       result.source === "live"
-        ? `已从厂商获取 ${result.models.length} 个模型，点一下自动填好`
+        ? `已从厂商获取 ${result.models.length} 个模型，勾选要用的（可多选批量添加）`
         : result.models.length > 0
           ? `未能实时拉取，已列出预设模型（${result.models.length} 个）`
           : "";
