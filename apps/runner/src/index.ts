@@ -214,6 +214,12 @@ function prepareWorkspace(workspacePath: string): { uid: number; username: strin
     if (result.status !== 0) {
       console.error(`[runner] chown ${workspacePath} -> ${uid} 失败（隔离模式需要容器内 root）`);
     }
+    // 只 chown 不够：默认 mkdir 是 755，别的账号能读。目录归该账号所有且 700 才隔离得住。
+    try {
+      fs.chmodSync(workspacePath, 0o700);
+    } catch {
+      // ignore
+    }
     preparedWorkspaces.add(workspacePath);
   }
   return { uid, username };
