@@ -166,8 +166,8 @@ export const api = {
 
   listDevices: () => request<{ devices: DeviceDto[] }>("GET", "/api/devices"),
 
-  createDevice: (name: string) =>
-    request<DeviceCreatedDto>("POST", "/api/devices", { name }),
+  createDevice: (name: string, visibility: "private" | "public" = "private") =>
+    request<DeviceCreatedDto>("POST", "/api/devices", { name, visibility }),
 
   revokeDevice: (deviceId: string) =>
     request<{ device: DeviceDto }>("DELETE", `/api/devices/${encodeURIComponent(deviceId)}`),

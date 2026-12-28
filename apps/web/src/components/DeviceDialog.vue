@@ -12,9 +12,10 @@ import {
 } from "../stores/chat";
 
 const name = ref("");
+const createPublic = ref(false);
+const isAdmin = computed(() => state.user?.role === "admin");
 const editingId = ref<string | null>(null);
 const editingName = ref("");
-const editingInput = ref<HTMLInputElement | null>(null);
 const copiedKey = ref<string | null>(null);
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -49,17 +50,26 @@ const lanGatewayUrl = computed(() => setup.value?.lanGatewayUrl ?? null);
 
 /** 构建一次 Runner 镜像；用绝对路径，任意目录都能执行。 */
 function dockerBuildCommand(): string {
-  const root = setup.value?.repoRoot ?? ".";
   const image = setup.value?.runnerImage ?? "web-agent-runner";
+  const root = setup.value?.repoRoot ?? ".";
+  // 公网部署时后端在容器里（repoRoot=/app），用户机器上没有这个路径：给通用命令。
+  if (!root || root === "/app" || setup.value?.gatewayUrl?.startsWith("wss://")) {
+    return `docker build -t ${image} -f apps/runner/Dockerfile .   # 在 web-agent 源码根目录执行`;
+  }
   return `docker build -t ${image} -f ${q(`${root}/apps/runner/Dockerfile`)} ${q(root)}`;
 }
 
 /** 把一个 Linux 容器注册为设备。 */
 function dockerCommand(token: string): string {
   const image = setup.value?.runnerImage ?? "web-agent-runner";
+  const server = setup.value?.gatewayUrl ?? "ws://127.0.0.1:4200/runner";
+  // 容器里访问宿主机的网关：本机开发时 docker 用 host.docker.internal，公网部署直接用 wss 地址。
+  const inContainer = server.startsWith("ws://127.0.0.1") || server.startsWith("ws://localhost")
+    ? "ws://host.docker.internal:4200/runner"
+    : server;
   return [
     `docker run -d --name webagent-runner-${shortId.value}`,
-    `-e WEBAGENT_RUNNER_SERVER=ws://host.docker.internal:4200/runner`,
+    `-e WEBAGENT_RUNNER_SERVER=${inContainer}`,
     `-e WEBAGENT_RUNNER_TOKEN=${token}`,
     `-v webagent_runner_${shortId.value}:/data`,
     image,
@@ -78,16 +88,21 @@ async function copy(key: string, text: string): Promise<void> {
 }
 
 async function submit(): Promise<void> {
-  if (await createDevice(name.value)) name.value = "";
+  const visibility = isAdmin.value && createPublic.value ? "public" : "private";
+  if (await createDevice(name.value, visibility)) {
+    name.value = "";
+    createPublic.value = false;
+  }
 }
 
-function startRename(deviceId: string, current: string): void {
+async function startRename(deviceId: string, current: string): Promise<void> {
   editingId.value = deviceId;
   editingName.value = current;
-  void nextTick(() => {
-    editingInput.value?.focus();
-    editingInput.value?.select();
-  });
+  await nextTick();
+  // v-for 里的模板 ref 是数组，这里直接按 class 找当前的输入框（修复 focus is not a function）。
+  const input = document.querySelector<HTMLInputElement>(".device-rename-input");
+  input?.focus();
+  input?.select();
 }
 
 async function commitRename(): Promise<void> {
@@ -149,7 +164,6 @@ function lastSeen(value: string | null): string {
               <div class="device-name-line">
                 <template v-if="editingId === device.id">
                   <input
-                    ref="editingInput"
                     v-model="editingName"
                     class="device-rename-input"
                     type="text"
@@ -183,7 +197,7 @@ function lastSeen(value: string | null): string {
               </div>
             </div>
             <button
-              v-if="device.kind === 'runner'"
+              v-if="device.kind === 'runner' && device.owned"
               class="device-launch"
               type="button"
               :aria-label="`查看设备 ${device.name} 的启动命令`"
@@ -193,7 +207,7 @@ function lastSeen(value: string | null): string {
               <Terminal :size="14" />
             </button>
             <button
-              v-if="device.kind === 'runner'"
+              v-if="device.kind === 'runner' && device.owned"
               class="device-delete"
               type="button"
               :aria-label="`删除设备 ${device.name}`"
@@ -218,6 +232,10 @@ function lastSeen(value: string | null): string {
             {{ busy ? "创建中…" : "添加设备" }}
           </button>
         </form>
+        <label v-if="isAdmin" class="device-public-toggle">
+          <input v-model="createPublic" type="checkbox" />
+          <span>公开设备（所有用户都能用它干活，各自在 <code>&lt;工作区&gt;/&lt;用户名&gt;</code> 子目录里；仅管理员可建）</span>
+        </label>
         <p v-if="state.deviceError" class="modal-error" role="alert">{{ state.deviceError }}</p>
 
         <section v-if="state.pendingDevice" class="runner-setup">

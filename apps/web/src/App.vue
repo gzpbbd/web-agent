@@ -50,7 +50,11 @@ async function loadDirectory(dirPath?: string): Promise<void> {
   try {
     browse.value = await api.listDeviceDirectories(workspaceDeviceId.value, dirPath);
   } catch (error) {
-    browseError.value = error instanceof Error ? error.message : String(error);
+    // v10：失败时不能静默——把原因写进对话框的错误提示（比如设备离线 / 不支持目录浏览）。
+    const message = error instanceof Error ? error.message : String(error);
+    browse.value = null;
+    browseError.value = message;
+    state.workspaceError = `读取设备目录失败：${message}`;
   } finally {
     browseLoading.value = false;
   }
@@ -335,7 +339,13 @@ onBeforeUnmount(() => {
                   spellcheck="false"
                   aria-label="工作区路径"
                 />
-                <button class="btn ghost browse-btn" type="button" :disabled="browseLoading" @click="openBrowser">
+                <button
+                  class="btn ghost browse-btn"
+                  type="button"
+                  :disabled="browseLoading || (remoteDevice ? !remoteDevice.online : false)"
+                  :title="remoteDevice && !remoteDevice.online ? '设备离线：等 Runner 上线后才能浏览目录' : '在设备上选择文件夹'"
+                  @click="openBrowser"
+                >
                   {{ browseLoading ? "读取中…" : "浏览…" }}
                 </button>
               </div>

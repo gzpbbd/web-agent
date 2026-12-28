@@ -271,13 +271,13 @@ function pollDeviceOnline(deviceId: string, deviceName: string): void {
   }, 2000);
 }
 
-export async function createDevice(nameInput: string): Promise<boolean> {
+export async function createDevice(nameInput: string, visibility: "private" | "public" = "private"): Promise<boolean> {
   const name = nameInput.trim();
   if (!name || state.deviceBusy) return false;
   state.deviceBusy = true;
   state.deviceError = null;
   try {
-    const created = await api.createDevice(name);
+    const created = await api.createDevice(name, visibility);
     state.devices.push(created.device);
     state.pendingDevice = created;
     pollDeviceOnline(created.device.id, created.device.name);
@@ -332,6 +332,8 @@ export async function showDeviceSetup(deviceId: string): Promise<void> {
 export async function revokeDevice(deviceId: string): Promise<void> {
   const device = deviceById(deviceId);
   if (!device || device.kind === "local") return;
+  // v10：删除设备 = 吊销凭证，不可撤销，先确认（与会话 / 模型删除一致）。
+  if (!window.confirm(`确定删除设备「${device.name}」？该设备的 Runner 凭证会被立即吊销，需要重新添加设备并重跑启动命令。`)) return;
   try {
     await api.revokeDevice(deviceId);
     state.devices = state.devices.filter((item) => item.id !== deviceId);

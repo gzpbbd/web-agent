@@ -43,6 +43,21 @@ const canChat = computed(
   () => state.engineOnline && Boolean(selectedWorkspace.value) && Boolean(selectedModel.value),
 );
 
+/** v10：附件目前只会写进「本机设备」的工作区；用私有/公开 runner 时先禁用并说明原因。 */
+const canAttach = computed(() => {
+  const workspaceId = currentConversation.value?.workspaceId ?? state.selectedWorkspaceId;
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  const device = workspace ? state.devices.find((item) => item.id === workspace.deviceId) : null;
+  return device?.kind === "local";
+});
+const attachTitle = computed(() =>
+  canAttach.value
+    ? state.currentId
+      ? "上传文件（随下一条消息发送给 Agent）"
+      : "上传文件（会先创建会话）"
+    : "暂不支持远程设备：附件只会写进本机设备的工作区，请改用本机工作区",
+);
+
 const placeholder = computed(() => {
   if (!state.serviceReachable) return "管理端不可达，正在等待服务…";
   if (!state.engineOnline) return "Harness 引擎离线，暂时无法发送消息";
@@ -309,9 +324,9 @@ defineExpose({ focusInput });
             <button
               class="attach-button"
               type="button"
-              :title="state.currentId ? '上传文件（随下一条消息发送给 Agent）' : '上传文件（会先创建会话）'"
+              :title="attachTitle"
               aria-label="上传文件"
-              :disabled="!canChat || isBusy || state.uploading"
+              :disabled="!canChat || isBusy || state.uploading || !canAttach"
               @click="pickFiles"
             >
               <LoaderCircle v-if="state.uploading" :size="13" class="spin" />
@@ -742,19 +757,12 @@ defineExpose({ focusInput });
     margin-top: 6px;
   }
 
+  /* v10：不横向滚动（overflow 会把向上弹出的下拉菜单裁掉）；放不下时自动换行，权限也始终可见。 */
   .composer-tools {
-    gap: 4px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 4px;
     padding: 2px 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    /* 右侧渐隐：提示 chips 还能继续横滑（权限排在模型后面）。 */
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
-  }
-
-  .composer-tools::-webkit-scrollbar {
-    display: none;
   }
 
   /* 手机上一行放不下 4 个 chip：视觉顺序 附件 → 工作区 → 模型 → 权限（最不常改的权限横滑才看到）。 */
