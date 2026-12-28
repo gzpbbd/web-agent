@@ -39,6 +39,7 @@ export interface UserAuthRecord extends UserDto {
 interface ModelRow {
   id: string;
   user_id: string;
+  provider: string;
   name: string;
   base_url: string;
   api_key: string;
@@ -92,6 +93,7 @@ function toUserDto(row: UserRow): UserDto {
 function toModelDto(row: ModelRow): ModelDto {
   return {
     id: row.id,
+    provider: row.provider ?? "custom",
     name: row.name,
     baseUrl: row.base_url,
     model: row.model,
@@ -527,6 +529,7 @@ export class AdminStore {
   async upsertUserModel(input: {
     id: string;
     userId: string;
+    provider?: string;
     name: string;
     baseUrl: string;
     apiKey: string;
@@ -534,10 +537,11 @@ export class AdminStore {
     contextWindow: number;
   }): Promise<void> {
     await this.pool.query(
-      `INSERT INTO admin_models (id, user_id, name, base_url, api_key, model, context_window)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO admin_models (id, user_id, provider, name, base_url, api_key, model, context_window)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (id) DO UPDATE
-       SET name = EXCLUDED.name,
+       SET provider = EXCLUDED.provider,
+           name = EXCLUDED.name,
            base_url = EXCLUDED.base_url,
            api_key = EXCLUDED.api_key,
            model = EXCLUDED.model,
@@ -546,6 +550,7 @@ export class AdminStore {
       [
         input.id,
         input.userId,
+        input.provider ?? "custom",
         input.name,
         input.baseUrl,
         input.apiKey,
@@ -576,6 +581,7 @@ export class AdminStore {
   async createUserModel(input: {
     id: string;
     userId: string;
+    provider: string;
     name: string;
     baseUrl: string;
     apiKey: string;
@@ -583,10 +589,10 @@ export class AdminStore {
     contextWindow: number;
   }): Promise<ModelDto> {
     const result = await this.pool.query<ModelRow>(
-      `INSERT INTO admin_models (id, user_id, name, base_url, api_key, model, context_window)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO admin_models (id, user_id, provider, name, base_url, api_key, model, context_window)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
-      [input.id, input.userId, input.name, input.baseUrl, input.apiKey, input.model, input.contextWindow],
+      [input.id, input.userId, input.provider, input.name, input.baseUrl, input.apiKey, input.model, input.contextWindow],
     );
     return toModelDto(result.rows[0]!);
   }

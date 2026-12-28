@@ -86,4 +86,13 @@ v6 的「添加模型」要手填 名称 / 模型 ID / Base URL / API Key / 上�
   让用户确认“配的是哪一把”。
 - **为什么编辑时留空不改 key？** 回显完整 key 会把明文发给前端；不填就是不修改，换 key 才填。
 - **为什么被引用的模型不让删？** 会话的每一轮都要按 `model_id` 找配置发请求，删了历史会话就无法继续；
-  先换模型或删会话，错误信息里直接告诉用户有几个会话在用。
+  先换模型或删会话，错误信息里直接告诉用户有几个会话在用。
+
+## v10：按厂商归组 + 批量添加 + 每个模型各自的上下文窗口
+
+- `admin_models` 新增 `provider` 列（迁移 `010_model_provider.sql`，老数据按 `base_url` 回填到 deepseek / bigmodel / bigmodel-coding / … 其余归 `custom`）。
+  设置页「模型」按厂商分组展示：每组标题是厂商名 + 模型数 + Base URL，下面列出该厂商的模型。
+- 「添加模型」拉取到模型列表后可以**多选**（全选 / 清空 / 筛选），一次把同一厂商的一批模型都加进来（前端循环 `POST /api/models`，每个都带 `providerId`）。
+- 上下文窗口不再统一一个值：`discover` 返回的 `contextWindow` 优先用厂商 `/models` 返回的（DeepSeek 有 `context_window`），
+  没有就查 `config/model-providers.json` 的 `modelContextWindows`（按模型 id），再退回该厂商的 `defaultContextWindow`。
+  例如 BigModel 的 glm-4.5 是 128K、glm-4.6/4.7/5.x 用 200K、GLM Coding Plan 的 glm-5.4/5.2 是 1M。

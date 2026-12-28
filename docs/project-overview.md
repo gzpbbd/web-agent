@@ -54,6 +54,7 @@ Vue 3 前端（5173）
 | v7 | 可组合的 harness 能力：项目指令（AGENTS.md / CLAUDE.md，兼容 codex / dsh / claude-code）、技能（SKILL.md + `skill` 工具）、MCP 客户端（官方 SDK）、绑定会话的定时任务（cron 调度器 + 工具 + API + 面板）；`ask_user` 提问卡（独立提问表 + 输入区卡片） |
 | v8 | 移动端与 PWA：手机 / PC 同一套响应式界面（抽屉侧栏、输入区胶囊 chip 一行 + 固定发送、计划条挂在输入区上方、消息底部换行、轨迹 tab 横滑、设置底部卡片）、安全区 + `100dvh` + 软键盘适配、manifest + 手写 Service Worker（离线 App 外壳、不缓存 `/api`）、安装到主屏幕、局域网手机访问；添加模型改为「先选厂商 → 填 Key → 拉取模型列表」 |
 | v9 | 公网部署与安全加固：Docker Compose 生产编排 + nginx/caddy 反代 + 证书；生产硬校验（禁 header 鉴权 / 强制 Secure Cookie / 随机内部密钥 / 不 seed 演示账号 / 关本机设备与 MCP）；落库限流 + 安全审计事件 + 日志；SSRF 收口；公开 / 私有 runner（公开 runner 按账号 uid 隔离 + 资源限额，runner 多账号连接） |
+| v10 | 交互打磨：模型按厂商归组 + 拉取列表多选批量添加 + 每个模型各自的上下文窗口；设备可改名；创建工作区支持设备目录选择器（runner 侧 list_directory，仅私有设备） |
 
 ## 关键设计决策
 

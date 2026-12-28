@@ -9,6 +9,7 @@ import type {
   ConversationDto,
   CreateModelInput,
   DeviceCreatedDto,
+  DeviceDirectoryDto,
   DeviceDto,
   DeviceTokenDto,
   DiscoverModelsInput,
@@ -170,6 +171,15 @@ export const api = {
 
   revokeDevice: (deviceId: string) =>
     request<{ device: DeviceDto }>("DELETE", `/api/devices/${encodeURIComponent(deviceId)}`),
+
+  renameDevice: (deviceId: string, name: string) =>
+    request<{ device: DeviceDto }>("PATCH", `/api/devices/${encodeURIComponent(deviceId)}`, { name }),
+
+  listDeviceDirectories: (deviceId: string, dirPath?: string) =>
+    request<DeviceDirectoryDto>(
+      "GET",
+      `/api/devices/${encodeURIComponent(deviceId)}/directories${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ""}`,
+    ),
 
   deviceToken: (deviceId: string) =>
     request<DeviceTokenDto>("POST", `/api/devices/${encodeURIComponent(deviceId)}/token`),

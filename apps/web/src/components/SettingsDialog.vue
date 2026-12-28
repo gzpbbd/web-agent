@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import { Download, KeyRound, LoaderCircle, Pencil, Plus, Trash2, UserRound, X } from "lucide-vue-next";
+import { Check, Download, KeyRound, LoaderCircle, Pencil, Plus, Trash2, UserRound, X } from "lucide-vue-next";
 import type { DiscoveredModelDto, ModelDto, ModelProviderPresetDto } from "@web-agent/contracts";
 import { api } from "../api/client";
 import { compactTokens, describeModelChoice, filterDiscoveredModels } from "../lib/models";
@@ -74,6 +74,47 @@ const modelFilter = ref("");
 const discoverNote = ref("");
 const discoverError = ref("");
 const filteredModels = computed(() => filterDiscoveredModels(discovered.value, modelFilter.value));
+/** v10：拉取到的模型可多选，一次把同厂商的一批模型都加进来。 */
+const selectedIds = ref<string[]>([]);
+
+function toggleSelect(id: string): void {
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((item) => item !== id)
+    : [...selectedIds.value, id];
+}
+
+function selectAllFiltered(): void {
+  const merged = new Set([...selectedIds.value, ...filteredModels.value.map((model) => model.id)]);
+  selectedIds.value = [...merged];
+}
+
+function clearSelection(): void {
+  selectedIds.value = [];
+}
+
+/** 现有模型按厂商归组（厂商顺序按预设列表；没有对应预设的显示在最后）。 */
+const modelGroups = computed(() => {
+  const order = providers.value.map((preset) => preset.id);
+  const groups = new Map<string, { id: string; name: string; baseUrl: string; models: ModelDto[] }>();
+  for (const model of models.value) {
+    const pid = model.provider || "custom";
+    if (!groups.has(pid)) {
+      const preset = providers.value.find((item) => item.id === pid);
+      groups.set(pid, {
+        id: pid,
+        name: preset?.name ?? (pid === "custom" ? "自定义（OpenAI 兼容）" : pid),
+        baseUrl: preset?.baseUrl ?? model.baseUrl,
+        models: [],
+      });
+    }
+    groups.get(pid)!.models.push(model);
+  }
+  return [...groups.values()].sort((a, b) => {
+    const ai = order.indexOf(a.id);
+    const bi = order.indexOf(b.id);
+    return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+  });
+});
 
 async function loadProviders(): Promise<void> {
   if (providers.value.length > 0) return;
@@ -89,6 +130,7 @@ function resetDiscovery(): void {
   modelFilter.value = "";
   discoverNote.value = "";
   discoverError.value = "";
+  selectedIds.value = [];
 }
 
 function startCreate(): void {
@@ -160,12 +202,41 @@ async function fetchModels(): Promise<void> {
   }
 }
 
-function pickModel(model: DiscoveredModelDto): void {
-  const choice = describeModelChoice(model, provider.value);
-  form.model = model.id;
-  form.name = choice.name;
-  form.contextWindow = choice.contextWindow;
+/** v10：把勾选的模型一次性加进来（每个模型用各自的上下文窗口）。 */
+async function addSelectedModels(): Promise<void> {
+  if (!provider.value || modelBusy.value || selectedIds.value.length === 0) return;
   modelError.value = "";
+  modelBusy.value = true;
+  let added = 0;
+  const failures: string[] = [];
+  try {
+    for (const id of selectedIds.value) {
+      const model = discovered.value.find((item) => item.id === id);
+      if (!model) continue;
+      const choice = describeModelChoice(model, provider.value);
+      try {
+        await api.createModel({
+          providerId: provider.value.id,
+          name: choice.name,
+          baseUrl: form.baseUrl.trim(),
+          model: model.id,
+          apiKey: form.apiKey.trim(),
+          contextWindow: choice.contextWindow,
+        });
+        added += 1;
+      } catch (error) {
+        failures.push(`${model.id}：${messageOf(error)}`);
+      }
+    }
+    await refreshModels();
+    if (added > 0) {
+      notify(`已添加 ${added} 个模型`, "success");
+      editing.value = null;
+    }
+    if (failures.length > 0) modelError.value = `部分模型添加失败：${failures.join("；")}`;
+  } finally {
+    modelBusy.value = false;
+  }
 }
 
 function startEdit(model: ModelDto): void {
@@ -206,7 +277,11 @@ async function saveModel(): Promise<void> {
       contextWindow: Number(form.contextWindow) || 128000,
     };
     if (creating) {
-      await api.createModel({ ...payload, apiKey: form.apiKey.trim() });
+      await api.createModel({
+        ...payload,
+        ...(provider.value ? { providerId: provider.value.id } : {}),
+        apiKey: form.apiKey.trim(),
+      });
       notify("模型已添加", "success");
     } else if (editing.value && editing.value !== "new") {
       await api.updateModel(editing.value.id, {
@@ -247,6 +322,7 @@ watch(
     provider.value = null;
     modelError.value = "";
     resetDiscovery();
+    void loadProviders();
     void refreshModels();
   },
 );
@@ -327,26 +403,37 @@ watch(
               <button class="btn ghost" type="button" @click="startCreate"><Plus :size="14" /> 添加模型</button>
             </div>
 
-            <ul class="model-list">
-              <li v-for="model in models" :key="model.id" class="model-row">
-                <div class="model-main">
-                  <span class="model-name">{{ model.name }}</span>
-                  <span class="model-sub">
-                    {{ model.model }} · {{ model.baseUrl }} · {{ model.contextWindow.toLocaleString("en-US") }} ctx
-                  </span>
-                </div>
-                <span class="model-key" :title="'API Key（打码显示）'">{{ model.apiKeyHint ?? "无 key" }}</span>
-                <button class="icon-btn" type="button" :aria-label="`编辑模型 ${model.name}`" title="编辑" @click="startEdit(model)">
-                  <Pencil :size="14" />
-                </button>
-                <button class="icon-btn danger" type="button" :aria-label="`删除模型 ${model.name}`" title="删除" @click="removeModel(model)">
-                  <Trash2 :size="14" />
-                </button>
-              </li>
-              <li v-if="models.length === 0" class="model-empty">还没有模型配置，点右上角「添加模型」。</li>
-            </ul>
+            <div v-if="editing === null" class="model-groups">
+              <section v-for="group in modelGroups" :key="group.id" class="model-group">
+                <header class="model-group-head">
+                  <div class="model-group-title">
+                    <span class="model-group-name">{{ group.name }}</span>
+                    <span class="model-group-count">{{ group.models.length }} 个模型</span>
+                  </div>
+                  <span class="model-group-url" :title="group.baseUrl">{{ group.baseUrl }}</span>
+                </header>
+                <ul class="model-list">
+                  <li v-for="model in group.models" :key="model.id" class="model-row">
+                    <div class="model-main">
+                      <span class="model-name">{{ model.name }}</span>
+                      <span class="model-sub">
+                        {{ model.model }} · {{ model.contextWindow.toLocaleString("en-US") }} ctx
+                      </span>
+                    </div>
+                    <span class="model-key" :title="'API Key（打码显示）'">{{ model.apiKeyHint ?? "无 key" }}</span>
+                    <button class="icon-btn" type="button" :aria-label="`编辑模型 ${model.name}`" title="编辑" @click="startEdit(model)">
+                      <Pencil :size="14" />
+                    </button>
+                    <button class="icon-btn danger" type="button" :aria-label="`删除模型 ${model.name}`" title="删除" @click="removeModel(model)">
+                      <Trash2 :size="14" />
+                    </button>
+                  </li>
+                </ul>
+              </section>
+              <p v-if="models.length === 0" class="model-empty">还没有模型配置，点右上角「添加模型」。</p>
+            </div>
 
-            <form v-if="editing !== null" class="model-form card" @submit.prevent="saveModel">
+            <form v-else class="model-form card" @submit.prevent="saveModel">
               <!-- 第 1 步：选厂商 -->
               <template v-if="editing === 'new' && !provider">
                 <h4>添加模型 · 选择厂商</h4>
@@ -372,7 +459,7 @@ watch(
                 </div>
               </template>
 
-              <!-- 第 2 步：填 key → 拉模型 → 保存 -->
+              <!-- 第 2 步：填 key → 拉列表（可多选批量添加）→ 或手填单条 -->
               <template v-else>
                 <div class="model-form-head">
                   <h4>{{ editing === "new" ? `添加模型 · ${provider?.name ?? ""}` : `编辑模型 · ${(editing as ModelDto).name}` }}</h4>
@@ -415,7 +502,8 @@ watch(
                 </div>
                 <p v-if="discoverError" class="pane-error" role="alert">{{ discoverError }}</p>
 
-                <div v-if="editing === 'new' && discovered.length" class="model-picks">
+                <!-- 拉到了模型列表：勾选一批，一次添加（每个模型用各自的上下文窗口） -->
+                <template v-if="editing === 'new' && discovered.length">
                   <input
                     v-if="discovered.length > 6"
                     v-model="modelFilter"
@@ -424,50 +512,76 @@ watch(
                     placeholder="筛选模型（如 glm-4 / deepseek）…"
                     aria-label="筛选模型"
                   />
-                  <div class="model-pick-list" role="listbox" aria-label="可用模型">
+                  <div class="pick-toolbar">
+                    <span class="discover-note">已选 {{ selectedIds.length }} / {{ discovered.length }}</span>
+                    <span class="toolbar-spacer"></span>
+                    <button class="link-button" type="button" @click="selectAllFiltered">全选</button>
+                    <button v-if="selectedIds.length" class="link-button" type="button" @click="clearSelection">清空</button>
+                  </div>
+                  <div class="model-pick-list" role="group" aria-label="可用模型">
                     <button
                       v-for="model in filteredModels"
                       :key="model.id"
                       class="model-pick"
-                      :class="{ picked: form.model === model.id }"
+                      :class="{ picked: selectedIds.includes(model.id) }"
                       type="button"
-                      role="option"
-                      :aria-selected="form.model === model.id"
-                      @click="pickModel(model)"
+                      role="checkbox"
+                      :aria-checked="selectedIds.includes(model.id)"
+                      @click="toggleSelect(model.id)"
                     >
+                      <span class="model-pick-check" aria-hidden="true">
+                        <Check v-if="selectedIds.includes(model.id)" :size="12" :stroke-width="3" />
+                      </span>
                       <span class="model-pick-id">{{ model.id }}</span>
                       <span v-if="model.name" class="model-pick-name">{{ model.name }}</span>
                       <span v-if="model.contextWindow" class="model-pick-ctx">{{ compactTokens(model.contextWindow) }}</span>
                     </button>
                     <p v-if="filteredModels.length === 0" class="model-pick-empty">没有匹配「{{ modelFilter }}」的模型</p>
                   </div>
-                </div>
 
-                <label class="field">
-                  <span>模型 ID</span>
-                  <input v-model="form.model" type="text" placeholder="点上面的模型，或手动填写（如 deepseek-chat）" />
-                </label>
-                <label class="field">
-                  <span>显示名称</span>
-                  <input v-model="form.name" type="text" placeholder="例如 DeepSeek-V4.1-Flash" />
-                </label>
-                <label class="field">
-                  <span>Base URL（OpenAI 兼容）</span>
-                  <input v-model="form.baseUrl" type="text" placeholder="https://api.deepseek.com" />
-                </label>
-                <label class="field">
-                  <span>上下文窗口（tokens）</span>
-                  <input v-model.number="form.contextWindow" type="number" min="1000" step="1" />
-                </label>
+                  <p v-if="modelError" class="pane-error" role="alert">{{ modelError }}</p>
+                  <div class="form-actions">
+                    <button class="btn ghost" type="button" :disabled="modelBusy" @click="cancelEdit">取消</button>
+                    <button
+                      class="btn primary"
+                      type="button"
+                      :disabled="modelBusy || selectedIds.length === 0"
+                      @click="addSelectedModels"
+                    >
+                      <LoaderCircle v-if="modelBusy" :size="13" class="spin" />
+                      <span>{{ selectedIds.length ? `添加 ${selectedIds.length} 个模型` : "添加模型" }}</span>
+                    </button>
+                  </div>
+                </template>
 
-                <p v-if="modelError" class="pane-error" role="alert">{{ modelError }}</p>
-                <div class="form-actions">
-                  <button class="btn ghost" type="button" :disabled="modelBusy" @click="cancelEdit">取消</button>
-                  <button class="btn primary" type="submit" :disabled="modelBusy">
-                    <LoaderCircle v-if="modelBusy" :size="13" class="spin" />
-                    <span>保存</span>
-                  </button>
-                </div>
+                <!-- 还没拉到列表（或拉取失败）：手动填一条 -->
+                <template v-else>
+                  <label class="field">
+                    <span>模型 ID</span>
+                    <input v-model="form.model" type="text" placeholder="例如 deepseek-chat / glm-5.4（或上面拉取模型列表）" />
+                  </label>
+                  <label class="field">
+                    <span>显示名称</span>
+                    <input v-model="form.name" type="text" placeholder="例如 DeepSeek-V4.1-Flash" />
+                  </label>
+                  <label class="field">
+                    <span>Base URL（OpenAI 兼容）</span>
+                    <input v-model="form.baseUrl" type="text" placeholder="https://api.deepseek.com" />
+                  </label>
+                  <label class="field">
+                    <span>上下文窗口（tokens）</span>
+                    <input v-model.number="form.contextWindow" type="number" min="1000" step="1" />
+                  </label>
+
+                  <p v-if="modelError" class="pane-error" role="alert">{{ modelError }}</p>
+                  <div class="form-actions">
+                    <button class="btn ghost" type="button" :disabled="modelBusy" @click="cancelEdit">取消</button>
+                    <button class="btn primary" type="submit" :disabled="modelBusy">
+                      <LoaderCircle v-if="modelBusy" :size="13" class="spin" />
+                      <span>保存</span>
+                    </button>
+                  </div>
+                </template>
               </template>
             </form>
           </section>
@@ -988,6 +1102,86 @@ watch(
   margin: 6px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.model-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.model-group {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbfbf9;
+  overflow: hidden;
+}
+
+.model-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  background: #f4f4f1;
+}
+
+.model-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-group-name {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.model-group-count {
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.model-group-url {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-group .model-list {
+  margin: 0;
+  padding: 6px;
+}
+
+.pick-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.model-pick-check {
+  flex: 0 0 16px;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 4px;
+  color: #fff;
+}
+
+.model-pick.picked .model-pick-check {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 @media (max-width: 700px) {

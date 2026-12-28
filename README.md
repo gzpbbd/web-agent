@@ -93,6 +93,13 @@
 - **安全加固**（[docs/security.md](docs/security.md)）：生产环境硬性校验（禁 header 鉴权、强制 Secure Cookie、内部 token / 设备密钥不得用默认值、不 seed 演示账号、`LOCAL_DEVICE_ENABLED=false`、`MCP_ENABLED=false`）；管理员引导账号；落库限流（登录 IP/账号、发码、注册、全站 API）+ `admin_rate_limits`；SSRF 收口（模型 baseUrl / discover 只允许公网 https）；安全响应头 + CSP；`admin_security_events` 审计 + pino 日志 + nginx 日志。
 - **公开 / 私有 runner**：设备分 private / public（仅管理员可建公开设备）；公开 runner 上每个账号用 `<工作区根>/<用户名>` 子目录，容器内按账号 Linux uid 隔离执行（`run_shell` 以该 uid 运行），compose 限额 cpus/memory/pids；用户可注册自己的私有 runner，一个 runner 进程支持多账号连接（`--token` 重复 / `--config runner.json`）。
 
+## v10 实现了什么
+
+- **模型按厂商归组**：`admin_models.provider`（迁移 `010`），设置页「模型」按厂商分组（名称 / 模型数 / Base URL）。
+- **批量添加模型**：拉取厂商模型列表后多选（筛选 / 全选 / 清空）一次加入；上下文窗口按模型取值（厂商返回的 `context_window` → `config/model-providers.json` 的 `modelContextWindows` → 厂商默认值）。
+- **设备改名**：设备列表行内重命名（`PATCH /api/devices/:id`，仅设备所有者可改）。
+- **创建工作区的目录选择器**：点「浏览…」遍历设备上的文件夹（`GET /api/devices/:id/directories` → 引擎 → runner 的 `list_directory`，仅私有设备 / 本机设备），不用手输路径；公开设备仍自动分配 `<根>/<用户名>`。
+
 ### v1 明确不在范围内
 
 设备接入端（已从当前版本移除）、做梦机制、插件 / hooks（MCP、Skill 已在 v7 补齐）、OAuth 第三方登录、多引擎实例压测、生产部署。

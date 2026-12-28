@@ -190,3 +190,7 @@
         8. runner：--token 可重复 / --config runner.json 多账号连接；--isolate-users 公开 runner 按账号 uid 隔离。
     验证：scripts/security-check.py（未登录 401 矩阵、header 鉴权关闭、跨用户 404、SSRF 拒绝、限流 429、安全头 / Secure Cookie、公开 runner 子目录与 uid 隔离）；
         公网 https://agent.bemessage.cn 实测（注册/登录、私有 runner、公开 runner、双引擎并发）。
+
+
+第十版：
+    测试公网部署的这个服务，参考dsh、codex，优化前端效果、用户交互性、修复不合理的地方。

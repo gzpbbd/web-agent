@@ -5,6 +5,7 @@ import type {
   CreateThreadInput,
   ConversationTraceDto,
   DeviceCreatedDto,
+  DeviceDirectoryDto,
   DeviceDto,
   ForkThreadDto,
   MountDeviceInput,
@@ -99,6 +100,22 @@ export class EngineClient {
       method: "POST",
       body: JSON.stringify({ userId, name, visibility }),
     });
+  }
+
+  async renameDevice(userId: string, deviceId: string, name: string): Promise<DeviceDto> {
+    const data = await this.json<{ device: DeviceDto }>(
+      `/v1/devices/${encodeURIComponent(deviceId)}?userId=${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify({ name }) },
+    );
+    return data.device;
+  }
+
+  async listDeviceDirectories(userId: string, deviceId: string, dirPath?: string): Promise<DeviceDirectoryDto> {
+    const query = new URLSearchParams({ userId });
+    if (dirPath) query.set("path", dirPath);
+    return this.json<DeviceDirectoryDto>(
+      `/v1/devices/${encodeURIComponent(deviceId)}/directories?${query.toString()}`,
+    );
   }
 
   async issueDeviceToken(userId: string, deviceId: string): Promise<string> {

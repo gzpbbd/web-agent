@@ -750,6 +750,17 @@ export class EngineStore {
     return result.rows[0] ? toDeviceRecord(result.rows[0]) : null;
   }
 
+  /** v10: rename an owned runner device. */
+  async renameDevice(id: string, userId: string, name: string): Promise<DeviceRecord | null> {
+    const result = await this.pool.query<DeviceRow>(
+      `UPDATE engine_devices SET name = $3
+       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+       RETURNING *`,
+      [id, userId, name],
+    );
+    return result.rows[0] ? toDeviceRecord(result.rows[0]) : null;
+  }
+
   /** Revoking the built-in local device is not allowed. */
   async revokeDevice(id: string, userId: string): Promise<DeviceRecord | null> {
     const result = await this.pool.query<DeviceRow>(

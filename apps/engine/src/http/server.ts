@@ -7,6 +7,8 @@ import {
   createRunSchema,
   createThreadSchema,
   createDeviceSchema,
+  renameDeviceSchema,
+  type DeviceDirectoryDto,
   forkConversationSchema,
   mountDeviceSchema,
   modelConfigSchema,
@@ -145,6 +147,27 @@ export async function buildEngineServer(deps: EngineHttpDeps): Promise<FastifyIn
     const token = await threadService.issueDeviceToken(userId, deviceId);
     if (!token) throw new HttpError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
     return { token };
+  });
+
+  app.patch("/v1/devices/:deviceId", async (request) => {
+    const { deviceId } = request.params as { deviceId: string };
+    const { userId } = parseInput(userIdQuerySchema, request.query);
+    const parsed = parseInput(renameDeviceSchema, request.body);
+    const device = await threadService.renameDevice(userId, deviceId, parsed.name);
+    if (!device) throw new HttpError(404, "DEVICE_NOT_FOUND", "设备不存在或无权访问");
+    return { device };
+  });
+
+  app.get("/v1/devices/:deviceId/directories", async (request): Promise<DeviceDirectoryDto> => {
+    const { deviceId } = request.params as { deviceId: string };
+    const { userId } = parseInput(userIdQuerySchema, request.query);
+    const query = request.query as Record<string, string | string[] | undefined>;
+    const pathValue = typeof query.path === "string" ? query.path : undefined;
+    const directory = await threadService.listDeviceDirectory(userId, deviceId, pathValue);
+    if (!directory) {
+      throw new HttpError(404, "DEVICE_DIRECTORY_UNAVAILABLE", "设备不存在、无权访问或该设备不支持目录浏览");
+    }
+    return directory;
   });
 
   app.delete("/v1/devices/:deviceId", async (request) => {

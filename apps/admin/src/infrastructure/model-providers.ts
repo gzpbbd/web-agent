@@ -26,6 +26,8 @@ const presetSchema = z.object({
   hint: z.string().trim().max(200).default(""),
   keyUrl: z.string().url().optional(),
   defaultContextWindow: z.coerce.number().int().min(1000).max(20_000_000).default(128_000),
+  /** 按模型 id 的上下文窗口（厂商 /models 不返回时用；v10）。 */
+  modelContextWindows: z.record(z.coerce.number().int().min(1000).max(20_000_000)).optional(),
   models: z
     .array(
       z.object({
@@ -51,6 +53,7 @@ export function listModelProviders(): ModelProviderPresetDto[] {
     hint: provider.hint,
     ...(provider.keyUrl ? { keyUrl: provider.keyUrl } : {}),
     defaultContextWindow: provider.defaultContextWindow,
+    ...(provider.modelContextWindows ? { modelContextWindows: provider.modelContextWindows } : {}),
     ...(provider.models && provider.models.length > 0 ? { models: provider.models } : {}),
   }));
   return cachedPresets;
@@ -130,7 +133,10 @@ export async function discoverProviderModels(input: DiscoverModelsInput): Promis
     : undefined;
   const fallback: DiscoveredModelDto[] = (preset?.models ?? []).map((model) => ({
     id: model.id,
-    ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+    contextWindow:
+      model.contextWindow ??
+      preset?.modelContextWindows?.[model.id] ??
+      preset?.defaultContextWindow,
   }));
   const fallbackResult = (error: string): DiscoverModelsResultDto => ({
     models: fallback,
@@ -162,6 +168,13 @@ export async function discoverProviderModels(input: DiscoverModelsInput): Promis
     }
     const models = extractModels(payload);
     if (models.length === 0) return fallbackResult("接口没有返回模型列表，请手动填写模型 ID");
+    // v10：厂商没返回 context_window 时，按 厂商表 → 厂商默认值 补上（不同模型用各自的值）。
+    for (const model of models) {
+      if (!model.contextWindow) {
+        const known = preset?.modelContextWindows?.[model.id] ?? preset?.defaultContextWindow;
+        if (known) model.contextWindow = known;
+      }
+    }
     return { models, source: "live" };
   } catch (error) {
     const aborted = error instanceof Error && error.name === "AbortError";

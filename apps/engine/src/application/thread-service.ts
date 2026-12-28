@@ -3,6 +3,7 @@ import type {
   AddAttachmentInput,
   AttachmentDto,
   DeviceCreatedDto,
+  DeviceDirectoryDto,
   DeviceDto,
   EngineModelConfig,
   ForkThreadDto,
@@ -185,6 +186,61 @@ export class ThreadService {
   async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto | null> {
     const device = await this.store.revokeDevice(deviceId, userId);
     return device ? this.toDeviceDto(device) : null;
+  }
+
+  /** v10: rename an owned device (public devices belong to the admin who registered them). */
+  async renameDevice(userId: string, deviceId: string, name: string): Promise<DeviceDto | null> {
+    const device = await this.store.renameDevice(deviceId, userId, name);
+    return device ? this.toDeviceDto(device, userId, true) : null;
+  }
+
+  /**
+   * v10: 目录浏览（创建工作区时的「选择文件夹」）。
+   * 只允许用户自己的私有设备：本机设备直接读目录；runner 设备通过设备总线调 runner 的
+   * `list_directory`（只存在于 runner，未注册给模型，模型调不到）。
+   */
+  async listDeviceDirectory(
+    userId: string,
+    deviceId: string,
+    requestedPath?: string,
+  ): Promise<DeviceDirectoryDto | null> {
+    const device = await this.store.getDevice(deviceId);
+    if (!device || device.userId !== userId || device.visibility === "public") return null;
+    const fs = await import("node:fs/promises");
+    const nodePath = await import("node:path");
+    const os = await import("node:os");
+    if (device.kind === "local") {
+      const home = os.homedir();
+      const start = requestedPath?.trim() ? nodePath.resolve(requestedPath) : home;
+      try {
+        const entries = await fs.readdir(start, { withFileTypes: true });
+        const directories = entries
+          .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+          .map((entry) => entry.name)
+          .sort((a, b) => a.localeCompare(b));
+        const parent = nodePath.dirname(start) === start ? null : nodePath.dirname(start);
+        return { path: start, parent, home, directories };
+      } catch {
+        return null;
+      }
+    }
+    try {
+      const result = await this.devices.client.invoke(
+        {
+          deviceId,
+          tool: "list_directory",
+          args: { path: requestedPath ?? "" },
+          cwd: requestedPath ?? "/",
+          runId: "dir-picker",
+          threadId: "dir-picker",
+        },
+        AbortSignal.timeout(15_000),
+      );
+      if (!result.ok) return null;
+      return JSON.parse(result.content) as DeviceDirectoryDto;
+    } catch {
+      return null;
+    }
   }
 
   private async toThreadDeviceDto(

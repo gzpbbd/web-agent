@@ -353,6 +353,38 @@ function connect(connection: Connection): void {
       const invoke = message as unknown as RunnerInvokeMessage;
       const startedAt = performance.now();
 
+      // v10: 目录浏览（工作区文件夹选择器）。只由引擎的目录接口调用，未注册给模型。
+      if (invoke.tool === "list_directory") {
+        try {
+          const requested = typeof (invoke.args as { path?: unknown } | undefined)?.path === "string"
+            ? String((invoke.args as { path?: string }).path).trim()
+            : "";
+          const start = requested ? path.resolve(requested) : os.homedir();
+          const entries = await fs.promises.readdir(start, { withFileTypes: true });
+          const directories = entries
+            .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+            .map((entry) => entry.name)
+            .sort((a, b) => a.localeCompare(b));
+          const parent = path.dirname(start) === start ? null : path.dirname(start);
+          send(ws, {
+            type: "result",
+            requestId: invoke.requestId,
+            ok: true,
+            content: JSON.stringify({ path: start, parent, home: os.homedir(), directories }),
+            durationMs: Math.round(performance.now() - startedAt),
+          });
+        } catch (error) {
+          send(ws, {
+            type: "result",
+            requestId: invoke.requestId,
+            ok: false,
+            content: `目录读取失败: ${error instanceof Error ? error.message : String(error)}`,
+            durationMs: 0,
+          });
+        }
+        return;
+      }
+
       if (isolateUsers) {
         const controller = new AbortController();
         inflight.set(invoke.requestId, controller);

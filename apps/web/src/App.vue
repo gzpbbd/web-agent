@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { api } from "./api/client";
 import { LoaderCircle, RotateCcw, Upload, X } from "lucide-vue-next";
 import AppSidebar from "./components/AppSidebar.vue";
 import BrandMark from "./components/BrandMark.vue";
@@ -30,6 +31,52 @@ const workspacePath = ref("");
 const workspaceDeviceId = ref<string | null>(null);
 const workspaceBusy = ref(false);
 const workspacePathInput = ref<HTMLInputElement | null>(null);
+
+/* v10：工作区文件夹选择器（遍历设备上的目录，替代手输路径） */
+interface DirectoryListing {
+  path: string;
+  parent: string | null;
+  home: string;
+  directories: string[];
+}
+const browse = ref<DirectoryListing | null>(null);
+const browseLoading = ref(false);
+const browseError = ref("");
+
+async function loadDirectory(dirPath?: string): Promise<void> {
+  if (!workspaceDeviceId.value) return;
+  browseLoading.value = true;
+  browseError.value = "";
+  try {
+    browse.value = await api.listDeviceDirectories(workspaceDeviceId.value, dirPath);
+  } catch (error) {
+    browseError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    browseLoading.value = false;
+  }
+}
+
+function openBrowser(): void {
+  void loadDirectory(workspacePath.value.trim() || undefined);
+}
+
+function childPath(name: string): string {
+  const base = (browse.value?.path ?? "").replace(/[\\/]+$/, "");
+  const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+  return `${base}${sep}${name}`;
+}
+
+function chooseBrowserDir(): void {
+  if (!browse.value) return;
+  workspacePath.value = browse.value.path;
+  browse.value = null;
+  browseError.value = "";
+}
+
+function closeBrowser(): void {
+  browse.value = null;
+  browseError.value = "";
+}
 const remoteDevice = computed(() => {
   const device = state.devices.find((item) => item.id === workspaceDeviceId.value);
   return device && device.kind !== "local" ? device : null;
@@ -123,6 +170,8 @@ watch(
     if (!open) return;
     workspacePath.value = "";
     workspaceBusy.value = false;
+    browse.value = null;
+    browseError.value = "";
     workspaceDeviceId.value = localDevice.value?.id ?? state.devices[0]?.id ?? null;
     await nextTick();
     workspacePathInput.value?.focus();
@@ -273,25 +322,61 @@ onBeforeUnmount(() => {
             <p v-if="workspaceIsPublic" class="field-hint">
               公开设备：会自动使用该设备上的「你的用户名」子目录作为工作区（首次使用时创建），不用填路径。
             </p>
-            <label v-else class="field">
+            <div v-else class="field">
               <span class="field-label">工作区路径</span>
-              <input
-                ref="workspacePathInput"
-                v-model="workspacePath"
-                type="text"
-                maxlength="500"
-                :placeholder="remoteDevice ? '例如：/data 或 /home/user/project' : '例如：D:\\code\\agent-project\\tmp'"
-                autocomplete="off"
-                spellcheck="false"
-              />
+              <div class="path-row">
+                <input
+                  ref="workspacePathInput"
+                  v-model="workspacePath"
+                  type="text"
+                  maxlength="500"
+                  :placeholder="remoteDevice ? '例如：/data 或 /home/user/project' : '例如：D:\\code\\agent-project\\tmp'"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="工作区路径"
+                />
+                <button class="btn ghost browse-btn" type="button" :disabled="browseLoading" @click="openBrowser">
+                  {{ browseLoading ? "读取中…" : "浏览…" }}
+                </button>
+              </div>
               <span class="field-hint">
                 {{
                   remoteDevice
-                    ? "填写该设备上的目录；路径是否存在会在设备上由 Runner 检查，离线设备要等 Runner 上线后才能执行工具。"
-                    : "路径必须已存在；Agent 的文件工具与 shell 会在这个目录中运行。"
+                    ? "填写该设备上的目录，或点「浏览…」在设备上选文件夹；离线设备要等 Runner 上线后才能执行工具。"
+                    : "路径必须已存在，或点「浏览…」选文件夹；Agent 的文件工具与 shell 会在这个目录中运行。"
                 }}
               </span>
-            </label>
+            </div>
+            <div v-if="browse" class="dir-browser" role="group" aria-label="选择文件夹">
+              <div class="dir-head">
+                <strong>选择文件夹</strong>
+                <button class="dir-close" type="button" aria-label="关闭文件夹选择" @click="closeBrowser">
+                  <X :size="14" />
+                </button>
+              </div>
+              <div class="dir-path" :title="browse.path">{{ browse.path }}</div>
+              <div class="dir-list">
+                <button v-if="browse.parent" class="dir-item up" type="button" @click="loadDirectory(browse.parent)">
+                  ⬆ 上一级
+                </button>
+                <button
+                  v-for="entry in browse.directories"
+                  :key="entry"
+                  class="dir-item"
+                  type="button"
+                  @click="loadDirectory(childPath(entry))"
+                >
+                  <Folder :size="13" :stroke-width="1.75" />
+                  {{ entry }}
+                </button>
+                <p v-if="browse.directories.length === 0" class="dir-empty">该目录下没有子文件夹</p>
+              </div>
+              <p v-if="browseError" class="modal-error" role="alert">{{ browseError }}</p>
+              <div class="modal-actions">
+                <button class="btn ghost" type="button" @click="closeBrowser">取消</button>
+                <button class="btn primary" type="button" @click="chooseBrowserDir">选择这个文件夹</button>
+              </div>
+            </div>
             <p v-if="state.workspaceError" class="modal-error" role="alert">
               {{ state.workspaceError }}
             </p>
@@ -688,6 +773,101 @@ onBeforeUnmount(() => {
   to {
     transform: rotate(360deg);
   }
+}
+
+.path-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.path-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.browse-btn {
+  flex: 0 0 auto;
+  height: 38px;
+}
+
+.dir-browser {
+  margin: 10px 0 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fafaf8;
+}
+
+.dir-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.dir-close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+
+.dir-close:hover {
+  background: rgba(20, 22, 24, 0.06);
+  color: var(--ink);
+}
+
+.dir-path {
+  margin-bottom: 8px;
+  padding: 6px 9px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.dir-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  text-align: left;
+}
+
+.dir-item:hover {
+  background: rgba(20, 22, 24, 0.055);
+}
+
+.dir-item.up {
+  color: var(--muted);
+}
+
+.dir-empty {
+  margin: 4px 2px;
+  color: var(--faint);
+  font-size: 12px;
 }
 
 @media (max-width: 900px) {

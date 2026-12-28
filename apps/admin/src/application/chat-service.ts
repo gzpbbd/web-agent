@@ -9,6 +9,7 @@ import type {
   ConversationDto,
   CreateModelInput,
   CreateWorkspaceInput,
+  DeviceDirectoryDto,
   DiscoverModelsInput,
   DiscoverModelsResultDto,
   ModelProviderPresetDto,
@@ -397,6 +398,23 @@ export class ChatService {
     return { token: await this.engine.issueDeviceToken(userId, deviceId), setup: this.deviceSetup };
   }
 
+  async renameDevice(userId: string, deviceId: string, name: string): Promise<DeviceDto> {
+    await this.requireUser(userId);
+    const device = (await this.engine.listDevices(userId)).find((item) => item.id === deviceId);
+    if (!device || !device.owned) throw new AppError(403, "DEVICE_FORBIDDEN", "只能修改自己名下的设备");
+    return this.engine.renameDevice(userId, deviceId, name);
+  }
+
+  /** v10：目录浏览（工作区文件夹选择器），仅限自己的私有设备。 */
+  async listDeviceDirectories(userId: string, deviceId: string, dirPath?: string): Promise<DeviceDirectoryDto> {
+    await this.requireUser(userId);
+    const device = (await this.engine.listDevices(userId)).find((item) => item.id === deviceId);
+    if (!device || !device.owned || device.visibility === "public") {
+      throw new AppError(403, "DEVICE_FORBIDDEN", "只能浏览自己私有设备上的目录");
+    }
+    return this.engine.listDeviceDirectories(userId, deviceId, dirPath);
+  }
+
   async revokeDevice(userId: string, deviceId: string): Promise<DeviceDto> {
     await this.requireUser(userId);
     const device = (await this.engine.listDevices(userId)).find((item) => item.id === deviceId);
@@ -570,6 +588,7 @@ export class ChatService {
     return this.store.createUserModel({
       id: `mdl_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
       userId,
+      provider: input.providerId ?? "custom",
       name: input.name,
       baseUrl: input.baseUrl.replace(/\/+$/, ""),
       apiKey: input.apiKey,

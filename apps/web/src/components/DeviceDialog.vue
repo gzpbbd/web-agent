@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { Check, Copy, LoaderCircle, Monitor, Terminal, Trash2, X } from "lucide-vue-next";
+import { computed, nextTick, ref } from "vue";
+import { Check, Copy, LoaderCircle, Monitor, Pencil, Terminal, Trash2, X } from "lucide-vue-next";
 import {
   closeDeviceDialog,
   createDevice,
   deviceById,
+  renameDevice,
   revokeDevice,
   showDeviceSetup,
   state,
 } from "../stores/chat";
 
 const name = ref("");
+const editingId = ref<string | null>(null);
+const editingName = ref("");
+const editingInput = ref<HTMLInputElement | null>(null);
 const copiedKey = ref<string | null>(null);
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -77,6 +81,31 @@ async function submit(): Promise<void> {
   if (await createDevice(name.value)) name.value = "";
 }
 
+function startRename(deviceId: string, current: string): void {
+  editingId.value = deviceId;
+  editingName.value = current;
+  void nextTick(() => {
+    editingInput.value?.focus();
+    editingInput.value?.select();
+  });
+}
+
+async function commitRename(): Promise<void> {
+  const id = editingId.value;
+  if (!id) return;
+  const next = editingName.value.trim();
+  editingId.value = null;
+  if (!next) return;
+  const device = deviceById(id);
+  if (device && device.name === next) return;
+  await renameDevice(id, next);
+}
+
+function cancelRename(): void {
+  editingId.value = null;
+  editingName.value = "";
+}
+
 function kindLabel(kind: "local" | "runner"): string {
   return kind === "local" ? "本机" : "Runner";
 }
@@ -118,8 +147,34 @@ function lastSeen(value: string | null): string {
             <span class="device-dot" :class="{ on: device.online }" aria-hidden="true"></span>
             <div class="device-info">
               <div class="device-name-line">
-                <span class="device-name">{{ device.name }}</span>
+                <template v-if="editingId === device.id">
+                  <input
+                    ref="editingInput"
+                    v-model="editingName"
+                    class="device-rename-input"
+                    type="text"
+                    maxlength="40"
+                    aria-label="设备新名称"
+                    @keydown.enter.prevent="commitRename"
+                    @keydown.esc.prevent="cancelRename"
+                    @blur="commitRename"
+                  />
+                </template>
+                <template v-else>
+                  <span class="device-name">{{ device.name }}</span>
+                  <button
+                    v-if="device.owned"
+                    class="device-rename"
+                    type="button"
+                    :aria-label="`重命名设备 ${device.name}`"
+                    title="重命名设备"
+                    @click="startRename(device.id, device.name)"
+                  >
+                    <Pencil :size="12" />
+                  </button>
+                </template>
                 <span class="device-kind">{{ kindLabel(device.kind) }}</span>
+                <span v-if="device.visibility === 'public'" class="device-kind public">公开</span>
               </div>
               <div class="device-sub">
                 {{ platformLabel(device.platform, device.kind) }}

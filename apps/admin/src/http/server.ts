@@ -8,6 +8,7 @@ import {
   createModelSchema,
   createWorkspaceSchema,
   discoverModelsSchema,
+  renameDeviceSchema,
   forkConversationSchema,
   approvalDecisionSchema,
   enrollDeviceSchema,
@@ -360,6 +361,21 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
     const user = await currentUser(request);
     const { deviceId } = request.params as { deviceId: string };
     return chats.deviceToken(user.id, deviceId);
+  });
+
+  app.patch("/api/devices/:deviceId", async (request) => {
+    const user = await currentUser(request);
+    const { deviceId } = request.params as { deviceId: string };
+    const input = parseInput(renameDeviceSchema, request.body);
+    return { device: await chats.renameDevice(user.id, deviceId, input.name) };
+  });
+
+  app.get("/api/devices/:deviceId/directories", async (request) => {
+    const user = await currentUser(request);
+    const { deviceId } = request.params as { deviceId: string };
+    const query = request.query as Record<string, string | string[] | undefined>;
+    const dirPath = typeof query.path === "string" ? query.path : undefined;
+    return chats.listDeviceDirectories(user.id, deviceId, dirPath);
   });
 
   app.delete("/api/devices/:deviceId", async (request) => {

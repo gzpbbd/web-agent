@@ -31,6 +31,7 @@ export async function seedAccounts(
         await store.upsertUserModel({
           id: modelRowId(user.username, provider.id, model.id),
           userId: user.id,
+          provider: provider.id === "glm" ? "bigmodel-coding" : provider.id,
           name: model.name,
           baseUrl: provider.baseUrl,
           apiKey: provider.apiKey,

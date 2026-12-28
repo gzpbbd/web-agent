@@ -290,6 +290,28 @@ export async function createDevice(nameInput: string): Promise<boolean> {
   }
 }
 
+/** v10：给设备改名（仅自己名下的设备）。 */
+export async function renameDevice(deviceId: string, nameInput: string): Promise<boolean> {
+  const name = nameInput.trim();
+  const device = deviceById(deviceId);
+  if (!name || !device) return false;
+  try {
+    const { device: updated } = await api.renameDevice(deviceId, name);
+    state.devices = state.devices.map((item) => (item.id === deviceId ? updated : item));
+    state.threadDevices = state.threadDevices.map((item) =>
+      item.deviceId === deviceId ? { ...item, deviceName: updated.name } : item,
+    );
+    if (state.pendingDevice?.device.id === deviceId) {
+      state.pendingDevice = { ...state.pendingDevice, device: updated };
+    }
+    notify(`设备已重命名为「${updated.name}」`, "success");
+    return true;
+  } catch (error) {
+    notify(`重命名失败：${errorMessage(error)}`, "error");
+    return false;
+  }
+}
+
 /**
  * 重新打开某台 Runner 设备的启动命令（凭证由管理端重新签发，关掉对话框也能找回来）。
  */

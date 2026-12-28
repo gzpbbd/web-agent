@@ -25,6 +25,11 @@ export const createDeviceSchema = z.object({
   visibility: z.enum(["private", "public"]).optional(),
 });
 
+/** v10：给设备改名。 */
+export const renameDeviceSchema = z.object({
+  name: z.string().trim().min(1, "请输入设备名称").max(40, "设备名称过长"),
+});
+
 /* --------------------------- v6: accounts -------------------------- */
 
 export const emailSchema = z.string().trim().toLowerCase().email("邮箱格式不正确").max(200);
@@ -65,6 +70,7 @@ export const resetPasswordSchema = z.object({
 /* --------------------------- v6: models ---------------------------- */
 
 export const createModelSchema = z.object({
+  providerId: z.string().trim().max(40).optional(),
   name: z.string().trim().min(1, "请输入名称").max(60),
   baseUrl: z.string().trim().url("Base URL 必须是合法地址（如 https://api.deepseek.com）").max(300),
   model: z.string().trim().min(1, "请输入模型 ID").max(120),
@@ -255,6 +261,8 @@ export interface UserDto {
 
 export interface ModelDto {
   id: string;
+  /** v10：所属厂商（config/model-providers.json 的 id，如 deepseek / bigmodel-coding / custom）。 */
+  provider: string;
   name: string;
   baseUrl: string;
   model: string;
@@ -277,6 +285,8 @@ export interface ModelProviderPresetDto {
   keyUrl?: string;
   /** 用户没填 / 厂商没返回上下文窗口时的默认值。 */
   defaultContextWindow: number;
+  /** 按模型 id 的上下文窗口（v10；厂商没返回时用它给每个模型各自的合适值）。 */
+  modelContextWindows?: Record<string, number>;
   /** 拉不到 /models 时的兜底模型列表。 */
   models?: Array<{ id: string; contextWindow?: number }>;
 }
@@ -364,6 +374,14 @@ export interface DeviceTokenDto {
 }
 
 /** 会话里已挂载的一台设备及其工作目录。 */
+/** v10：设备目录浏览（工作区文件夹选择器）。 */
+export interface DeviceDirectoryDto {
+  path: string;
+  parent: string | null;
+  home: string;
+  directories: string[];
+}
+
 export interface ThreadDeviceDto {
   deviceId: string;
   deviceName: string;
