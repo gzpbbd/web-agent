@@ -29,6 +29,9 @@
 | [[features/mobile-pwa.md|移动端与 PWA]] | `features/mobile-pwa.md` | v8：手机/桌面一套响应式界面（抽屉侧栏、输入区两行工具栏、底部卡片设置）、安全区 + 100dvh、manifest + 手写 Service Worker（离线 App 外壳、不缓存 /api）、安装入口 |
 | [[security.md|安全加固]] | `security.md` | v9：生产硬性校验、限流表、多租户隔离（私有/公开 runner + uid 隔离）、SSRF 防护、安全头、审计事件与日志 |
 | [[deployment.md|公网部署]] | `deployment.md` | 公网拓扑、环境变量与密钥、Caddy 反向代理、Runner 分发（npx）、上线前的鉴权警告与安全清单 |
+| [[testing/verification.md|自动验收流程]] | `testing/verification.md` | 改完代码后的自动回归：`verify:fast` 硬编码层 + `verify:qa` 的 AI 场景验收（codex exec 子智能体按场景清单点浏览器）与 Done 定义 |
+| [[testing/scenarios.md|产品场景清单]] | `testing/scenarios.md` | QA 子智能体的验收考卷：P0/P1/P2 场景的步骤与期望，人只维护这里 |
+| [[testing/qa-runbook.md|QA 子智能体说明书]] | `testing/qa-runbook.md` | 验收员角色边界、环境与账号、Playwright 写法、报告与 JSON 概览格式 |
 
 ## 约定
 
