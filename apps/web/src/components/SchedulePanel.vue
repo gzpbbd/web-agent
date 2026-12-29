@@ -30,6 +30,12 @@ function formatRun(task: ScheduledTaskDto, iso: string): string {
     return date.toLocaleString();
   }
 }
+
+/** 定时任务删除后不会再触发：先确认一次，避免误点。 */
+function confirmRemove(task: ScheduledTaskDto): void {
+  if (!window.confirm(`确定删除定时任务「${task.title}」？删除后不会再按时触发。`)) return;
+  void removeSchedule(task.id);
+}
 </script>
 
 <template>
@@ -78,7 +84,7 @@ function formatRun(task: ScheduledTaskDto, iso: string): string {
             type="button"
             :aria-label="`删除定时任务 ${task.title}`"
             title="删除"
-            @click="removeSchedule(task.id)"
+            @click="confirmRemove(task)"
           >
             <Trash2 :size="12" />
           </button>

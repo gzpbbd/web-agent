@@ -81,7 +81,7 @@ web-agent 采用同一种模型，**定时任务挂在会话（thread）上**，
 前端 `SchedulePanel.vue`（`ChatView.vue` 中紧跟 `PlanPanel`）：
 
 - 可折叠卡片：`定时任务 · 启用数/总数 · 下次：MM/DD HH:mm · 任务名`；
-- 每个任务一行：标题、`cron · 时区 · 下次 …（· 上次 …）`，右侧暂停 / 恢复与删除图标按钮；暂停的任务名加删除线；
+- 每个任务一行：标题、`cron · 时区 · 下次 …（· 上次 …）`，右侧暂停 / 恢复与删除图标按钮（删除先 confirm 二次确认，删后不再触发）；暂停的任务名加删除线；
 - 数据在 `selectConversation` 时加载，一轮 run 结束后刷新，agent 调用了 `schedule_*` 工具（`tool.finished` 事件）也会立即重新拉取；
 - 前端 `stores/chat.ts`：`state.schedules`、`loadSchedules`、`toggleSchedule`、`removeSchedule`。
 
