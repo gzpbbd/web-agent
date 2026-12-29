@@ -46,7 +46,8 @@ function close(restoreFocus = false): void {
 
 /**
  * 打开后量一下菜单：窄屏上靠右对齐的菜单可能跑到屏幕左边（或反过来），
- * 用 margin-left 把它推回视口内（不用 transform，避免和弹出动画冲突）。
+ * 用独立的 `translate` 属性把它推回视口内（不用 transform，避免覆盖弹出动画）。
+ * 注意不能用 margin：右对齐（right: 0）的菜单加 margin-left 会往左跑，方向相反。
  */
 function positionMenu(): void {
   menuShift.value = 0;
@@ -154,7 +155,7 @@ watch(
         class="app-select-menu"
         role="listbox"
         :aria-label="label"
-        :style="menuShift ? { marginLeft: `${menuShift}px` } : undefined"
+        :style="menuShift ? { translate: `${menuShift}px 0` } : undefined"
       >
         <li v-for="option in options" :key="option.value">
           <button
