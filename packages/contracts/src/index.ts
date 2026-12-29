@@ -318,6 +318,11 @@ export interface AuthMeDto {
   user: UserDto;
 }
 
+/** `GET /api/auth/me` 的返回：未登录时 `user` 为 null（始终 200，不把「没登录」当错误）。 */
+export interface SessionUserDto {
+  user: UserDto | null;
+}
+
 export interface WorkspaceDto {
   id: string;
   name: string;

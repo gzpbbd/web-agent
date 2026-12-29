@@ -248,8 +248,15 @@ export async function buildAdminServer(deps: AdminHttpDeps): Promise<FastifyInst
   });
 
   app.get("/api/auth/me", async (request) => {
-    const user = await currentUser(request);
-    return { user };
+    // 未登录不算错误：返回 200 { user: null }，前端首屏据此显示登录页，
+    // 不用去请求一个必然 401 的接口（浏览器会把每个 401 记成控制台报错）。
+    const viaSession = await auth.sessionUser(cookieValue(request, SESSION_COOKIE));
+    if (viaSession) return { user: viaSession };
+    if (env.allowHeaderAuth) {
+      const userId = headerValue(request.headers["x-user-id"]);
+      if (userId) return { user: await chats.requireUser(userId) };
+    }
+    return { user: null };
   });
 
   app.post("/api/auth/password/code", async (request) => {

@@ -31,7 +31,7 @@ admin_email_codes  email，purpose(register|reset)，code_hash，attempts，
 | `POST /api/auth/register` | 用户名 + 邮箱 + 验证码 + 密码 → 建号并直接登录（写 cookie，201） |
 | `POST /api/auth/login` | `account` 可以是用户名或邮箱（大小写不敏感）+ 密码 → 写 cookie |
 | `POST /api/auth/logout` | 删除当前会话行并清 cookie |
-| `GET /api/auth/me` | 当前登录用户（未登录 401 `UNAUTHENTICATED`） |
+| `GET /api/auth/me` | 当前登录用户；**始终 200**，未登录时 `{ user: null }`（v10：前端首屏用它判断登录态，不再去撞 `/api/bootstrap` 的 401） |
 | `POST /api/auth/password/code` | 给注册邮箱发重置验证码（**邮箱不存在也返回成功**，避免枚举账号） |
 | `POST /api/auth/password/reset` | 邮箱 + 验证码 + 新密码 → 重置并吊销该账号全部会话 |
 | `POST /api/auth/password/change` | 当前密码 + 新密码 → 修改并吊销全部会话（前端回到登录页） |

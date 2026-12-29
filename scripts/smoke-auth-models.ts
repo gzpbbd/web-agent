@@ -48,11 +48,12 @@ class Client {
 
 async function main(): Promise<void> {
   const anon = new Client();
-  // 1. /me needs a session
-  await anon.json("GET", "/api/auth/me", undefined, 401);
+  // 1. /me 始终 200：未登录时 user 为 null（不把「没登录」当成 401 错误）
+  const anonMe = await anon.json<{ user: unknown }>("GET", "/api/auth/me");
+  assert.equal(anonMe.user, null);
   const boot = await anon.raw("GET", "/api/bootstrap");
   assert.equal(boot.status, 401);
-  ok("无会话访问 /api/auth/me 与 /api/bootstrap 都是 401");
+  ok("无会话访问 /api/auth/me 返回 { user: null }，/api/bootstrap 仍是 401");
 
   // 2. login by username / email
   const alice = new Client();
@@ -86,7 +87,7 @@ async function main(): Promise<void> {
   // 4. change password (invalidates sessions)
   await fresh.json("POST", "/api/auth/password/change", { currentPassword: "wrong-one", newPassword: "passw0rd!2" }, 400);
   await fresh.json("POST", "/api/auth/password/change", { currentPassword: "passw0rd!", newPassword: "passw0rd!2" });
-  await fresh.json("GET", "/api/auth/me", undefined, 401);
+  assert.equal((await fresh.json<{ user: unknown }>("GET", "/api/auth/me")).user, null);
   const afterChange = new Client();
   await afterChange.json("POST", "/api/auth/login", { account: email, password: "passw0rd!" }, 401);
   const changed = await afterChange.json<AuthMeDto>("POST", "/api/auth/login", { account: username, password: "passw0rd!2" });
@@ -99,14 +100,14 @@ async function main(): Promise<void> {
   const unknown = await anon.json<EmailCodeSentDto>("POST", "/api/auth/password/code", { email: `nobody_${stamp}@example.com` });
   assert.equal(unknown.devCode, undefined);
   await anon.json("POST", "/api/auth/password/reset", { email, code: reset.devCode, newPassword: "n3wpassword!" });
-  await afterChange.json("GET", "/api/auth/me", undefined, 401);
+  assert.equal((await afterChange.json<{ user: unknown }>("GET", "/api/auth/me")).user, null);
   const resetLogin = new Client();
   await resetLogin.json<AuthMeDto>("POST", "/api/auth/login", { account: email, password: "n3wpassword!" });
   ok("忘记密码：邮箱验证码 → 重置 → 旧会话失效、新密码可登录（未知邮箱不泄漏）");
 
   // 6. logout
   await resetLogin.json("POST", "/api/auth/logout");
-  await resetLogin.json("GET", "/api/auth/me", undefined, 401);
+  assert.equal((await resetLogin.json<{ user: unknown }>("GET", "/api/auth/me")).user, null);
   ok("退出登录后 cookie 清除、会话失效");
 
   // 7. per-account model CRUD

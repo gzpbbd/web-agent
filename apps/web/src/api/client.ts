@@ -25,6 +25,7 @@ import type {
   RunEvent,
   ScheduledTaskDto,
   SendMessageResponse,
+  SessionUserDto,
   ThreadMessagesDto,
   ForkConversationInput,
   ThreadDeviceDto,
@@ -113,7 +114,7 @@ export const api = {
 
   /* ------------------------------ auth v6 --------------------------- */
 
-  me: () => request<AuthMeDto>("GET", "/api/auth/me"),
+  me: () => request<SessionUserDto>("GET", "/api/auth/me"),
 
   login: (account: string, password: string) =>
     request<AuthMeDto>("POST", "/api/auth/login", { account, password }),
