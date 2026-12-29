@@ -207,8 +207,25 @@ export class OpenAICompatibleProvider implements ModelProvider {
       });
     };
 
-    const timeout = AbortSignal.timeout(this.options.timeoutMs);
-    const signal = AbortSignal.any([request.signal, timeout]);
+    // 空闲超时（而不是整个请求的总时长）：thinking 模型常常先思考很久才吐
+    // 第一个字，长回答也可能stream 很久；只要还在持续收到数据，就不该被
+    // 掐断。只要连续 timeoutMs 没有任何数据才判定超时。
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const armIdleTimer = (): void => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort();
+      }, this.options.timeoutMs);
+    };
+    const stopIdleTimer = (): void => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = undefined;
+    };
+    armIdleTimer();
+    const signal = AbortSignal.any([request.signal, timeoutController.signal]);
     let response: Response;
     try {
       response = await fetch(url, {
@@ -219,16 +236,18 @@ export class OpenAICompatibleProvider implements ModelProvider {
       });
     } catch (error) {
       logError = error instanceof Error ? error.message : String(error);
+      stopIdleTimer();
       recordHttpLog();
       if (request.signal.aborted) throw new DOMException("Aborted", "AbortError");
-      if (timeout.aborted) {
+      if (timedOut) {
         throw new ModelRequestError(
-          `模型请求超时（${this.options.timeoutMs}ms）`,
+          `模型请求超时（${this.options.timeoutMs}ms 无响应）`,
           "TIMEOUT",
         );
       }
       throw new ModelRequestError(`模型请求失败: ${logError}`, "TRANSPORT");
     }
+    armIdleTimer();
 
     responseStatus = response.status;
     if (httpLog) {
@@ -239,6 +258,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       const body = await response.text().catch(() => "");
       appendResponseText(body);
       logError = `模型服务返回 ${response.status}`;
+      stopIdleTimer();
       recordHttpLog();
       throw new ModelRequestError(
         `模型服务返回 ${response.status}: ${body.replace(/\s+/g, " ").slice(0, 300)}`,
@@ -249,6 +269,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     }
     if (!response.body) {
       logError = "模型服务没有返回流式响应体";
+      stopIdleTimer();
       recordHttpLog();
       throw new ModelRequestError("模型服务没有返回流式响应体", "TRANSPORT");
     }
@@ -263,6 +284,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
 
     try {
       for await (const line of readLines(response.body, httpLog ? appendResponseText : undefined)) {
+        // 收到数据就重新计时：流一直有进展就不会触发超时。
+        armIdleTimer();
         const trimmed = line.trim();
         if (!trimmed.startsWith("data:")) continue;
         const data = trimmed.slice(5).trim();
@@ -312,15 +335,16 @@ export class OpenAICompatibleProvider implements ModelProvider {
     } catch (error) {
       logError = error instanceof Error ? error.message : String(error);
       if (request.signal.aborted) throw new DOMException("Aborted", "AbortError");
-      if (timeout.aborted) {
+      if (timedOut) {
         throw new ModelRequestError(
-          `模型请求超时（${this.options.timeoutMs}ms）`,
+          `模型请求超时（${this.options.timeoutMs}ms 无响应）`,
           "TIMEOUT",
         );
       }
       if (error instanceof ModelRequestError) throw error;
       throw new ModelRequestError(`模型流读取失败: ${logError}`, "TRANSPORT");
     } finally {
+      stopIdleTimer();
       recordHttpLog();
     }
 
