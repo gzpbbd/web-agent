@@ -42,6 +42,13 @@ async function decide(approved: boolean): Promise<void> {
   try {
     await decideApproval(approval.value.id, approved, reason.value.trim() || undefined);
     reason.value = "";
+    // 决定后弹窗立刻卸载：把焦点还给输入框（用鼠标点「发送」触发的审批，
+    // 关闭时焦点原本会掉到 body 上）。
+    void nextTick(() => {
+      document
+        .querySelector<HTMLTextAreaElement>(".composer textarea")
+        ?.focus({ preventScroll: true });
+    });
   } finally {
     busy.value = false;
   }
@@ -226,6 +233,13 @@ async function decide(approved: boolean): Promise<void> {
   margin-right: auto;
   color: var(--faint);
   font-size: 11px;
+}
+
+/* 触屏设备没有 Esc 键，不显示键盘提示。 */
+@media (hover: none) {
+  .approval-hint {
+    display: none;
+  }
 }
 
 .approval-btn {

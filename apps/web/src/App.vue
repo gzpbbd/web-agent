@@ -139,6 +139,13 @@ const dragDepth = ref(0);
 const dropOverlay = computed(
   () => dragDepth.value > 0 && state.auth === "signed-in" && state.ready,
 );
+/** 附件只会写进「本机设备」的工作区：拖拽遮罩的文案要和这个能力一致。 */
+const dropAttachable = computed(() => {
+  const workspaceId = currentConversation.value?.workspaceId ?? state.selectedWorkspaceId;
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  const device = workspace ? state.devices.find((item) => item.id === workspace.deviceId) : null;
+  return device?.kind === "local";
+});
 
 function dragHasFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -292,11 +299,25 @@ onBeforeUnmount(() => {
     <SettingsDialog />
 
     <Transition name="fade">
-      <div v-if="dropOverlay" class="drop-overlay" role="status" aria-live="polite">
+      <div
+        v-if="dropOverlay"
+        class="drop-overlay"
+        :class="{ blocked: !dropAttachable }"
+        role="status"
+        aria-live="polite"
+      >
         <div class="drop-card">
           <span class="drop-icon"><Upload :size="22" /></span>
-          <p class="drop-title">松开即可上传文件</p>
-          <p class="drop-sub">文件会作为当前会话下一条消息的附件</p>
+          <p class="drop-title">
+            {{ dropAttachable ? "松开即可上传文件" : "当前工作区在远程设备上，不支持附件" }}
+          </p>
+          <p class="drop-sub">
+            {{
+              dropAttachable
+                ? "文件会作为当前会话下一条消息的附件"
+                : "附件只会写进本机设备的工作区；请改用本机工作区，或直接把文件放进该设备的工作目录"
+            }}
+          </p>
         </div>
       </div>
     </Transition>
@@ -609,6 +630,10 @@ onBeforeUnmount(() => {
   background: rgba(28, 30, 33, 0.86);
   box-shadow: 0 24px 60px rgba(10, 12, 14, 0.34);
   color: #f5f6f7;
+}
+
+.drop-overlay.blocked .drop-card {
+  border-color: rgba(255, 176, 164, 0.72);
 }
 
 .drop-icon {

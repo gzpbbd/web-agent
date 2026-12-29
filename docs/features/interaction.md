@@ -22,12 +22,12 @@ GET /api/conversations/:id/trace[?runId=]
 ```
 
 - 选中 run 默认是最新一次；`runId` 可切换。
-- `llmRequest.source` 明确区分 `http-log`（真实请求体）与 `reconstructed`（重建，不含记忆，标注为近似）。
+- `llmRequest.source` 明确区分 `http-log`（真实请求体）与 `reconstructed`（重建，不含记忆，标注为近似；v10 起 `tools` 用本进程 `ToolRegistry.specs()` 填上工具定义）。
 - 子智能体轨迹：`GET /api/conversations/:id/subagents/:childId/trace`，admin 通过 `trace.parentThreadId === :id` 校验归属（子线程不在 `admin_conversations` 里，不能走普通会话鉴权）。
 
 ### 前端
 
-`TraceDrawer.vue`（右侧抽屉）五个标签：**步骤**（工具/审批/子智能体/压缩时间线）、**消息**（完整历史含 tool 步骤）、**LLM 请求**（下载 `llm-request.json`、复制 JSON、复制 curl）、**HTTP**（每次请求的状态/耗时/请求体/响应体）、**子智能体**（列表 + 跳转子轨迹）。入口：会话头部的“轨迹”（最新 run）、assistant 消息底部的“轨迹”（该消息所属 run）。
+`TraceDrawer.vue`（右侧抽屉）五个标签：**时间线**（v10 起从「步骤」改名：运行开始 / 工具 / 审批 / 子智能体 / 压缩 / 运行完成；统计栏的「N 步」是 LLM 步数，口径不同）、**消息**（完整历史含 tool 步骤）、**LLM 请求**（下载 `llm-request.json`、复制 JSON、复制 curl）、**HTTP**（每次请求的状态/耗时/请求体/响应体）、**子智能体**（列表 + 跳转子轨迹）。入口：会话头部的“轨迹”（最新 run）、assistant 消息底部的“轨迹”（该消息所属 run）。
 
 ![执行轨迹：步骤时间线](../screenshots/trace-steps.png)
 
@@ -112,7 +112,7 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 `todo_write` 每次成功都会写 `engine_threads.plan` 并追加一条 `plan.updated { todos }` 事件（与工具事件同一 SSE 流），前端 `state.plan` 收到即更新。
 计划**挂在输入区上方**（`PlanPanel` 放在 `ChatView` 的 `.plan-dock`，不再占对话顶部）：
 收起时只占一行胶囊条「◐ 计划 1/3 · 当前步骤」，点一下**向上**展开完整清单（完成的条目划线），运行中显示当前步骤、跑完显示「全部完成」。
-这样无论对话滚到哪里，进度都在输入区旁边，不用回头翻到对话开头；切会话时自动收起。轨迹抽屉的「步骤」里同样能看到每次 `plan.updated`。
+这样无论对话滚到哪里，进度都在输入区旁边，不用回头翻到对话开头；切会话时自动收起。轨迹抽屉的时间线里同样能看到每次 `plan.updated`。
 
 ## 后台进程（background shell）
 
@@ -143,9 +143,11 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 | 下拉菜单不出屏 | `AppSelect` / 工作区 popover 打开后量一次 `getBoundingClientRect()`，左右越界就推回视口内：`AppSelect` 用独立的 `translate` 属性（`transform` 留给弹出动画；右对齐菜单不能用 `margin-left`，方向相反），popover 用 `margin-left` |
 | 思考过程可点区域 | 「思考过程」summary 加 chevron（展开旋转 90°）、桌面 32px 高、手机 40px 高 |
 | 审批弹窗不再误拒 | 去掉「点遮罩 = 拒绝」；Esc = 拒绝并提示「按 Esc 取消这次调用」；初始焦点落在「拒绝」（破坏性最小的选项）；风险枚举本地化（只读 / 计划 / 写入 / 命令 / 网络） |
-| 轨迹更完整 | 「步骤」里补上 `run.completed / run.failed / run.cancelled`；重建的 LLM 请求带上工具定义（`TraceService` 接收 `tools.specs()`），「复制 JSON」只复制 `{ model, messages, tools }` 请求体（不含 `source` / `url`） |
+| 轨迹更完整 | 第一个 tab 从「步骤」改名「时间线」（它数的是运行开始/工具/审批/运行完成这些行，和统计栏的「N 步」= LLM 步数不是一个口径）；补上 `run.completed / run.failed / run.cancelled`；重建的 LLM 请求带上工具定义（`TraceService` 接收 `tools.specs()`），「复制 JSON」只复制 `{ model, messages, tools }` 请求体（不含 `source` / `url`） |
 | 附件入口一致 | 远程 / 公开设备工作区：附件按钮禁用，拖拽上传也在 `attachFiles` 里统一拦截并给同一条提示（不再先建会话再 400 回滚） |
 | 改 Key 清旧错 | 模型表单改了 API Key / Base URL 后，上一次的拉取结果与 401 报错都清空，需要重新拉取 |
+| 拖拽遮罩与能力一致 | 工作区在远程 / 公开设备时，拖拽遮罩文案改为「当前工作区在远程设备上，不支持附件」，不再提示「松开即可上传文件」 |
+| 触屏隐藏 Esc 提示 | 审批弹窗的「按 Esc 取消这次调用」在 @media (hover: none) 下不显示；决定后焦点回到输入框（鼠标点发送触发的审批关闭时不再掉到 body） |
 
 ## 测试
 

@@ -351,7 +351,7 @@ function formatLogSize(log: HttpLogDto): string {
 }
 
 const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
-  { id: "steps" as Tab, label: "步骤", count: steps.value.length },
+  { id: "steps" as Tab, label: "时间线", count: steps.value.length },
   { id: "messages" as Tab, label: "消息", count: trace.value?.messages.length },
   { id: "request" as Tab, label: "LLM 请求" },
   { id: "http" as Tab, label: "HTTP", count: trace.value?.httpLogs.length },
