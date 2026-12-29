@@ -97,9 +97,9 @@ const workspaceOptions = computed<SelectOption[]>(() => [
 ]);
 
 const permissionOptions: SelectOption[] = [
-  { value: "full-access", label: "完全访问" },
-  { value: "auto", label: "自动审批" },
-  { value: "manual", label: "手动审批" },
+  { value: "auto", label: "自动审批", description: "只读与工作区内的读写自动执行；危险命令直接拒绝" },
+  { value: "manual", label: "手动审批", description: "除只读工具外，每次工具调用都先让你确认" },
+  { value: "full-access", label: "完全访问", description: "不询问，直接执行所有工具（含写文件、shell）" },
 ];
 
 const modelOptions = computed<SelectOption[]>(() =>
@@ -785,7 +785,7 @@ defineExpose({ focusInput });
 
   .composer-tools :deep(.app-select-trigger),
   .composer-tools :deep(.ws-trigger) {
-    height: 32px;
+    height: 36px;
     max-width: none;
     padding: 0 8px;
     gap: 4px;
@@ -812,18 +812,29 @@ defineExpose({ focusInput });
   }
 
   .attach-button {
-    flex: 0 0 32px;
-    width: 32px;
-    height: 32px;
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     background: var(--bubble);
     color: var(--ink-soft);
   }
 
   .send-button {
-    flex: 0 0 36px;
-    width: 36px;
-    height: 36px;
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .attachment-remove {
+    width: 28px;
+    height: 28px;
+  }
+
+  .run-error-close {
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
   }
 
   /* 手机上不显示 token 汇总那行，减少输入区下方噪音。 */

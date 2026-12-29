@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Check, Copy, GitFork, ListTree, LoaderCircle, Paperclip, RotateCcw } from "lucide-vue-next";
+import { Brain, Check, Copy, GitFork, ListTree, LoaderCircle, Paperclip, RotateCcw } from "lucide-vue-next";
 import type { MessageDto } from "@web-agent/contracts";
 import BrandMark from "./BrandMark.vue";
 import MarkdownContent from "./MarkdownContent.vue";
@@ -60,7 +60,9 @@ const isAssistant = computed(() => props.message.role === "assistant");
 const steps = computed<AssistantStepView[]>(() => props.steps ?? []);
 
 const hasSteps = computed(() =>
-  steps.value.some((step) => step.text.trim().length > 0 || step.tools.length > 0),
+  steps.value.some(
+    (step) => step.text.trim().length > 0 || step.tools.length > 0 || Boolean(step.reasoning),
+  ),
 );
 
 const showThinking = computed(
@@ -168,6 +170,13 @@ function openRunTrace(runId: string | null | undefined): void {
         </div>
         <div class="assistant-main">
           <template v-for="(step, index) in steps" :key="index">
+            <details v-if="step.reasoning" class="reasoning-block">
+              <summary class="reasoning-summary">
+                <Brain :size="13" />
+                <span>思考过程</span>
+              </summary>
+              <div class="reasoning-body">{{ step.reasoning }}</div>
+            </details>
             <div v-if="step.text.trim()" class="assistant-content">
               <MarkdownContent :source="step.text" :streaming="Boolean(live) && index === lastTextIndex" />
             </div>
@@ -346,6 +355,48 @@ function openRunTrace(runId: string | null | undefined): void {
   color: var(--ink);
 }
 
+/* thinking 模型的思考原文：默认折叠，点一下展开（Codex / dsh 的「思考」块）。 */
+.reasoning-block {
+  margin: 0 0 6px;
+}
+
+.reasoning-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 0;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1.5;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.reasoning-summary::-webkit-details-marker {
+  display: none;
+}
+
+.reasoning-summary:hover {
+  color: var(--ink-soft);
+}
+
+.reasoning-block[open] .reasoning-summary {
+  margin-bottom: 2px;
+  color: var(--muted);
+}
+
+.reasoning-body {
+  margin: 0 0 2px 5px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* 步骤之间：工具卡片之后的新一段文字留出间距，读起来是「说完 → 调工具 → 再说」。 */
 .tools + .assistant-content {
   margin-top: 12px;
@@ -513,10 +564,15 @@ function openRunTrace(runId: string | null | undefined): void {
 
   .copy-button {
     opacity: 1;
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12px;
   }
 
   .user-actions .copy-button {
     opacity: 1;
+    min-height: 32px;
+    padding: 4px 10px;
   }
 
   /* 窄屏：元信息一行，操作按钮另起一行靠右，避免“复制”被挤成竖排。 */

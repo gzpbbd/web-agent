@@ -55,7 +55,12 @@ export interface AgentLoopPersistence {
    * transcript can be replayed as text → tools → text → tools …, like Codex
    * stores ResponseItems in sequence.
    */
-  saveAssistantStep(input: { text: string; toolCalls: ModelToolCall[] }): Promise<string>;
+  saveAssistantStep(input: {
+    text: string;
+    toolCalls: ModelToolCall[];
+    /** 该步的思考原文（thinking 模型才有），用于回传给模型与界面展示。 */
+    reasoning?: string;
+  }): Promise<string>;
   /** Attach the step's tool traces (ok / preview / duration) to the step row. */
   saveStepTraces(input: { stepId: string; tools: ToolTrace[] }): Promise<void>;
   /** Persist one tool result linked to its tool_call id. */
@@ -113,6 +118,8 @@ export interface AgentLoopResult {
   usage: ModelUsage;
   tools: ToolTrace[];
   steps: number;
+  /** 最后一步的思考原文（模型没有返回思考则为 undefined）。 */
+  reasoning?: string;
   /** Set when the loop stopped because it reached the step budget. */
   stopReason?: "max_steps";
 }
@@ -224,6 +231,7 @@ export class AgentLoop {
     // Text of the latest step. Earlier steps' narration is persisted with their
     // step rows (and sent back to the model as that step's assistant content).
     let finalText = "";
+    let lastStepReasoning = "";
     const usage: ModelUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     const traces: ToolTrace[] = [];
     const repeatCounts = new Map<string, number>();
@@ -236,6 +244,7 @@ export class AgentLoop {
       if (input.signal.aborted) throw new RunCancelledError();
 
       let stepText = "";
+      let stepReasoning = "";
       let pendingCalls: ModelToolCall[] = [];
       let attempt = 0;
 
@@ -243,6 +252,7 @@ export class AgentLoop {
       while (true) {
         attempt += 1;
         stepText = "";
+        stepReasoning = "";
         pendingCalls = [];
         const usageBeforeAttempt = copyUsage(usage);
         try {
@@ -258,6 +268,10 @@ export class AgentLoop {
               case "text_delta":
                 stepText += part.delta;
                 await input.emit({ type: "message.delta", delta: part.delta });
+                break;
+              case "reasoning_delta":
+                // 思考内容只留在内存里随步骤落库，不进事件流（避免事件膨胀）。
+                stepReasoning += part.delta;
                 break;
               case "tool_call":
                 pendingCalls.push({
@@ -312,20 +326,32 @@ export class AgentLoop {
       if (input.signal.aborted) throw new RunCancelledError();
 
       finalText = stepText;
+      lastStepReasoning = stepReasoning;
       if (pendingCalls.length === 0) {
-        return { content: finalText, usage, tools: traces, steps };
+        return {
+          content: finalText,
+          usage,
+          tools: traces,
+          steps,
+          reasoning: stepReasoning || undefined,
+        };
       }
 
       // Persist the assistant step before executing tools so a crash leaves a
       // complete tool_call/tool_result pairing (or a visibly incomplete one).
       let stepId: string | null = null;
       if (input.persistence) {
-        stepId = await input.persistence.saveAssistantStep({ text: stepText, toolCalls: pendingCalls });
+        stepId = await input.persistence.saveAssistantStep({
+          text: stepText,
+          toolCalls: pendingCalls,
+          reasoning: stepReasoning || undefined,
+        });
       }
       conversation.push({
         role: "assistant",
         content: stepText,
         toolCalls: pendingCalls,
+        reasoningContent: stepReasoning || undefined,
       });
 
       const parsedCalls = pendingCalls.map((call) => ({
@@ -521,6 +547,13 @@ export class AgentLoop {
       }
     }
 
-    return { content: finalText, usage, tools: traces, steps, stopReason: maxSteps > 0 ? "max_steps" : undefined };
+    return {
+      content: finalText,
+      usage,
+      tools: traces,
+      steps,
+      reasoning: lastStepReasoning || undefined,
+      stopReason: maxSteps > 0 ? "max_steps" : undefined,
+    };
   }
 }

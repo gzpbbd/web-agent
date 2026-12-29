@@ -11,6 +11,11 @@ export interface ModelMessage {
   toolCalls?: ModelToolCall[];
   toolCallId?: string;
   name?: string;
+  /**
+   * 模型的思考原文（DeepSeek / GLM 等 thinking 模型的 reasoning_content）。
+   * 带 tool_calls 的 assistant 消息必须把它原样回传给 API，否则会 400。
+   */
+  reasoningContent?: string;
 }
 
 export interface ModelToolSpec {
@@ -27,6 +32,7 @@ export interface ModelUsage {
 
 export type ModelStreamPart =
   | { type: "text_delta"; delta: string }
+  | { type: "reasoning_delta"; delta: string }
   | { type: "tool_call"; id: string; name: string; arguments: string }
   | { type: "usage"; usage: ModelUsage }
   | { type: "done"; finishReason?: string };

@@ -157,3 +157,41 @@ v4 新增的确定性单测（不依赖真实模型）：
   tool_call 与结果不拆开；溢出恢复只压缩“已回答历史”。
 - **稳定性怎么测？** 用 fake provider 做确定性故障注入（429/500/断流/超时/空响应/取消），
   真实模型 smoke 只做集成验证；两者分开，避免测试依赖网络。
+
+
+## 12. thinking 模型的 `reasoning_content` 回传（v10）
+
+DeepSeek / GLM 的 thinking 模式会在流里额外返回 `reasoning_content`（思考原文）。带 `tool_calls` 的多轮请求里，
+API 要求把 assistant 上一步的 `reasoning_content` 原样带回去，否则返回 400：
+
+```text
+'reasoning_content' in the thinking mode must be passed back to the API
+```
+
+v10 之前引擎只看 `delta.content`，`reasoning_content` 直接被丢掉，于是工具调用之后的那次请求、以及「重新生成」都会 400。现在的链路：
+
+```text
+OpenAICompatibleProvider.stream
+  delta.reasoning_content / delta.reasoning → { type: "reasoning_delta" }
+AgentLoop
+  累加 stepReasoning（只在内存里，不进事件流，避免事件膨胀）
+  → saveAssistantStep({ text, toolCalls, reasoning })   // 落 engine_messages.meta.reasoning
+  → conversation.push({ role: "assistant", toolCalls, reasoningContent })
+  → 最后一步的 reasoning 写入 assistant 消息的 meta.reasoning（AgentLoopResult.reasoning）
+worker.toModelMessage
+  MessageDto.meta.reasoning → ModelMessage.reasoningContent
+openai.toOpenAIMessage
+  assistant 消息有 reasoningContent 时补回 reasoning_content 字段
+```
+
+同一份 reasoning 还要在三处回放，否则仍有 400 或「看到的不等于发出的」：
+
+- **上下文压缩**：摘要会把前缀当普通对话重放，不带 `reasoning_content` 同样 400（`CompactionMessage.reasoning`）。
+- **轨迹重建请求体**：`trace-service` 重建的 LLM 请求要带 `reasoning_content`，导出的 JSON / curl 才和真实请求一致。
+- **前端**：`MessageItem` 用 `meta.reasoning` 渲染默认收起的「思考过程」折叠块。
+
+取舍：
+
+- 只有模型真的返回过思考内容时才带这个字段，普通 OpenAI 兼容模型不会收到未知字段。
+- reasoning 不写 `engine_events`（每个 token 一条会把事件表打爆），只随消息存一行 JSONB 的 `meta`。
+- 测试：`apps/engine/test/openai-provider.test.ts` 覆盖「流里解析 reasoning_delta」+「assistant 带 tool_calls 时回传 reasoning_content，普通消息不带」。

@@ -46,6 +46,14 @@ function toLlmMessage(message: MessageDto): LlmMessageLike | null {
         type: "function" as const,
         function: { name: call.name, arguments: call.arguments },
       })),
+      ...(message.meta?.reasoning ? { reasoning_content: message.meta.reasoning } : {}),
+    };
+  }
+  if (message.role === "assistant" && message.meta?.reasoning) {
+    return {
+      role: "assistant",
+      content: message.content,
+      reasoning_content: message.meta.reasoning,
     };
   }
   return { role: message.role, content: message.content };

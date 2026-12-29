@@ -63,7 +63,13 @@ interface OpenAIDeltaToolCall {
 
 interface OpenAIChatChunk {
   choices?: Array<{
-    delta?: { content?: string | null; tool_calls?: OpenAIDeltaToolCall[] };
+    delta?: {
+      content?: string | null;
+      /** DeepSeek / Zhipu thinking 模型的思考增量（部分网关叫 reasoning）。 */
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: OpenAIDeltaToolCall[];
+    };
     finish_reason?: string | null;
   }>;
   usage?: RawUsage | null;
@@ -71,16 +77,23 @@ interface OpenAIChatChunk {
 }
 
 function toOpenAIMessage(message: ModelMessage): Record<string, unknown> {
-  if (message.role === "assistant" && message.toolCalls?.length) {
-    return {
+  if (message.role === "assistant") {
+    const out: Record<string, unknown> = {
       role: "assistant",
-      content: message.content || null,
-      tool_calls: message.toolCalls.map((call) => ({
+      content: message.toolCalls?.length ? message.content || null : message.content,
+    };
+    if (message.toolCalls?.length) {
+      out.tool_calls = message.toolCalls.map((call) => ({
         id: call.id,
         type: "function",
         function: { name: call.name, arguments: call.arguments },
-      })),
-    };
+      }));
+    }
+    // DeepSeek / GLM 的 thinking 模式要求把 assistant 的 reasoning_content 原样
+    // 回传，否则带 tool_calls 的请求会被拒绝为 400。只有模型真的返回过思考
+    // 内容时才带上，普通 OpenAI 兼容模型不会看到这个字段。
+    if (message.reasoningContent) out.reasoning_content = message.reasoningContent;
+    return out;
   }
   if (message.role === "tool") {
     return {
@@ -278,6 +291,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
         if (typeof delta?.content === "string" && delta.content.length > 0) {
           streamedText += delta.content;
           yield { type: "text_delta", delta: delta.content };
+        }
+        const reasoning = delta?.reasoning_content ?? delta?.reasoning;
+        if (typeof reasoning === "string" && reasoning.length > 0) {
+          yield { type: "reasoning_delta", delta: reasoning };
         }
         for (const piece of delta?.tool_calls ?? []) {
           const index = piece.index ?? 0;

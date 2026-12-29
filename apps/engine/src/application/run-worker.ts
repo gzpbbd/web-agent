@@ -80,8 +80,19 @@ function toModelMessage(message: MessageDto): ModelMessage | null {
       content: pruneToolResult(message.content),
     };
   }
-  if (message.role === "assistant" && message.toolCalls?.length) {
-    return { role: "assistant", content: message.content, toolCalls: message.toolCalls };
+  if (message.role === "assistant") {
+    // 回传历史里的思考原文：DeepSeek / GLM 的 thinking 模式在带 tool_calls 的
+    // 多轮请求里要求 reasoning_content 原样带回，否则返回 400。
+    const reasoningContent = message.meta?.reasoning ?? undefined;
+    if (message.toolCalls?.length) {
+      return {
+        role: "assistant",
+        content: message.content,
+        toolCalls: message.toolCalls,
+        reasoningContent,
+      };
+    }
+    return { role: "assistant", content: message.content, reasoningContent };
   }
   return { role: message.role, content: message.content };
 }
@@ -378,12 +389,13 @@ export class RunWorker {
       };
 
       const persistence: AgentLoopPersistence = {
-        saveAssistantStep: ({ text, toolCalls }) =>
+        saveAssistantStep: ({ text, toolCalls, reasoning }) =>
           store.saveAssistantStep({
             threadId: thread.id,
             runId: run.id,
             text,
             toolCalls,
+            reasoning,
           }),
         saveStepTraces: ({ stepId, tools }) => store.saveAssistantStepTraces(stepId, tools),
         saveToolResult: ({ toolCallId, name, content }) =>
@@ -571,6 +583,7 @@ export class RunWorker {
         model: modelName,
         steps: result.steps,
         tools: result.tools,
+        ...(result.reasoning ? { reasoning: result.reasoning } : {}),
         ...(stopReason ? { stopReason } : {}),
       };
 

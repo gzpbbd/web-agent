@@ -99,6 +99,9 @@
 - **批量添加模型**：拉取厂商模型列表后多选（筛选 / 全选 / 清空）一次加入；上下文窗口按模型取值（厂商返回的 `context_window` → `config/model-providers.json` 的 `modelContextWindows` → 厂商默认值）。
 - **设备改名**：设备列表行内重命名（`PATCH /api/devices/:id`，仅设备所有者可改）。
 - **创建工作区的目录选择器**：点「浏览…」遍历设备上的文件夹（`GET /api/devices/:id/directories` → 引擎 → runner 的 `list_directory`，仅私有设备 / 本机设备），不用手输路径；公开设备仍自动分配 `<根>/<用户名>`。
+- **thinking 模型不再 400**：捕获并回传 `reasoning_content`（DeepSeek / GLM 带 tool_calls 的多轮请求必须原样带回），随消息存 `meta.reasoning`，同时用于上下文压缩与轨迹重建；前端把思考原文显示成默认收起的「思考过程」块。
+- **交互细节**：模态框焦点陷阱（`v-focus-trap`：Tab 不逃出弹层、关闭还焦点）、权限选项带说明文案、执行轨迹文案全中文、账号菜单键盘可用、未登录首屏不再刷 401 控制台错误。
+- **移动端触屏**：图标按钮放大到 36–44px、侧栏行内操作常显（触屏没有 hover）。
 
 ### v1 明确不在范围内
 

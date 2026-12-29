@@ -130,6 +130,44 @@ function newChatIn(workspaceId: string): void {
 const accountMenuOpen = ref(false);
 const accountAnchor = ref<HTMLElement | null>(null);
 
+function accountMenuItems(): HTMLButtonElement[] {
+  return [
+    ...(accountAnchor.value?.querySelectorAll<HTMLButtonElement>(".account-menu .account-item") ?? []),
+  ];
+}
+
+/** 账号菜单的键盘操作：↑/↓/Home/End 在菜单项间移动，Esc 关闭并把焦点还给触发按钮。 */
+function onAccountKeydown(event: KeyboardEvent): void {
+  if (!accountMenuOpen.value) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    accountMenuOpen.value = true;
+    void nextTick(() => {
+      const items = accountMenuItems();
+      (event.key === "ArrowUp" ? items[items.length - 1] : items[0])?.focus();
+    });
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    accountMenuOpen.value = false;
+    accountAnchor.value?.querySelector<HTMLElement>(".account-trigger")?.focus();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const items = accountMenuItems();
+  if (items.length === 0) return;
+  event.preventDefault();
+  const index = items.indexOf(document.activeElement as HTMLButtonElement);
+  let next: number;
+  if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = items.length - 1;
+  else if (event.key === "ArrowDown") next = index < 0 ? 0 : (index + 1) % items.length;
+  else next = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
+  items[next]?.focus();
+}
+
 function onDocumentClick(event: MouseEvent): void {
   if (!accountMenuOpen.value) return;
   if (accountAnchor.value?.contains(event.target as Node)) return;
@@ -424,11 +462,12 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
     </div>
 
     <div class="sidebar-foot">
-      <div ref="accountAnchor" class="account-wrap">
+      <div ref="accountAnchor" class="account-wrap" @keydown="onAccountKeydown">
         <button
           class="user-card account-trigger"
           type="button"
           aria-label="账号菜单"
+          aria-haspopup="menu"
           :aria-expanded="accountMenuOpen"
           @click="accountMenuOpen = !accountMenuOpen"
         >
@@ -1184,6 +1223,42 @@ async function commitRename(workspace: { id: string; name: string }): Promise<vo
 
   .sidebar.open {
     transform: translateX(0);
+  }
+
+  /* 触屏：图标按钮放大到好点按的尺寸，行内操作常显（触屏没有 hover）。 */
+  .ghost-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .ws-add,
+  .conv-action {
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+    opacity: 1;
+  }
+
+  .new-chat,
+  .conv-item {
+    height: 42px;
+  }
+
+  .workspace-toggle,
+  .device-entry,
+  .search-box,
+  .account-item {
+    height: 40px;
+  }
+
+  .search-clear {
+    width: 30px;
+    height: 30px;
+  }
+
+  .user-card {
+    min-height: 44px;
+    padding: 6px 8px;
   }
 }
 </style>

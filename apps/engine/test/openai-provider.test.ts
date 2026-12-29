@@ -214,3 +214,46 @@ test("OpenAI-compatible adapter surfaces an HTTP error with the response body", 
     await server.close();
   }
 });
+
+test("OpenAI-compatible adapter streams reasoning_content and echoes it back on assistant messages", async () => {
+  const captured: CapturedRequest[] = [];
+  const server = await startFakeOpenAI(
+    [
+      sse({ choices: [{ delta: { reasoning_content: "先想" } }] }),
+      sse({ choices: [{ delta: { reasoning_content: "一下" } }] }),
+      sse({ choices: [{ delta: { content: "答案" } }] }),
+      sse("[DONE]"),
+    ],
+    captured,
+  );
+  try {
+    const provider = makeProvider(server.baseUrl);
+    const parts = await collect(provider, [{ role: "user", content: "问题" }]);
+    const reasoning = parts
+      .filter(
+        (part): part is Extract<ModelStreamPart, { type: "reasoning_delta" }> =>
+          part.type === "reasoning_delta",
+      )
+      .map((part) => part.delta)
+      .join("");
+    assert.equal(reasoning, "先想一下");
+
+    // 第二轮：带 tool_calls 的 assistant 消息必须把思考原文回传给 API。
+    await collect(provider, [
+      { role: "user", content: "问题" },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "call_1", name: "read_file", arguments: "{}" }],
+        reasoningContent: "先想一下",
+      },
+      { role: "tool", toolCallId: "call_1", name: "read_file", content: "ok" },
+    ]);
+    const echoed = captured[1]!.body.messages[1]!;
+    assert.equal(echoed.reasoning_content, "先想一下");
+    // 没有思考内容的普通消息不带这个字段。
+    assert.equal("reasoning_content" in captured[1]!.body.messages[0]!, false);
+  } finally {
+    await server.close();
+  }
+});

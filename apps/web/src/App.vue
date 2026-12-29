@@ -303,7 +303,7 @@ onBeforeUnmount(() => {
 
     <Transition name="fade">
       <div v-if="state.workspaceDialogOpen" class="modal-backdrop" @click.self="closeDialog">
-        <div class="modal" role="dialog" aria-modal="true" aria-label="新建工作区">
+        <div v-focus-trap class="modal" role="dialog" aria-modal="true" aria-label="新建工作区">
           <div class="modal-head">
             <h2>新建工作区</h2>
             <button class="modal-close" type="button" aria-label="关闭" @click="closeDialog">

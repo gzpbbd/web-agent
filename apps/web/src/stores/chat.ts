@@ -889,6 +889,13 @@ export async function bootstrap(): Promise<void> {
   state.ready = false;
   stopSubscription();
   try {
+    // 先问「我是谁」：未登录时 /api/auth/me 返回 200 { user: null }，
+    // 不必去撞 /api/bootstrap 的 401（浏览器会把每个 401 记成控制台报错）。
+    const me = await api.me();
+    if (!me.user) {
+      resetToSignedOut();
+      return;
+    }
     const data = await api.bootstrap();
     state.auth = "signed-in";
     state.authError = null;
@@ -938,6 +945,8 @@ function resetToSignedOut(): void {
   state.workspaceDialogOpen = false;
   state.settingsOpen = false;
   state.authError = null;
+  state.devices = [];
+  state.threadDevices = [];
 }
 
 export async function signIn(account: string, password: string): Promise<boolean> {
@@ -1170,7 +1179,8 @@ export async function refreshHealth(): Promise<void> {
     const health = await api.health();
     state.serviceReachable = true;
     state.engineOnline = health.engine === "up";
-    await refreshDevices();
+    // 未登录时不去拉设备列表（否则登录页会看到一条 401 的控制台报错）。
+    if (state.auth === "signed-in" && state.ready) await refreshDevices();
   } catch {
     state.serviceReachable = false;
     state.engineOnline = false;

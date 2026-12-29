@@ -32,6 +32,8 @@ export interface CompactionMessage {
   toolCalls?: CompactionToolCall[];
   toolCallId?: string | null;
   name?: string | null;
+  /** assistant 的思考原文；thinking 模型回放时必须一并带上。 */
+  reasoning?: string;
 }
 
 export interface CompactionPlan {
@@ -75,6 +77,7 @@ export function estimateTokens(messages: readonly CompactionMessage[]): number {
       tokens += call.name.length / ASCII_CHARS_PER_TOKEN;
       tokens += textTokens(call.arguments);
     }
+    if (message.reasoning) tokens += textTokens(message.reasoning);
   }
   return Math.ceil(tokens);
 }
@@ -146,6 +149,13 @@ export function buildCompactionMessages(input: {
         role: "assistant",
         content: message.content,
         toolCalls: message.toolCalls,
+        reasoningContent: message.reasoning,
+      });
+    } else if (message.role === "assistant") {
+      messages.push({
+        role: "assistant",
+        content: message.content,
+        reasoningContent: message.reasoning,
       });
     } else if (message.role === "tool") {
       messages.push({

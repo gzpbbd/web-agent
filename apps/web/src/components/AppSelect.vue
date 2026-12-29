@@ -5,6 +5,8 @@ import { Check, ChevronDown } from "lucide-vue-next";
 export interface SelectOption {
   value: string;
   label: string;
+  /** 可选的第二行说明（例如权限模式这样需要解释的选项）。 */
+  description?: string;
   disabled?: boolean;
 }
 
@@ -136,7 +138,10 @@ watch(
             :disabled="option.disabled"
             @click="choose(option)"
           >
-            <span class="app-select-option-label">{{ option.label }}</span>
+            <span class="app-select-option-body">
+              <span class="app-select-option-label">{{ option.label }}</span>
+              <span v-if="option.description" class="app-select-option-desc">{{ option.description }}</span>
+            </span>
             <Check v-if="option.value === modelValue" :size="13" class="app-select-check" />
           </button>
         </li>
@@ -258,8 +263,23 @@ watch(
   cursor: default;
 }
 
-.app-select-option-label {
+.app-select-option-body {
+  display: flex;
   flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.app-select-option-desc {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.app-select-option-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

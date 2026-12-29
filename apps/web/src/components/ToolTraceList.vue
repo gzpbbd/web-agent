@@ -17,6 +17,8 @@ export interface DisplayTool {
 export interface AssistantStepView {
   text: string;
   tools: DisplayTool[];
+  /** 这一步的思考原文（thinking 模型才有）。 */
+  reasoning?: string;
 }
 
 defineProps<{ tools: DisplayTool[] }>();

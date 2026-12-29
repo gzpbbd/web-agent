@@ -96,3 +96,5 @@ v6 的「添加模型」要手填 名称 / 模型 ID / Base URL / API Key / 上�
 - 上下文窗口不再统一一个值：`discover` 返回的 `contextWindow` 优先用厂商 `/models` 返回的（DeepSeek 有 `context_window`），
   没有就查 `config/model-providers.json` 的 `modelContextWindows`（按模型 id），再退回该厂商的 `defaultContextWindow`。
   例如 BigModel 的 glm-4.5 是 128K、glm-4.6/4.7/5.x 用 200K、GLM Coding Plan 的 glm-5.4/5.2 是 1M。
+- 拉取模型列表失败（例如 Key 写错返回 401/403）时不再默默地允许保存：预设列表仍会列出来，但点「添加」或「保存」前会
+  弹出一次确认（提示「API Key 可能无效或无权限」+ 厂商报错原文），避免建出一批对话时才 401 的模型。

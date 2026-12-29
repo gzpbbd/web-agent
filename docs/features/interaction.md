@@ -129,6 +129,17 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 - 进程**跨 run 存活**：任务结束后开发服务器仍在跑，用户可以直接打开；`processId` 只在启动它的进程里有意义。
 - Windows 下前台命令的输出先按原始字节收集，退出后再解码：合法 UTF-8 直接用，否则回退到 locale 对应的 OEM 代码页（zh-CN → GBK）。原因：`windowsHide` 启动的 `cmd.exe` 没有控制台，`chcp 65001` 不起作用，`dir` 等内建命令会输出 GBK。
 
+## v10 交互打磨：思考过程、焦点管理、中文文案
+
+| 改动 | 说明 |
+| --- | --- |
+| 思考过程折叠块 | thinking 模型（DeepSeek / GLM）返回的 `reasoning_content` 随消息存 `meta.reasoning`，`MessageItem` 在每步正文上方渲染默认收起的「思考过程」（`<details>`），点开才看原文；数据链路见 [[features/stability.md|稳定性]] 第 12 节 |
+| 模态框焦点管理 | `v-focus-trap` 指令（`lib/focus-trap.ts`）：打开时记住触发控件并把焦点移进对话框，Tab / Shift+Tab 只在框内循环，卸载时把焦点还回去；挂在设置、设备、新建工作区、执行轨迹、工具审批五个弹层上，Esc 关闭 |
+| 权限选项带说明 | `SelectOption.description` 第二行小字解释三档权限（自动审批 / 手动审批 / 完全访问）各自放行什么，不用再靠 `title` 悬停去猜 |
+| 轨迹中文文案 | 运行状态、权限模式、消息角色、步骤类型（tool → 工具 …）统一中文；HTTP 空态改成用户能看懂的说明（请求日志是部署者的调试开关），不再叫用户去改 `.env` |
+| 账号菜单键盘可用 | 账号菜单支持 ↑/↓/Home/End 移动、Esc 关闭并回焦；触发器补 `aria-haspopup="menu"` |
+| 401 控制台噪音 | 未登录首屏先调 `/api/auth/me`（200 `{user:null}`）而不是去撞 `/api/bootstrap` 的 401；`refreshHealth` 未登录时不拉设备列表 |
+
 ## 测试
 
 ```powershell

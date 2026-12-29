@@ -829,12 +829,22 @@ export class EngineStore {
     runId: string;
     text: string;
     toolCalls: Array<{ id: string; name: string; arguments: string }>;
+    reasoning?: string;
   }): Promise<string> {
     const id = randomUUID();
     await this.pool.query(
-      `INSERT INTO engine_messages (id, thread_id, role, content, run_id, tool_calls)
-       VALUES ($1, $2, 'assistant', $3, $4, $5::jsonb)`,
-      [id, input.threadId, input.text, input.runId, JSON.stringify(input.toolCalls)],
+      `INSERT INTO engine_messages (id, thread_id, role, content, run_id, tool_calls, meta)
+       VALUES ($1, $2, 'assistant', $3, $4, $5::jsonb,
+               CASE WHEN $6::text IS NULL THEN NULL
+                    ELSE jsonb_build_object('reasoning', $6::text) END)`,
+      [
+        id,
+        input.threadId,
+        input.text,
+        input.runId,
+        JSON.stringify(input.toolCalls),
+        input.reasoning ?? null,
+      ],
     );
     return id;
   }
@@ -842,7 +852,9 @@ export class EngineStore {
   /** Attaches the step's tool traces to its message so each step is self-contained. */
   async saveAssistantStepTraces(stepId: string, tools: ToolTrace[]): Promise<void> {
     await this.pool.query(
-      `UPDATE engine_messages SET meta = jsonb_build_object('tools', $2::jsonb) WHERE id = $1`,
+      `UPDATE engine_messages
+       SET meta = COALESCE(meta, '{}'::jsonb) || jsonb_build_object('tools', $2::jsonb)
+       WHERE id = $1`,
       [stepId, JSON.stringify(tools)],
     );
   }

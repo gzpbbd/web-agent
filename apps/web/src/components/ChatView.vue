@@ -79,7 +79,7 @@ function stepView(message: MessageDto, traces: Map<string, ToolTrace>): Assistan
       deviceName: deviceLabel(trace?.deviceId),
     };
   });
-  return { text: message.content ?? "", tools };
+  return { text: message.content ?? "", tools, reasoning: message.meta?.reasoning };
 }
 
 /**

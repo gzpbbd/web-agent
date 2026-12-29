@@ -433,6 +433,8 @@ export interface AssistantMeta {
   model?: string;
   steps?: number;
   tools?: ToolTrace[];
+  /** 最后一步的思考原文（DeepSeek / GLM 等 thinking 模型才有）。 */
+  reasoning?: string;
   interrupted?: boolean;
   /** Set when the loop stopped because it reached the step budget. */
   stopReason?: "max_steps";
@@ -578,6 +580,8 @@ export interface LlmMessageLike {
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
   tool_call_id?: string;
   name?: string;
+  /** thinking 模型 assistant 消息的思考原文（回传给 API 用）。 */
+  reasoning_content?: string;
 }
 
 export interface LlmRequestPreview {

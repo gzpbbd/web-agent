@@ -142,7 +142,14 @@ function lastSeen(value: string | null): string {
 <template>
   <Transition name="fade">
     <div v-if="state.deviceDialogOpen" class="modal-backdrop" @click.self="closeDeviceDialog">
-      <div class="modal device-modal" role="dialog" aria-modal="true" aria-label="设备">
+      <div
+        v-focus-trap
+        class="modal device-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设备"
+        @keydown.esc="closeDeviceDialog"
+      >
         <div class="modal-head">
           <div class="modal-title">
             <Monitor :size="16" />
@@ -170,7 +177,7 @@ function lastSeen(value: string | null): string {
                     maxlength="40"
                     aria-label="设备新名称"
                     @keydown.enter.prevent="commitRename"
-                    @keydown.esc.prevent="cancelRename"
+                    @keydown.esc.prevent.stop="cancelRename"
                     @blur="commitRename"
                   />
                 </template>
@@ -686,5 +693,39 @@ function lastSeen(value: string | null): string {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
+}
+
+@media (max-width: 720px) {
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .modal {
+    max-height: calc(100vh - 20px);
+    padding: 16px 14px 14px;
+  }
+
+  /* 触屏：关闭、重命名、展开命令这些图标按钮放大到好点按的尺寸。 */
+  .modal-close,
+  .device-rename {
+    width: 40px;
+    height: 40px;
+  }
+
+  .device-launch {
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
+  }
+
+  .device-row {
+    padding: 10px;
+  }
+
+  .copy-button {
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 12px;
+  }
 }
 </style>

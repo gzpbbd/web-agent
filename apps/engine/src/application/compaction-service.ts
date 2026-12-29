@@ -42,6 +42,7 @@ function toCompactionMessage(message: MessageDto): CompactionMessage {
     toolCalls: message.toolCalls,
     toolCallId: message.toolCallId,
     name: message.name,
+    reasoning: message.meta?.reasoning,
   };
 }
 

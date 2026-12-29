@@ -35,8 +35,47 @@ const runLabel = computed(() => {
   if (!value) return "没有运行记录";
   const index = trace.value!.runs.indexOf(value) + 1;
   const tokens = value.usage?.totalTokens;
-  return `#${index} · ${value.status}${tokens ? ` · ${tokens.toLocaleString("en-US")} tokens` : ""}`;
+  return `#${index} · ${runStatusLabel(value.status)}${tokens ? ` · ${tokens.toLocaleString("en-US")} tokens` : ""}`;
 });
+
+/* v10：轨迹里的枚举值统一显示中文，不把后端字段名直接甩给用户。 */
+const RUN_STATUS_LABEL: Record<string, string> = {
+  queued: "排队中",
+  running: "运行中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+const PERMISSION_LABEL: Record<string, string> = {
+  auto: "自动审批",
+  manual: "手动审批",
+  "full-access": "完全访问",
+};
+const ROLE_LABEL: Record<string, string> = { user: "用户", assistant: "助手", tool: "工具" };
+const STEP_KIND_LABEL: Record<string, string> = {
+  run: "运行",
+  compaction: "压缩",
+  approval: "审批",
+  subagent: "子智能体",
+  plan: "计划",
+  tool: "工具",
+};
+
+function runStatusLabel(status: string | null | undefined): string {
+  return (status && RUN_STATUS_LABEL[status]) || status || "未知";
+}
+
+function permissionLabel(mode: string): string {
+  return PERMISSION_LABEL[mode] ?? mode;
+}
+
+function roleLabel(role: string): string {
+  return ROLE_LABEL[role] ?? role;
+}
+
+function stepKindLabel(kind: string): string {
+  return STEP_KIND_LABEL[kind] ?? kind;
+}
 
 const toolCount = computed(
   () => trace.value?.events.filter((event) => event.type === "tool.finished").length ?? 0,
@@ -294,7 +333,15 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
 
 <template>
   <Transition name="drawer">
-    <aside v-if="state.traceOpen" class="trace-drawer" role="dialog" aria-modal="true" aria-label="执行轨迹">
+    <aside
+      v-if="state.traceOpen"
+      v-focus-trap
+      class="trace-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-label="执行轨迹"
+      @keydown.esc="closeTrace"
+    >
       <header class="drawer-head">
         <div class="drawer-title">
           <p class="eyebrow">EXECUTION TRACE</p>
@@ -314,7 +361,7 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
           <span>运行</span>
           <select :value="trace.runId ?? ''" @change="openTrace(($event.target as HTMLSelectElement).value || null)">
             <option v-for="(item, index) in [...trace.runs].reverse()" :key="item.id" :value="item.id">
-              #{{ trace.runs.length - index }} · {{ item.status }} · {{ item.createdAt.slice(11, 19) }}
+              #{{ trace.runs.length - index }} · {{ runStatusLabel(item.status) }} · {{ item.createdAt.slice(11, 19) }}
             </option>
           </select>
           <ChevronDown :size="12" />
@@ -323,8 +370,8 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
           <span class="stat">{{ runLabel }}</span>
           <span v-if="stepCount" class="stat">{{ stepCount }} 步</span>
           <span class="stat">{{ toolCount }} 次工具</span>
-          <span class="stat">{{ trace.deltaEventCount }} 个 delta 批次</span>
-          <span class="stat">{{ trace.permissionMode }}</span>
+          <span class="stat">{{ trace.deltaEventCount }} 个流式片段</span>
+          <span class="stat">{{ permissionLabel(trace.permissionMode) }}</span>
         </div>
       </div>
 
@@ -363,7 +410,7 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
               </div>
               <details class="step-card" :open="step.kind === 'tool' && step.status === 'failed'">
                 <summary>
-                  <span class="step-kind">{{ step.kind }}</span>
+                  <span class="step-kind">{{ stepKindLabel(step.kind) }}</span>
                   <span class="step-title">{{ step.title }}</span>
                   <span v-if="step.durationMs !== undefined" class="step-meta">{{ formatDuration(step.durationMs) }}</span>
                   <ChevronDown :size="12" class="chevron" />
@@ -389,7 +436,7 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
           <ol v-else-if="tab === 'messages'" class="msg-list">
             <li v-for="message in trace.messages" :key="message.id" class="msg" :class="`role-${message.role}`">
               <div class="msg-head">
-                <span class="role">{{ message.role }}</span>
+                <span class="role">{{ roleLabel(message.role) }}</span>
                 <span v-if="message.name" class="mono">{{ message.name }}</span>
                 <span class="ordinal">#{{ message.ordinal }}</span>
                 <span v-if="message.meta?.steps" class="ordinal">{{ message.meta.steps }} 步</span>
@@ -432,7 +479,8 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
           <!-- HTTP -->
           <div v-else-if="tab === 'http'" class="http-pane">
             <div v-if="trace.httpLogs.length === 0" class="empty">
-              没有记录到 HTTP 请求。在 .env 里设置 HTTP_LOG_ENABLED=true 后重启引擎即可记录。
+              这次运行没有留下 LLM 请求日志。请求日志是服务端的调试开关（HTTP_LOG_ENABLED），
+              由部署者决定是否开启；没开启时可以在「LLM 请求」页看到根据消息重建的请求体。
             </div>
             <template v-else>
               <div class="log-list">
@@ -471,7 +519,7 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
             <li v-for="child in trace.children" :key="child.threadId" class="child">
               <div class="child-main">
                 <span class="child-label">{{ child.label ?? "子智能体" }}</span>
-                <span class="badge status">{{ child.status ?? "unknown" }}</span>
+                <span class="badge status">{{ child.status ? runStatusLabel(child.status) : "未开始" }}</span>
                 <span class="mono child-id">{{ child.threadId.slice(0, 8) }}</span>
               </div>
               <button class="pill" type="button" @click="openSubagentTrace(child.threadId)">

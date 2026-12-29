@@ -74,8 +74,19 @@ const modelFilter = ref("");
 const discoverNote = ref("");
 const discoverError = ref("");
 const filteredModels = computed(() => filterDiscoveredModels(discovered.value, modelFilter.value));
+/** 拉取模型列表时的鉴权失败（Key 写错 / 没权限）——保存前要再确认一次。 */
+const discoverAuthFailed = computed(() => /HTTP (401|403)/.test(discoverError.value));
 /** v10：拉取到的模型可多选，一次把同厂商的一批模型都加进来。 */
 const selectedIds = ref<string[]>([]);
+
+/** 拉取模型列表失败后，保存模型前再确认一次：Key 错了模型能建出来，但对话一定失败。 */
+function confirmDespiteDiscoverError(): boolean {
+  if (!discoverError.value) return true;
+  const hint = discoverAuthFailed.value ? "API Key 可能无效或无权限（" + discoverError.value + "）。" : "";
+  return window.confirm(
+    `${hint}\n\n仍然保存吗？保存后可以在模型列表里再改 API Key。`,
+  );
+}
 
 function toggleSelect(id: string): void {
   selectedIds.value = selectedIds.value.includes(id)
@@ -205,6 +216,7 @@ async function fetchModels(): Promise<void> {
 /** v10：把勾选的模型一次性加进来（每个模型用各自的上下文窗口）。 */
 async function addSelectedModels(): Promise<void> {
   if (!provider.value || modelBusy.value || selectedIds.value.length === 0) return;
+  if (!confirmDespiteDiscoverError()) return;
   modelError.value = "";
   modelBusy.value = true;
   let added = 0;
@@ -268,6 +280,7 @@ async function saveModel(): Promise<void> {
     modelError.value = "新建模型必须填写 API Key";
     return;
   }
+  if (creating && !confirmDespiteDiscoverError()) return;
   modelBusy.value = true;
   try {
     const payload = {
@@ -331,7 +344,14 @@ watch(
 <template>
   <Transition name="fade">
     <div v-if="state.settingsOpen" class="settings-backdrop" @click.self="closeSettings">
-      <div class="settings-modal" role="dialog" aria-modal="true" aria-label="设置">
+      <div
+        v-focus-trap
+        class="settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置"
+        @keydown.esc="closeSettings"
+      >
         <header class="settings-head">
           <h2>设置</h2>
           <button class="settings-close" type="button" aria-label="关闭设置" @click="closeSettings">
@@ -1249,17 +1269,21 @@ watch(
   }
 
   .btn {
-    height: 36px;
+    height: 40px;
   }
 
   .icon-btn {
-    flex-basis: 36px;
-    width: 36px;
-    height: 36px;
+    flex-basis: 40px;
+    width: 40px;
+    height: 40px;
   }
 
   .model-key {
     display: none;
+  }
+
+  .settings-nav button {
+    height: 40px;
   }
 }
 </style>

@@ -21,7 +21,7 @@ async function decide(approved: boolean): Promise<void> {
 
 <template>
   <div v-if="approval" class="approval-backdrop" @click.self="decide(false)">
-    <div class="approval-modal" role="dialog" aria-modal="true" aria-label="工具审批">
+    <div v-focus-trap class="approval-modal" role="dialog" aria-modal="true" aria-label="工具审批">
       <div class="approval-head">
         <div>
           <p class="approval-eyebrow">TOOL APPROVAL</p>
