@@ -123,7 +123,7 @@ const threadService = new ThreadService(store, worker, {
   tokenSecret: env.deviceTokenSecret,
   localDeviceEnabled: env.localDeviceEnabled,
 });
-const trace = new TraceService(store);
+const trace = new TraceService(store, tools.specs());
 const app = await buildEngineServer({ env, store, threadService, trace, schedules: scheduleService });
 
 worker.start();

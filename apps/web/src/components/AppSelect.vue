@@ -32,13 +32,33 @@ const open = ref(false);
 const root = ref<HTMLElement | null>(null);
 const menu = ref<HTMLElement | null>(null);
 const trigger = ref<HTMLButtonElement | null>(null);
+/** 菜单越出视口时的水平修正量（px）。 */
+const menuShift = ref(0);
 
 const current = computed(() => props.options.find((option) => option.value === props.modelValue));
 
 function close(restoreFocus = false): void {
   if (!open.value) return;
   open.value = false;
+  menuShift.value = 0;
   if (restoreFocus) trigger.value?.focus();
+}
+
+/**
+ * 打开后量一下菜单：窄屏上靠右对齐的菜单可能跑到屏幕左边（或反过来），
+ * 用 margin-left 把它推回视口内（不用 transform，避免和弹出动画冲突）。
+ */
+function positionMenu(): void {
+  menuShift.value = 0;
+  const element = menu.value;
+  if (!element) return;
+  const rect = element.getBoundingClientRect();
+  const viewport = document.documentElement.clientWidth;
+  const margin = 8;
+  let shift = 0;
+  if (rect.left < margin) shift = margin - rect.left;
+  else if (rect.right > viewport - margin) shift = viewport - margin - rect.right;
+  if (shift !== 0) menuShift.value = shift;
 }
 
 function toggle(): void {
@@ -49,6 +69,7 @@ function toggle(): void {
       const selected = menu.value?.querySelector<HTMLButtonElement>(".app-select-option.selected");
       const first = menu.value?.querySelector<HTMLButtonElement>(".app-select-option:not(:disabled)");
       (selected ?? first)?.focus();
+      positionMenu();
     });
   }
 }
@@ -127,7 +148,14 @@ watch(
       <ChevronDown :size="12" class="app-select-chevron" />
     </button>
     <Transition name="pop">
-      <ul v-if="open" ref="menu" class="app-select-menu" role="listbox" :aria-label="label">
+      <ul
+        v-if="open"
+        ref="menu"
+        class="app-select-menu"
+        role="listbox"
+        :aria-label="label"
+        :style="menuShift ? { marginLeft: `${menuShift}px` } : undefined"
+      >
         <li v-for="option in options" :key="option.value">
           <button
             class="app-select-option"

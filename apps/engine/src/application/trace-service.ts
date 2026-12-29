@@ -6,6 +6,7 @@ import type {
   RunDto,
 } from "@web-agent/contracts";
 import { buildContextMessage, buildSystemPrompt } from "../domain/system-prompt.ts";
+import type { ModelToolSpec } from "../domain/model.ts";
 import type {
   EngineStore,
   RunRecord,
@@ -71,7 +72,11 @@ function toLlmMessage(message: MessageDto): LlmMessageLike | null {
  * labelled as such.
  */
 export class TraceService {
-  constructor(private readonly store: EngineStore) {}
+  constructor(
+    private readonly store: EngineStore,
+    /** 本进程注册的工具：重建请求体时填进 tools，导出的 JSON 才是可回放的完整请求。 */
+    private readonly toolSpecs: readonly ModelToolSpec[] = [],
+  ) {}
 
   async build(threadId: string, runId?: string | null): Promise<ConversationTraceDto | null> {
     const thread = await this.store.getThread(threadId);
@@ -182,7 +187,10 @@ export class TraceService {
       url: `${run.modelConfig.baseUrl.replace(/\/+$/, "")}/chat/completions`,
       model: run.modelConfig.model,
       messages: [{ role: "system", content: system }, ...(context ? [context] : []), ...history],
-      tools: [],
+      tools: this.toolSpecs.map((tool) => ({
+        type: "function",
+        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+      })),
     };
   }
 }

@@ -41,6 +41,8 @@ tool call
 - 执行：`AgentLoop` 在执行非读工具前调用 `permissions.request`；worker 用 `engine_approvals` 落库并轮询。
 - 管理 API：`GET /api/approvals`、`POST /api/approvals/:id/decision`、`PATCH /api/conversations/:id {permissionMode}`。
 - UI：`Composer` 底部的权限下拉（按当前会话权限着色）+ `ApprovalDialog` 弹窗（轮询 pending 列表）。
+- 审批弹窗的交互（v10）：焦点陷阱圈在弹窗内、初始焦点落在「拒绝」；**Esc = 拒绝**（带「按 Esc 取消这次调用」提示）；
+  点击遮罩空白不再等于拒绝（避免误触）；右上角风险标签显示中文（只读 / 计划 / 写入 / 命令 / 网络）。
 
 ## 审计
 

@@ -718,6 +718,12 @@ function lastSeen(value: string | null): string {
     height: 40px;
   }
 
+  .device-delete {
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
+  }
+
   .device-row {
     padding: 10px;
   }

@@ -216,6 +216,31 @@ const steps = computed<StepRow[]>(() => {
         }
         break;
       }
+      case "run.completed":
+        rows.push({
+          key: `completed-${event.runId}`,
+          kind: "run",
+          title: `运行完成${event.usage ? ` · ${event.usage.totalTokens.toLocaleString("en-US")} tokens` : ""}`,
+          status: "ok",
+        });
+        break;
+      case "run.failed":
+        rows.push({
+          key: `failed-${event.runId}`,
+          kind: "run",
+          title: "运行失败",
+          detail: event.error,
+          status: "failed",
+        });
+        break;
+      case "run.cancelled":
+        rows.push({
+          key: `cancelled-${event.runId}`,
+          kind: "run",
+          title: "运行已取消",
+          detail: event.reason ?? undefined,
+        });
+        break;
       default:
         break;
     }
@@ -257,9 +282,14 @@ function pretty(value: unknown): string {
   }
 }
 
-const requestBodyText = computed(() =>
-  trace.value?.llmRequest ? pretty(trace.value.llmRequest) : "",
-);
+/** 可直接回放的请求体（model + messages + tools），不含 source / url 这些界面字段。 */
+const requestBody = computed(() => {
+  const request = trace.value?.llmRequest;
+  if (!request) return null;
+  return { model: request.model, messages: request.messages, tools: request.tools };
+});
+
+const requestBodyText = computed(() => (requestBody.value ? pretty(requestBody.value) : ""));
 
 const curlCommand = computed(() => {
   const request = trace.value?.llmRequest;
@@ -296,10 +326,8 @@ function exportTrace(): void {
 }
 
 function exportRequest(): void {
-  const request = trace.value?.llmRequest;
-  if (!request) return;
-  const body = { model: request.model, messages: request.messages, tools: request.tools };
-  download("llm-request.json", pretty(body));
+  if (!requestBody.value) return;
+  download("llm-request.json", pretty(requestBody.value));
 }
 
 async function copy(text: string, key: string): Promise<void> {
@@ -479,8 +507,8 @@ const tabs = computed<Array<{ id: Tab; label: string; count?: number }>>(() => [
           <!-- HTTP -->
           <div v-else-if="tab === 'http'" class="http-pane">
             <div v-if="trace.httpLogs.length === 0" class="empty">
-              这次运行没有留下 LLM 请求日志。请求日志是服务端的调试开关（HTTP_LOG_ENABLED），
-              由部署者决定是否开启；没开启时可以在「LLM 请求」页看到根据消息重建的请求体。
+              这次运行没有留下 LLM 请求日志。请求日志是部署者决定是否开启的服务端调试功能；
+              没开启时可以在「LLM 请求」页看到根据消息重建的请求体。
             </div>
             <template v-else>
               <div class="log-list">
@@ -1161,6 +1189,18 @@ pre {
 
   .log-row {
     grid-template-columns: 1fr 1fr;
+  }
+
+  /* 触屏：关闭按钮 40×40、tab 加高到 44，方便点按。 */
+  .icon-button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .tab {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
   }
 }
 </style>

@@ -1,11 +1,40 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { decideApproval, state } from "../stores/chat";
 
 /** 只处理工具权限审批；ask_user 的提问由输入区的 QuestionComposer 负责。 */
 const approval = computed(() => state.pendingApprovals[0] ?? null);
 const reason = ref("");
 const busy = ref(false);
+const denyButton = ref<HTMLButtonElement | null>(null);
+
+/** 风险枚举本地化（read / plan / write / shell / network）。 */
+const RISK_LABEL: Record<string, string> = {
+  read: "只读",
+  plan: "计划",
+  write: "写入",
+  shell: "命令",
+  network: "网络",
+};
+const riskLabel = computed(() => {
+  const risk = approval.value?.risk ?? "";
+  return RISK_LABEL[risk] ?? risk;
+});
+
+/** Esc = 拒绝这次工具调用（明确按键，不会像点遮罩那样误触）。 */
+function onEscape(): void {
+  if (busy.value) return;
+  void decide(false);
+}
+
+// 弹窗出现时把初始焦点放在「拒绝」上（破坏性最小的选项），而不是备注输入框。
+watch(
+  approval,
+  (value) => {
+    if (value) void nextTick(() => denyButton.value?.focus({ preventScroll: true }));
+  },
+  { immediate: true },
+);
 
 async function decide(approved: boolean): Promise<void> {
   if (!approval.value || busy.value) return;
@@ -20,14 +49,21 @@ async function decide(approved: boolean): Promise<void> {
 </script>
 
 <template>
-  <div v-if="approval" class="approval-backdrop" @click.self="decide(false)">
-    <div v-focus-trap class="approval-modal" role="dialog" aria-modal="true" aria-label="工具审批">
+  <div v-if="approval" class="approval-backdrop">
+    <div
+      v-focus-trap
+      class="approval-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="工具审批"
+      @keydown.esc.prevent="onEscape"
+    >
       <div class="approval-head">
         <div>
           <p class="approval-eyebrow">TOOL APPROVAL</p>
           <h2>需要你的确认</h2>
         </div>
-        <span class="approval-risk" :class="`risk-${approval.risk}`">{{ approval.risk }}</span>
+        <span class="approval-risk" :class="`risk-${approval.risk}`">{{ riskLabel }}</span>
       </div>
       <p class="approval-copy">
         Agent 想执行 <code>{{ approval.toolName }}</code>。允许后会继续执行；拒绝不会中断会话，
@@ -39,7 +75,14 @@ async function decide(approved: boolean): Promise<void> {
         <input v-model="reason" placeholder="例如：只允许这一条命令" />
       </label>
       <div class="approval-actions">
-        <button class="approval-btn secondary" type="button" :disabled="busy" @click="decide(false)">
+        <span class="approval-hint">按 Esc 取消这次调用</span>
+        <button
+          ref="denyButton"
+          class="approval-btn secondary"
+          type="button"
+          :disabled="busy"
+          @click="decide(false)"
+        >
           拒绝
         </button>
         <button class="approval-btn primary" type="button" :disabled="busy" @click="decide(true)">
@@ -175,7 +218,14 @@ async function decide(approved: boolean): Promise<void> {
 .approval-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
+}
+
+.approval-hint {
+  margin-right: auto;
+  color: var(--faint);
+  font-size: 11px;
 }
 
 .approval-btn {

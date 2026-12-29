@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Brain, Check, Copy, GitFork, ListTree, LoaderCircle, Paperclip, RotateCcw } from "lucide-vue-next";
+import { Brain, Check, ChevronRight, Copy, GitFork, ListTree, LoaderCircle, Paperclip, RotateCcw } from "lucide-vue-next";
 import type { MessageDto } from "@web-agent/contracts";
 import BrandMark from "./BrandMark.vue";
 import MarkdownContent from "./MarkdownContent.vue";
@@ -174,6 +174,7 @@ function openRunTrace(runId: string | null | undefined): void {
               <summary class="reasoning-summary">
                 <Brain :size="13" />
                 <span>思考过程</span>
+                <ChevronRight :size="12" class="reasoning-chevron" />
               </summary>
               <div class="reasoning-body">{{ step.reasoning }}</div>
             </details>
@@ -364,7 +365,8 @@ function openRunTrace(runId: string | null | undefined): void {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 6px 2px 0;
+  min-height: 32px;
+  padding: 4px 8px 4px 2px;
   color: var(--faint);
   font-size: 12px;
   line-height: 1.5;
@@ -379,6 +381,15 @@ function openRunTrace(runId: string | null | undefined): void {
 
 .reasoning-summary:hover {
   color: var(--ink-soft);
+}
+
+.reasoning-chevron {
+  flex: 0 0 auto;
+  transition: transform 0.16s var(--ease);
+}
+
+.reasoning-block[open] .reasoning-chevron {
+  transform: rotate(90deg);
 }
 
 .reasoning-block[open] .reasoning-summary {
@@ -548,6 +559,12 @@ function openRunTrace(runId: string | null | undefined): void {
 @media (max-width: 620px) {
   .user-row {
     padding-left: 6%;
+  }
+
+  /* 触屏：思考过程的可点区域放大到 40px 高。 */
+  .reasoning-summary {
+    min-height: 40px;
+    padding: 8px 10px 8px 2px;
   }
 
   .user-cluster {

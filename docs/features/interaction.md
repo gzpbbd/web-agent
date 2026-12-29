@@ -140,6 +140,12 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 | 账号菜单键盘可用 | 账号菜单支持 ↑/↓/Home/End 移动、Esc 关闭并回焦；触发器补 `aria-haspopup="menu"` |
 | 401 控制台噪音 | 未登录首屏先调 `/api/auth/me`（200 `{user:null}`）而不是去撞 `/api/bootstrap` 的 401；`refreshHealth` 未登录时不拉设备列表 |
 | 上传失败不留空会话 | 为了上传才新建的会话（`attachFiles` 里 `createdId`）在上传失败时会被删掉并回到新会话草稿，不在侧栏留下一条没有消息的会话 |
+| 下拉菜单不出屏 | `AppSelect` / 工作区 popover 打开后量一次 `getBoundingClientRect()`，左右越界就用 `margin-left` 推回视口内（不用 transform，避免和弹出动画打架） |
+| 思考过程可点区域 | 「思考过程」summary 加 chevron（展开旋转 90°）、桌面 32px 高、手机 40px 高 |
+| 审批弹窗不再误拒 | 去掉「点遮罩 = 拒绝」；Esc = 拒绝并提示「按 Esc 取消这次调用」；初始焦点落在「拒绝」（破坏性最小的选项）；风险枚举本地化（只读 / 计划 / 写入 / 命令 / 网络） |
+| 轨迹更完整 | 「步骤」里补上 `run.completed / run.failed / run.cancelled`；重建的 LLM 请求带上工具定义（`TraceService` 接收 `tools.specs()`），「复制 JSON」只复制 `{ model, messages, tools }` 请求体（不含 `source` / `url`） |
+| 附件入口一致 | 远程 / 公开设备工作区：附件按钮禁用，拖拽上传也在 `attachFiles` 里统一拦截并给同一条提示（不再先建会话再 400 回滚） |
+| 改 Key 清旧错 | 模型表单改了 API Key / Base URL 后，上一次的拉取结果与 401 报错都清空，需要重新拉取 |
 
 ## 测试
 

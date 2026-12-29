@@ -31,7 +31,7 @@ const subtitle = computed(() =>
   mode.value === "login"
     ? "用用户名或邮箱 + 密码登录"
     : mode.value === "register"
-      ? "用邮箱验证码注册（配了 SMTP 会发邮件，没配会直接显示验证码）"
+      ? "用邮箱验证码注册新账号"
       : "通过注册邮箱收验证码，设置新密码",
 );
 
@@ -181,7 +181,7 @@ async function submitForgot(): Promise<void> {
       <form v-if="mode === 'login'" class="auth-form" @submit.prevent="submitLogin">
         <label class="auth-field">
           <span>用户名或邮箱</span>
-          <input v-model="account" type="text" autocomplete="username" placeholder="alice 或 alice@web-agent.local" />
+          <input v-model="account" type="text" autocomplete="username" placeholder="请输入用户名或邮箱" />
         </label>
         <label class="auth-field">
           <span>密码</span>

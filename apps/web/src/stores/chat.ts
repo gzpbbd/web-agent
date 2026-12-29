@@ -1212,6 +1212,15 @@ export async function attachFiles(files: File[]): Promise<void> {
     notify("请先选择工作区和模型，再上传文件", "error");
     return;
   }
+  // 附件只会写进「本机设备」的工作区。输入框的附件按钮被禁用只是 UI 提示，
+  // 拖拽上传也走这里，所以在 store 里统一拦截（远程 / 公开设备暂不支持）。
+  const workspaceId = currentConversation.value?.workspaceId ?? state.selectedWorkspaceId;
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  const device = workspace ? state.devices.find((item) => item.id === workspace.deviceId) : null;
+  if (device?.kind !== "local") {
+    notify("暂不支持向远程设备上的工作区上传文件，请使用本机工作区", "error");
+    return;
+  }
   state.uploading = true;
   /** 本次上传是否是「为了传文件才刚建的空会话」：失败时要把它删掉。 */
   let createdId: string | null = null;

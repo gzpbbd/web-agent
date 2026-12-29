@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowLeft, ChevronDown, Folder, Plus, X } from "lucide-vue-next";
 import type { WorkspaceDto } from "@web-agent/contracts";
 import {
@@ -23,6 +23,27 @@ const open = ref(false);
 const mode = ref<"list" | "pick">("list");
 const anchor = ref<HTMLElement | null>(null);
 const popover = ref<HTMLElement | null>(null);
+/** 面板越出视口时的水平修正量（px）。 */
+const popoverShift = ref(0);
+
+/** 打开后量一下面板：窄屏上锚点靠右时会顶出屏幕，用 margin-left 推回视口内。 */
+function positionPopover(): void {
+  popoverShift.value = 0;
+  const element = popover.value;
+  if (!element) return;
+  const rect = element.getBoundingClientRect();
+  const viewport = document.documentElement.clientWidth;
+  const margin = 8;
+  let shift = 0;
+  if (rect.left < margin) shift = margin - rect.left;
+  else if (rect.right > viewport - margin) shift = viewport - margin - rect.right;
+  if (shift !== 0) popoverShift.value = shift;
+}
+
+watch(open, (value) => {
+  if (value) void nextTick(positionPopover);
+  else popoverShift.value = 0;
+});
 
 interface DeviceGroup {
   deviceId: string;
@@ -116,7 +137,14 @@ function remove(deviceId: string): void {
     </button>
 
     <Transition name="pop">
-      <div v-if="open" ref="popover" class="ws-popover" role="dialog" aria-label="本会话的工作区">
+      <div
+        v-if="open"
+        ref="popover"
+        class="ws-popover"
+        role="dialog"
+        aria-label="本会话的工作区"
+        :style="popoverShift ? { marginLeft: `${popoverShift}px` } : undefined"
+      >
         <template v-if="mode === 'list'">
           <p class="pop-title">本会话的工作区</p>
           <ul class="ws-list">

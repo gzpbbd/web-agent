@@ -88,6 +88,14 @@ function confirmDespiteDiscoverError(): boolean {
   );
 }
 
+// 改了 Key / Base URL 后，上一次拉取的结果和报错都作废（避免还弹旧的 401 提示）。
+watch(
+  () => [form.apiKey, form.baseUrl],
+  () => {
+    if (discoverError.value || discovered.value.length > 0) resetDiscovery();
+  },
+);
+
 function toggleSelect(id: string): void {
   selectedIds.value = selectedIds.value.includes(id)
     ? selectedIds.value.filter((item) => item !== id)
