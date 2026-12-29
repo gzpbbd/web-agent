@@ -1213,17 +1213,20 @@ export async function attachFiles(files: File[]): Promise<void> {
     return;
   }
   state.uploading = true;
+  /** 本次上传是否是「为了传文件才刚建的空会话」：失败时要把它删掉。 */
+  let createdId: string | null = null;
   try {
     let conversationId = state.currentId;
     if (!conversationId) {
-    const { conversation } = await api.createConversation({
-      workspaceId: state.selectedWorkspaceId,
-      modelId: state.selectedModelId,
-      permissionMode: state.draftPermissionMode,
-    });
+      const { conversation } = await api.createConversation({
+        workspaceId: state.selectedWorkspaceId,
+        modelId: state.selectedModelId,
+        permissionMode: state.draftPermissionMode,
+      });
       upsertConversation(conversation);
       state.currentId = conversation.id;
       conversationId = conversation.id;
+      createdId = conversation.id;
       syncConversationUrl(conversation.id, "push");
       safeLocalSet("wa.lastConversation", conversation.id);
       persistConversation(conversation.id);
@@ -1239,6 +1242,10 @@ export async function attachFiles(files: File[]): Promise<void> {
     state.focusTick += 1;
   } catch (error) {
     notify(`上传失败：${errorMessage(error)}`, "error");
+    // 为了上传才新建的会话还是空的：传失败就删掉，别在侧栏留下一条没有消息的会话。
+    if (createdId && state.currentId === createdId) {
+      await deleteConversation(createdId).catch(() => undefined);
+    }
   } finally {
     state.uploading = false;
   }

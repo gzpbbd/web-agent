@@ -139,6 +139,7 @@ POST /api/conversations/:id/fork { throughOrdinal?, title? }
 | 轨迹中文文案 | 运行状态、权限模式、消息角色、步骤类型（tool → 工具 …）统一中文；HTTP 空态改成用户能看懂的说明（请求日志是部署者的调试开关），不再叫用户去改 `.env` |
 | 账号菜单键盘可用 | 账号菜单支持 ↑/↓/Home/End 移动、Esc 关闭并回焦；触发器补 `aria-haspopup="menu"` |
 | 401 控制台噪音 | 未登录首屏先调 `/api/auth/me`（200 `{user:null}`）而不是去撞 `/api/bootstrap` 的 401；`refreshHealth` 未登录时不拉设备列表 |
+| 上传失败不留空会话 | 为了上传才新建的会话（`attachFiles` 里 `createdId`）在上传失败时会被删掉并回到新会话草稿，不在侧栏留下一条没有消息的会话 |
 
 ## 测试
 

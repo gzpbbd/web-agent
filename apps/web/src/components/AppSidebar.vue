@@ -178,7 +178,7 @@ onMounted(() => document.addEventListener("click", onDocumentClick));
 onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
 
 async function installFromMenu(): Promise<void> {
-  accountMenuOpen.value = false;
+  closeAccountMenu();
   if (pwa.canInstall) {
     const outcome = await promptInstall();
     if (outcome === "accepted") notify("正在安装到主屏幕…", "success");
@@ -190,13 +190,22 @@ async function installFromMenu(): Promise<void> {
 }
 
 function openSettingsFromMenu(): void {
-  accountMenuOpen.value = false;
+  closeAccountMenu();
   openSettings();
 }
 
 async function logoutFromMenu(): Promise<void> {
-  accountMenuOpen.value = false;
+  closeAccountMenu();
   await signOut();
+}
+
+/**
+ * 关闭菜单并把焦点还给触发按钮：菜单项随后会被移除，若不先还原焦点，
+ * 弹层（设置）关闭时 v-focus-trap 就没有可以还回焦点的元素。
+ */
+function closeAccountMenu(): void {
+  accountMenuOpen.value = false;
+  accountAnchor.value?.querySelector<HTMLElement>(".account-trigger")?.focus({ preventScroll: true });
 }
 
 /* -------------------------- 会话重命名 / 删除 ----------------------- */
