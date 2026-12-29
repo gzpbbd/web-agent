@@ -61,6 +61,46 @@ async function startFakeOpenAI(
   };
 }
 
+/** 按延迟逐段吐 SSE 的假模型服务，用来验证「空闲超时」：只要流还有进展就不该超时。 */
+async function startSlowOpenAI(
+  chunks: Array<{ text: string; delayMs: number }>,
+  captured: CapturedRequest[],
+): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  const handler = (request: IncomingMessage, response: ServerResponse): void => {
+    let raw = "";
+    request.on("data", (part: Buffer) => {
+      raw += part.toString("utf8");
+    });
+    request.on("end", () => {
+      captured.push({
+        url: request.url ?? "",
+        authorization: request.headers.authorization,
+        body: JSON.parse(raw) as CapturedRequest["body"],
+      });
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      (async () => {
+        for (const chunk of chunks) {
+          if (chunk.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, chunk.delayMs));
+          if (response.writableEnded) return;
+          response.write(chunk.text);
+        }
+        response.end();
+      })();
+    });
+  };
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      }),
+  };
+}
+
 function makeProvider(baseUrl: string, timeoutMs = 5000): OpenAICompatibleProvider {
   return new OpenAICompatibleProvider({
     baseUrl,
@@ -253,6 +293,53 @@ test("OpenAI-compatible adapter streams reasoning_content and echoes it back on 
     assert.equal(echoed.reasoning_content, "先想一下");
     // 没有思考内容的普通消息不带这个字段。
     assert.equal("reasoning_content" in captured[1]!.body.messages[0]!, false);
+  } finally {
+    await server.close();
+  }
+});
+
+test("OpenAI-compatible adapter 的空闲超时会随着流式数据重置（长思考/长回答不会被总时长掐断）", async () => {
+  const captured: CapturedRequest[] = [];
+  // 每一段间隔 150ms < timeoutMs 300ms，但总时长 450ms > 300ms：按空闲超时应当成功。
+  const server = await startSlowOpenAI(
+    [
+      { text: sse({ choices: [{ delta: { reasoning_content: "想" } }] }), delayMs: 0 },
+      { text: sse({ choices: [{ delta: { reasoning_content: "好了" } }] }), delayMs: 150 },
+      { text: sse({ choices: [{ delta: { content: "答案" } }] }), delayMs: 150 },
+      { text: sse({ choices: [{ delta: { content: "。" } }] }), delayMs: 150 },
+      { text: sse("[DONE]"), delayMs: 0 },
+    ],
+    captured,
+  );
+  try {
+    const provider = makeProvider(server.baseUrl, 300);
+    const parts = await collect(provider, [{ role: "user", content: "慢慢说" }]);
+    const text = parts
+      .filter((part): part is Extract<ModelStreamPart, { type: "text_delta" }> => part.type === "text_delta")
+      .map((part) => part.delta)
+      .join("");
+    assert.equal(text, "答案。");
+  } finally {
+    await server.close();
+  }
+});
+
+test("OpenAI-compatible adapter 在长时间没有任何数据时按空闲超时报错", async () => {
+  const captured: CapturedRequest[] = [];
+  // 发一段后彻底停住：超过 timeoutMs 没有新数据 → TIMEOUT。
+  const server = await startSlowOpenAI(
+    [
+      { text: sse({ choices: [{ delta: { content: "开" } }] }), delayMs: 0 },
+      { text: sse("[DONE]"), delayMs: 5000 },
+    ],
+    captured,
+  );
+  try {
+    const provider = makeProvider(server.baseUrl, 300);
+    await assert.rejects(
+      collect(provider, [{ role: "user", content: "卡住" }]),
+      /模型请求超时（300ms 无响应）/,
+    );
   } finally {
     await server.close();
   }

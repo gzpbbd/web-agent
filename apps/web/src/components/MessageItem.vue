@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Brain, Check, ChevronRight, Copy, GitFork, ListTree, LoaderCircle, Paperclip, RotateCcw } from "lucide-vue-next";
 import type { MessageDto } from "@web-agent/contracts";
 import BrandMark from "./BrandMark.vue";
@@ -82,6 +82,36 @@ const thinkingLabel = computed(() => {
     ? "正在处理工具结果…"
     : "正在思考…";
 });
+
+/**
+ * 「正在思考」已经持续了多久。thinking 模型（GLM / DeepSeek 等）常常先思考
+ * 一两分钟才输出第一个字，只转圈会让人以为卡死了，这里把已等待的秒数亮出来。
+ */
+const waitingSeconds = ref(0);
+let waitingTimer: ReturnType<typeof setInterval> | null = null;
+const isWaiting = computed(() => Boolean(props.live) && (showThinking.value || waitingAfterTools.value));
+
+function stopWaitingTimer(): void {
+  if (waitingTimer) {
+    clearInterval(waitingTimer);
+    waitingTimer = null;
+  }
+}
+
+watch(
+  isWaiting,
+  (waiting) => {
+    stopWaitingTimer();
+    waitingSeconds.value = 0;
+    if (!waiting) return;
+    waitingTimer = setInterval(() => {
+      waitingSeconds.value += 1;
+    }, 1000);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(stopWaitingTimer);
 
 /** Cursor only on the latest text block. */
 const lastTextIndex = computed(() => {
@@ -187,6 +217,7 @@ function openRunTrace(runId: string | null | undefined): void {
           <div v-if="showThinking || waitingAfterTools" class="thinking-row" role="status">
             <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
             <span>{{ thinkingLabel }}</span>
+            <span v-if="waitingSeconds >= 3" class="thinking-elapsed">{{ waitingSeconds }}s</span>
           </div>
 
           <div v-if="message.meta?.interrupted" class="interrupted-note">
@@ -420,6 +451,11 @@ function openRunTrace(runId: string | null | undefined): void {
   min-height: 26px;
   color: var(--muted);
   font-size: 12.5px;
+}
+
+.thinking-elapsed {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .thinking-dots {

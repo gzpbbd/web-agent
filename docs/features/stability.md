@@ -195,3 +195,31 @@ openai.toOpenAIMessage
 - 只有模型真的返回过思考内容时才带这个字段，普通 OpenAI 兼容模型不会收到未知字段。
 - reasoning 不写 `engine_events`（每个 token 一条会把事件表打爆），只随消息存一行 JSONB 的 `meta`。
 - 测试：`apps/engine/test/openai-provider.test.ts` 覆盖「流里解析 reasoning_delta」+「assistant 带 tool_calls 时回传 reasoning_content，普通消息不带」。
+
+## 13. 回到进行中的会话：事件回放与已落库步骤去重（v10）
+
+**问题**：run 进行中时切换到别的会话（或刷新页面）再切回来，同一轮执行会被显示成两段：
+
+- `GET /api/conversations/:id/messages` 返回的 `messages` 里，已经包含这次 run 已落库的 assistant 步骤行（`runId === activeRun.id`）；
+- 同时 `selectConversation` 会按 `activeRun` 重新订阅事件流，SSE 从 `cursor=0` 回放整轮事件，把同样的过程再重建到 `state.streaming.steps`；
+- `ChatView.displayEntries` 会把「messages 里的步骤」和「`__streaming__` 实时块」都渲染出来 → 同一次执行出现两遍（一段「已完成」 + 一段「进行中」）。
+
+**修复**（`apps/web/src/stores/chat.ts` `selectConversation`）：有 `activeRun` 时，先不把这一轮的 assistant 步骤放进 `state.messages`
+（保留 user 行；`message.role === "user" || message.runId !== activeRun.id`），整段过程交给事件流回放重建；
+run 结束后 `finalizeRun` 会重新 `getMessages`，再一次性显示落库版本。
+
+**验证**：手机视口发 `run_shell sleep 25` → 5s 后切走再切回，`.message` 数量应为 2（user + 一条实时块），
+而不是 3（user + 已落库步骤 + 实时块）。
+
+## 14. 模型请求超时 = 空闲超时，而不是总时长（v10）
+
+v4 起 `OpenAICompatibleProvider` 用 `AbortSignal.timeout(MODEL_TIMEOUT_MS)`（默认 180s）包住整个请求。
+对 thinking 模型（GLM / DeepSeek 等）这会把「一直在正常出字的长回答」也掐断：思考 1 分钟 + 正文 2 分钟就超时。
+而且思考阶段没有 `message.delta` 事件，前端只能干转「正在思考…」，用户会以为卡死。
+
+现在：
+
+- **空闲超时**：每收到一行 SSE 数据就重置计时器；只有连续 `MODEL_TIMEOUT_MS` 没有任何数据才判 `TIMEOUT`（错误文案「模型请求超时（Nms 无响应）」）。
+- **前端可感知**：「正在思考…」行超过 3 秒后显示已等待秒数（`MessageItem` 的 `thinking-elapsed`），长时间思考不再像卡死。
+- 测试：`apps/engine/test/openai-provider.test.ts` 覆盖「每段间隔 < timeoutMs 但总时长 > timeoutMs 仍成功」和「长时间无数据 → TIMEOUT」。
+

@@ -818,19 +818,27 @@ export async function selectConversation(
   try {
     const data = await api.getMessages(id);
     if (generation !== selectGeneration || state.currentId !== id) return;
-    state.messages = data.messages;
     state.plan = data.plan ?? null;
     state.messagesLoading = false;
     void loadThreadDevices(id, generation);
     void loadPendingAttachments(id, generation);
     void loadSchedules(id, generation);
     if (data.activeRun) {
+      // 正在进行的这一轮：已经落库的步骤（assistant 行）先不放进来。
+      // 事件流会从 cursor=0 回放整轮事件并把过程重建到 state.streaming.steps，
+      // 两边同时渲染，同一次执行就会显示成前后两段（切分）。等 run 结束，
+      // finalizeRun 会整段重新拉取消息，届时再显示落库的版本。
+      state.messages = data.messages.filter(
+        (message) => message.role === "user" || message.runId !== data.activeRun!.id,
+      );
       state.streaming = {
         runId: data.activeRun.id,
         steps: [],
         startedAt: Date.now(),
       };
       openRunStream(id, data.activeRun.id);
+    } else {
+      state.messages = data.messages;
     }
   } catch (error) {
     if (generation !== selectGeneration || state.currentId !== id) return;
